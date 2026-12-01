@@ -55,20 +55,27 @@ press **Update OpenHL**.
 
 ### Your account
 
-An account belongs to one server (the official realms share one). When you register or sign in,
-the launcher sends your account name and password over an encrypted connection (TLS). It
-remembers each server's certificate the first time and refuses to send your password if the
-certificate changes.
+Your OpenHL account is held by the OpenHL service, which the maintainers run. When you create it
+or sign in, the launcher sends your username and password to the service over an encrypted
+connection (TLS, checked against certificate authorities). The service stores:
 
-The server stores:
+- your account id and username, and when the account was created;
+- your password and recovery code as salted scrypt hashes, never the code or password itself;
+- your email address, only if you add one and confirm it with the code sent to it;
+- sign-in tokens, stored only as hashes.
 
-- your account name;
-- your password as a salted argon2id hash, never the password itself;
-- your recovery code, shown to you once and stored only as a hash;
-- sign-in tokens, stored only as hashes;
-- when the account was created and when you last signed in.
+Game servers never receive your password. To join one, the launcher asks the service for a join
+ticket: a signed note with your account id, username, standing (whether the maintainers banned the
+account, and the reason code) and your IP address, which works once, for one minute, on that one
+server. The launcher sends it only to the server whose certificate it remembered. The server keeps
+your account id and username with your characters there.
 
-OpenHL never asks for an email address, real name, phone number or payment details.
+A server that uses its own accounts (one hosted from the launcher, or by a host who chose that)
+stores your account name, your password and recovery code as salted argon2id hashes, sign-in tokens
+as hashes, and when the account was created and last signed in. The launcher remembers that
+server's certificate the first time and refuses to send your password if it changes.
+
+OpenHL never asks for a real name, phone number or payment details; an email address is optional.
 
 ### Playing
 
@@ -98,7 +105,7 @@ having been sent, without their text or recipient. Chat is not saved in the data
 
 The server prints a log to its console. It includes sign-ins, registrations and password changes
 with the account name and IP address, public chat lines, joins and moderation actions. It never includes
-passwords, tokens or password hashes. The server writes no log file unless its host saves the
+passwords, tokens, join tickets or password hashes. The server writes no log file unless its host saves the
 console output.
 
 On the official realms, the log is kept on the realm's machine, rotated daily with at most 7 days
@@ -121,8 +128,9 @@ plugins run.
 ## What stays on your PC
 
 Everything OpenHL writes goes to `%LOCALAPPDATA%\OpenHL`: settings, voice settings, your server and
-friends lists, remembered server certificates, a sign-in token that keeps you signed in (never your
-password; on Windows it is encrypted so only your Windows account can read it), offline characters, the game-file cache, logs (the newest 10) and crash files. None of it
+friends lists, remembered server certificates, sign-in tokens that keep you signed in to OpenHL and
+to servers (never your password; on Windows they are encrypted so only your Windows account can read
+them), offline characters, the game-file cache, logs (the newest 10) and crash files. None of it
 is uploaded.
 
 ### Bug reports
@@ -137,22 +145,30 @@ public GitHub issue is public.
 
 ## How long data is kept
 
-- **Accounts:** until the host deletes them. Deleting an account deletes its sign-ins, characters,
-  bank and the data about them; backups made before then keep it until they expire. OpenHL has
-  no self-service account deletion yet; for the official realms, ask us (see Your rights).
+- **Your OpenHL account:** until you delete it (Settings > Account in the launcher). Deleting it
+  erases the account, its email address and every sign-in at once; its username stays reserved for 30
+  days. Each server's data about you stays with that server.
+- **Accounts on a server:** until the host deletes them. Deleting one deletes its sign-ins, characters,
+  bank and the data about them; backups made before then keep it until they expire. For the official
+  realms, ask us (see Your rights).
 - **Characters:** until you delete them in the launcher. Item and gold records and trade records
   keep the amounts but no longer say who. Letters the character sent are deleted, except those
   not yet collected, which stay without its name or text.
 - **In-game letters:** deleted 30 days after they are collected.
-- **Sign-in tokens:** expire after 30 days and are deleted 30 days after that.
+- **Sign-in tokens:** expire after 30 days without use (OpenHL) or after 30 days (a server), and are
+  deleted after that. Join tickets last one minute.
 - **Backups:** a server keeps 7 nightly backups by default. Backups of the official realms are kept
   for up to 30 days.
 - **Server logs:** see Server logs.
 
 ## Security
 
-- Sign-in uses TLS, with the certificate pinned on first use.
-- Passwords and recovery codes are hashed with argon2id. Tokens are stored as hashes.
+- Sign-in to OpenHL uses TLS checked against certificate authorities; sign-in to a game server uses
+  TLS with the certificate pinned on first use.
+- Game servers get a join ticket, never your password. A ticket works once, for one minute, only on
+  the server it names and only from your IP address.
+- Passwords and recovery codes are hashed (scrypt by the OpenHL service, argon2id by servers with their
+  own accounts). Tokens are stored as hashes.
 - Sign-in requests are rate-limited per IP address, and failed sign-ins slow down.
 - On account servers, game traffic is encrypted per connection.
 - Plugins are sandboxed.

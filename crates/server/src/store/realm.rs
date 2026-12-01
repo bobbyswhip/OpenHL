@@ -516,9 +516,10 @@ pub(super) const MIGRATION_SQLITE: &str = r#"
     ALTER TABLE vendor_stock ADD COLUMN realm TEXT NOT NULL DEFAULT '';
 "#;
 
-/// Tests that rewind a store to an older version: migrations 21 (rc130) and 20 undone on SQLite (they run again on open).
+/// Tests that rewind a store to an older version: migrations 22 (OpenHL accounts), 21 (rc130) and 20 undone on SQLite (they run again on open).
 #[cfg(test)]
-pub(crate) const UNDO_SQLITE_FOR_TESTS: &str = "ALTER TABLE house_projects DROP COLUMN members; ALTER TABLE accounts DROP COLUMN lease_realm; ALTER TABLE accounts DROP COLUMN lease_character;
+pub(crate) const UNDO_SQLITE_FOR_TESTS: &str = "DROP INDEX accounts_openhl_sub; ALTER TABLE accounts DROP COLUMN openhl_sub; ALTER TABLE sessions DROP COLUMN bind_ip;
+    ALTER TABLE house_projects DROP COLUMN members; ALTER TABLE accounts DROP COLUMN lease_realm; ALTER TABLE accounts DROP COLUMN lease_character;
     ALTER TABLE accounts DROP COLUMN lease_until; ALTER TABLE audit_log DROP COLUMN realm; ALTER TABLE vendor_stock DROP COLUMN realm;
     DROP TABLE pots; DROP TABLE store_changes; DROP TABLE realms;";
 

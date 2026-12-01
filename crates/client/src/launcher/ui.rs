@@ -67,6 +67,9 @@ pub(super) enum Focus {
     AddFriend,
     /// The Report dialog's details.
     ReportDetails,
+    /// The OpenHL account's email (Create account, Settings) and Settings' emailed code.
+    Email,
+    EmailCode,
 }
 
 /// M11: which account form the login screen shows.
@@ -76,6 +79,8 @@ pub(super) enum AcctForm {
     Login,
     /// Forgot password: username + recovery code + new password.
     Recover,
+    /// An OpenHL server where a local account has the player's name: its old password, once.
+    Claim,
 }
 
 /// M8: the logged-in account and its server-side characters (the launcher's character list
@@ -145,10 +150,41 @@ pub(super) enum JobDone {
     Renamed(String, String, CharacterList),
     Imported(ImportResult, CharacterList),
     Failed(String),
-    /// v3: a remembered session was refused (expired or signed out elsewhere): sign in again.
-    SignInAgain,
+    /// v3: the way into a server needs a form: the OpenHL account's, a local account's claim, or (no
+    /// remembered session that works) the server's own sign-in.
+    NeedSignIn(Need),
     /// v3: the quick default character was made (its name, the account's list).
     DefaultMade(String, CharacterList),
+    /// The OpenHL account is signed in (`net::openhl::current`): a recovery code to show once, and whether
+    /// an email code went out.
+    OpenHlReady { recovery: Option<String>, email_pending: bool },
+    /// An OpenHL account action finished (Settings, Send code): the sentence.
+    OpenHlDone(String),
+    /// Settings: the 6-digit code went to the new email address.
+    EmailSent,
+    /// Settings: the emailed code was right; the address is saved.
+    EmailVerified,
+}
+
+/// Which sign-in form a server needs.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(super) enum Need {
+    /// The server's own accounts.
+    #[default]
+    Local,
+    /// The player's OpenHL account (an `auth: openhl` server, no OpenHL sign-in on this PC).
+    OpenHl,
+    /// An unclaimed local account has the player's OpenHL name there (that name).
+    Claim(String),
+}
+
+/// What continues once the OpenHL account is signed in or a local account claimed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Resume {
+    /// PLAY's flow (that realm only, if any).
+    Flow { goal: Goal, only: Option<String> },
+    /// A server's Join.
+    Join(String),
 }
 
 /// v3: the server the account screen signs in to.
@@ -158,6 +194,8 @@ pub(super) struct AccountTarget {
     pub name: String,
     /// A realm: signing in goes through PLAY's flow (it may need waking first).
     pub realm: bool,
+    /// The server signs players in with OpenHL accounts: the form is the OpenHL account's (or a claim).
+    pub openhl: bool,
 }
 
 /// Something only `frontend` can do (it owns the game side of the app).
@@ -264,6 +302,18 @@ pub(super) struct LauncherState {
     /// RC83: the Hogwarts Legacy folder in use (Settings' Game folder), and a new one waiting for a restart.
     pub game_root: Option<PathBuf>,
     pub restart_needed: bool,
+    /// The OpenHL account: the email typed (Create account, Settings), Settings' emailed code, whether one is
+    /// waiting, Delete account pressed once.
+    pub email_typed: String,
+    pub code_typed: String,
+    pub email_pending: bool,
+    pub confirm_delete_account: bool,
+    /// What continues after the OpenHL sign-in (or a claim).
+    pub resume: Option<Resume>,
+    /// The form PLAY's next "needs an account" opens.
+    pub need: Need,
+    /// The claim form's account name (the player's OpenHL name).
+    pub claim_name: String,
 }
 
 impl LauncherState {
@@ -278,6 +328,21 @@ impl LauncherState {
         let want = std::env::var(super::SELECT_CHAR_ENV).ok().or_else(|| settings.last_character.clone()).and_then(|n| crate::appearance::checked_name(&n, "launcher: the remembered character"));
         let char_sel = want.and_then(|n| characters.iter().position(|c| *c == n)).unwrap_or(0);
         let account_mode = settings.account_login;
+        // The OpenHL account remembered on this PC (no network here; renewed in the background).
+        if test.is_none()
+            && !cfg!(test)
+            && crate::net::openhl::current().is_none()
+            && let Some(base) = super::realms::url(settings.realms_url.as_deref())
+            && let Some(a) = crate::net::openhl::CentralAccount::load(&base)
+        {
+            bevy::log::info!("launcher: signed in to OpenHL as \"{}\"", a.username());
+            crate::net::openhl::set_current(Some(a.clone()));
+            std::thread::spawn(move || {
+                if let Err(e) = a.refresh() {
+                    bevy::log::warn!("launcher: renewing the OpenHL sign-in: {}", e.code);
+                }
+            });
+        }
         LauncherState {
             screen,
             dirty: true,
@@ -321,6 +386,13 @@ impl LauncherState {
             after_ready: None,
             game_root: if screen == Screen::Folder { None } else { hlassets::locate::find_install().ok().map(|i| i.root) },
             restart_needed: false,
+            email_typed: String::new(),
+            code_typed: String::new(),
+            email_pending: false,
+            confirm_delete_account: false,
+            resume: None,
+            need: Need::Local,
+            claim_name: String::new(),
             login_name: if account_mode { settings.account_user.clone() } else { settings.player_name.clone() }.unwrap_or_default(),
             online: settings.online,
             settings,
@@ -396,16 +468,50 @@ impl LauncherState {
     /// host-chosen name is cleaned on the way in.
     pub(super) fn set_account_target(&mut self, mut t: AccountTarget) {
         t.name = shared::untrusted::display_text(&t.name, super::directory::NAME_MAX);
-        let same = self.account_target.as_ref().is_some_and(|o| super::servers::key(&o.addr) == super::servers::key(&t.addr));
+        let same = self.account_target.as_ref().is_some_and(|o| super::servers::key(&o.addr) == super::servers::key(&t.addr) && o.openhl == t.openhl);
         if !same {
             self.password.clear();
             self.recovery_typed.clear();
             self.new_password.clear();
             self.pending_cred = None;
             let saved = crate::net::account::Sessions::load().get_in(&t.addr, self.directory_of(&t.addr).as_deref()).map(|s| s.account.clone());
-            self.login_name = saved.or_else(|| if t.realm { self.settings.account_user.clone() } else { None }).unwrap_or_default();
+            // The OpenHL form offers the OpenHL name remembered here; a server's own form only that server's.
+            self.login_name = if t.openhl { self.settings.account_user.clone() } else { saved.or_else(|| if t.realm { self.settings.account_user.clone() } else { None }) }.unwrap_or_default();
         }
         self.account_target = Some(t);
+    }
+
+    /// The account screen shows the OpenHL account (first run, Settings' Sign in, an `auth: openhl` server),
+    /// not a server's own.
+    pub fn openhl_form(&self) -> bool {
+        self.account_target.as_ref().is_none_or(|t| t.openhl)
+    }
+
+    /// Opens the account screen for `t` with the form `need` asks for; `resume` continues after it.
+    fn open_sign_in(&mut self, mut t: AccountTarget, need: Need, resume: Option<Resume>) {
+        t.openhl = need != Need::Local;
+        let realm = t.realm;
+        self.set_account_target(t);
+        self.acct_form = AcctForm::Login;
+        self.resume = resume;
+        match need {
+            Need::Claim(name) => {
+                self.acct_form = AcctForm::Claim;
+                self.claim_name = name;
+                self.password.clear();
+                self.focus = Focus::Password;
+            }
+            Need::OpenHl => {
+                self.sign_in = self.settings.account_user.is_some();
+                self.focus = if self.login_name.is_empty() { Focus::Login } else { Focus::Password };
+            }
+            Need::Local => {
+                self.sign_in = if realm { self.settings.account_user.is_some() } else { true };
+                self.focus = if self.login_name.is_empty() { Focus::Login } else { Focus::Password };
+            }
+        }
+        self.screen = Screen::Login;
+        self.dirty = true;
     }
 
     /// M8: the creator saved `name` locally; upload it to the account (create or re-dress).
@@ -487,28 +593,75 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
             if let Some(addr) = state.join_after.take() {
                 // A server's Join (Servers): its characters, then in.
                 state.account_target = None;
+                state.resume = None;
                 if state.characters.is_empty() {
                     state.screen = Screen::Character;
                 } else {
                     flow_join(&mut state, &addr);
                 }
+            } else if let Some(Resume::Flow { goal, only }) = state.resume.take() {
+                // A claimed realm account: PLAY goes on with it.
+                state.account_target = None;
+                state.acct_form = AcctForm::Login;
+                state.flow.cancel();
+                state.start_flow(goal, only);
             } else if !matches!(state.flow.machine.phase, Phase::SigningIn { .. }) {
                 state.screen = Screen::Main;
             }
         }
-        JobDone::SignInAgain => {
+        JobDone::NeedSignIn(need) => {
             state.account = None;
+            if let Some(why) = crate::net::openhl::signed_out() {
+                state.status = why;
+            }
             if matches!(state.flow.machine.phase, Phase::SigningIn { .. }) {
+                // PLAY: its account step opens the form (`flow_tick`).
+                state.need = need;
                 let now = state.now();
                 let todo = state.flow.account_done(now, Err(None));
                 run_flow(&mut state, todo);
             } else if let Some(addr) = state.join_after.take() {
                 let name = state.servers.entries.iter().find(|e| super::servers::key(&e.addr) == super::servers::key(&addr)).map_or(addr.clone(), |e| e.name.clone());
-                state.set_account_target(AccountTarget { addr, name, realm: false });
-                state.screen = Screen::Login;
+                let resume = (need != Need::Local).then(|| Resume::Join(addr.clone()));
+                state.open_sign_in(AccountTarget { addr, name, realm: false, openhl: false }, need, resume);
             }
-            state.sign_in = true;
-            state.status = "Sign in again.".into();
+        }
+        JobDone::OpenHlReady { recovery, email_pending } => {
+            let name = crate::net::openhl::current().map(|a| a.username()).unwrap_or_default();
+            info!("launcher: signed in to OpenHL as \"{name}\"");
+            state.settings.account_user = Some(name.clone());
+            let _ = state.settings.save();
+            state.login_name = name;
+            state.password.clear();
+            state.new_password.clear();
+            state.recovery_typed.clear();
+            state.email_typed.clear();
+            state.email_pending = email_pending;
+            state.focus = Focus::None;
+            state.acct_form = AcctForm::Login;
+            // A new account (or a recovery) comes with its recovery code: shown once, then on.
+            match recovery {
+                Some(code) => state.recovery_shown = Some(code),
+                None => run_resume(&mut state),
+            }
+        }
+        JobDone::OpenHlDone(msg) => {
+            state.status = msg;
+            if crate::net::openhl::current().is_none() && state.account.as_ref().is_some_and(|a| a.session.openhl()) {
+                state.account = None;
+                state.characters.clear();
+            }
+        }
+        JobDone::EmailVerified => {
+            state.email_pending = false;
+            state.email_typed.clear();
+            state.status = "Email saved.".into();
+        }
+        JobDone::EmailSent => {
+            state.email_pending = true;
+            state.code_typed.clear();
+            state.focus = Focus::EmailCode;
+            state.status = "Enter the code sent to your email.".into();
         }
         JobDone::DefaultMade(name, list) => {
             info!("launcher: made the quick default character \"{name}\"");
@@ -689,10 +842,9 @@ fn flow_tick(state: &mut LauncherState) {
         match state.flow.machine.phase.clone() {
             Phase::NeedAccount { addr, name } => {
                 info!("launcher: {name} needs a sign-in");
-                state.set_account_target(AccountTarget { addr, name, realm: true });
-                state.sign_in = state.settings.account_user.is_some();
-                state.focus = Focus::Login;
-                state.screen = Screen::Login;
+                let need = std::mem::take(&mut state.need);
+                let resume = (need != Need::Local).then(|| Resume::Flow { goal: state.flow.machine.goal, only: state.flow.machine.target().map(|r| r.id.clone()) });
+                state.open_sign_in(AccountTarget { addr, name, realm: true, openhl: false }, need, resume);
             }
             Phase::Ready { .. } => {
                 state.account_target = None;
@@ -779,26 +931,129 @@ fn advance_account(state: &mut LauncherState) {
         });
         return;
     }
-    if let Some(saved) = crate::net::account::Sessions::load().get_in(&addr, state.directory_of(&addr).as_deref()).cloned() {
-        start_restore(state, saved, &addr);
-        return;
-    }
-    let now = state.now();
-    let todo = state.flow.account_done(now, Err(None));
-    run_flow(state, todo);
+    start_sign_in(state, &addr);
 }
 
-/// Signs in with a remembered session on a worker thread, at `addr` (shared store phase 4: possibly another
-/// realm of the session's directory).
-fn start_restore(state: &mut LauncherState, saved: crate::net::account::Saved, addr: &str) {
+/// Signs in at `addr` on a worker thread the way the server takes (`net::account::sign_in`): a remembered
+/// session (shared store phase 4: possibly another realm's of the same directory), else a join ticket from the
+/// OpenHL account on an `auth: openhl` server; never a password. Otherwise the form it needs.
+fn start_sign_in(state: &mut LauncherState, addr: &str) {
+    use crate::net::account::SignIn;
     let addr = addr.to_owned();
-    state.start_job("", move || match AccountSession::restore_at(&saved, &addr) {
+    let saved = crate::net::account::Sessions::load().get_in(&addr, state.directory_of(&addr).as_deref()).cloned();
+    state.start_job("", move || match crate::net::account::sign_in(&addr, saved.as_ref()) {
+        SignIn::Session(acct) => match acct.characters() {
+            Ok(list) => JobDone::LoggedIn(acct, list),
+            Err(e) => account_failed(&addr, e),
+        },
+        SignIn::NeedOpenHl => JobDone::NeedSignIn(Need::OpenHl),
+        SignIn::NeedLocal => JobDone::NeedSignIn(Need::Local),
+        SignIn::Claim(name) => JobDone::NeedSignIn(Need::Claim(name)),
+        SignIn::Failed(e) => account_failed(&addr, e),
+    });
+}
+
+/// A failed sign-in: a changed certificate keeps its fingerprint (the re-trust offer, and no ticket went
+/// out); an OpenHL sign-in the service ended asks for it again.
+fn account_failed(server: &str, e: shared::account::AccountError) -> JobDone {
+    if e.code() == crate::net::openhl::SIGNED_OUT || e.code() == crate::net::openhl::NEED_SIGN_IN {
+        return JobDone::NeedSignIn(Need::OpenHl);
+    }
+    job_failed(server, &anyhow::Error::from(e))
+}
+
+/// After the OpenHL sign-in (or its recovery code): back to what asked for it.
+fn run_resume(state: &mut LauncherState) {
+    state.account_target = None;
+    state.acct_form = AcctForm::Login;
+    match state.resume.take() {
+        Some(Resume::Flow { goal, only }) => {
+            state.flow.cancel();
+            state.start_flow(goal, only);
+        }
+        Some(Resume::Join(addr)) => {
+            state.screen = Screen::Servers;
+            if let Ok(i) = state.servers.direct_entry(&addr) {
+                join_server_v3(state, i);
+            }
+        }
+        None => state.screen = Screen::Main,
+    }
+}
+
+/// The OpenHL service (the realms one); `None`: OpenHL accounts are off with it.
+fn openhl_base(state: &LauncherState) -> Option<String> {
+    super::realms::url(state.settings.realms_url.as_deref())
+}
+
+/// The OpenHL account form's submit: Sign in or Create account (username, password, optional email).
+fn openhl_submit(state: &mut LauncherState, register: bool) {
+    use crate::net::openhl::{CentralAccount, valid_password, valid_username};
+    let user = state.login_name.trim().to_owned();
+    let bad = if user.is_empty() {
+        Some(("Enter a username.", Focus::Login))
+    } else if register && !valid_username(&user) {
+        Some(("Use 3 to 16 letters, digits or _ for the username.", Focus::Login))
+    } else if state.password.is_empty() {
+        Some(("Enter your password.", Focus::Password))
+    } else if register && !valid_password(&state.password) {
+        Some(("Use 10 or more characters for the password.", Focus::Password))
+    } else {
+        None
+    };
+    if let Some((why, focus)) = bad {
+        state.status = why.into();
+        state.focus = focus;
+        return;
+    }
+    let Some(base) = openhl_base(state) else {
+        state.status = "OpenHL accounts aren't available.".into();
+        return;
+    };
+    let password = std::mem::take(&mut state.password);
+    let email = Some(state.email_typed.trim().to_owned()).filter(|e| register && !e.is_empty());
+    state.focus = Focus::None;
+    state.status.clear();
+    state.cert_changed = None;
+    state.start_job(if register { "Creating your account…" } else { "Signing in…" }, move || {
+        let r = if register {
+            CentralAccount::register(&base, &user, &password, email.as_deref()).map(|(a, r)| (a, Some(r.recovery), r.email_pending))
+        } else {
+            CentralAccount::login(&base, &user, &password).map(|a| (a, None, false))
+        };
+        match r {
+            Ok((a, recovery, email_pending)) => {
+                crate::net::openhl::set_current(Some(a));
+                JobDone::OpenHlReady { recovery, email_pending }
+            }
+            Err(e) => JobDone::Failed(e.sentence()),
+        }
+    });
+}
+
+/// The claim form's submit: the local account's old password, once, through a join ticket.
+fn claim_submit(state: &mut LauncherState) {
+    if state.password.is_empty() {
+        state.status = "Enter the password.".into();
+        state.focus = Focus::Password;
+        return;
+    }
+    let (Some(t), Some(central)) = (state.account_target.clone(), crate::net::openhl::current()) else {
+        state.status = "Sign in to OpenHL first.".into();
+        return;
+    };
+    let (name, password) = (state.claim_name.clone(), std::mem::take(&mut state.password));
+    if !t.realm {
+        state.join_after = Some(t.addr.clone());
+    }
+    state.focus = Focus::None;
+    state.status.clear();
+    state.start_job("Claiming…", move || match AccountSession::claim(&t.addr, &central, &name, &password) {
         Ok(acct) => match acct.characters() {
             Ok(list) => JobDone::LoggedIn(acct, list),
-            Err(e) => JobDone::Failed(e.to_string()),
+            Err(e) => account_failed(&t.addr, e),
         },
-        Err(shared::account::AccountError::Http { status: 401, .. }) => JobDone::SignInAgain,
-        Err(e) => job_failed(&saved.server, &anyhow::Error::from(e)),
+        Err(e) => account_failed(&t.addr, e),
     });
 }
 
@@ -818,7 +1073,7 @@ fn make_default_character(state: &mut LauncherState, look: Appearance) {
                         Err(e) => JobDone::Failed(e.to_string()),
                     };
                 }
-                Err(shared::account::AccountError::Http { status: 409, message }) => why = message,
+                Err(shared::account::AccountError::Http { status: 409, message, .. }) => why = message,
                 Err(e) => return JobDone::Failed(e.to_string()),
             }
         }
@@ -830,6 +1085,14 @@ fn make_default_character(state: &mut LauncherState, look: Appearance) {
 /// server from the list signs in directly and then joins.
 fn v3_submit(state: &mut LauncherState, register: bool) {
     if state.job.is_some() || state.flow.machine.phase.busy() {
+        return;
+    }
+    if state.acct_form == AcctForm::Claim {
+        claim_submit(state);
+        return;
+    }
+    if state.openhl_form() {
+        openhl_submit(state, register);
         return;
     }
     let user = state.login_name.trim().to_owned();
@@ -919,6 +1182,8 @@ pub(super) fn keyboard(mut chars: MessageReader<KeyboardInput>, keys: Res<Button
             Focus::Search => &mut state.servers.browse.search,
             Focus::Direct => &mut state.servers.direct,
             Focus::AddFriend => &mut state.friends.typed,
+            Focus::Email => &mut state.email_typed,
+            Focus::EmailCode => &mut state.code_typed,
             Focus::None => return,
         };
         for k in &typed {
@@ -946,11 +1211,15 @@ pub(super) fn keyboard(mut chars: MessageReader<KeyboardInput>, keys: Res<Button
     }
     // v3: Tab moves to the next field of the form (and wraps).
     if tab && state.v3 {
+        let email_field = state.screen == Screen::Login && state.openhl_form() && !state.sign_in && state.acct_form == AcctForm::Login;
         state.focus = match focus {
             Focus::Login if state.acct_form == AcctForm::Recover => Focus::RecoveryCode,
             Focus::RecoveryCode => Focus::NewPassword,
             Focus::NewPassword if state.screen == Screen::Login => Focus::Login,
             Focus::Login => Focus::Password,
+            Focus::Password if email_field => Focus::Email,
+            Focus::Email if state.screen == Screen::Login => Focus::Login,
+            Focus::Password if state.acct_form == AcctForm::Claim => Focus::Password,
             Focus::Password => Focus::Login,
             Focus::OldPassword => Focus::NewPassword,
             Focus::NewPassword => Focus::OldPassword,
@@ -990,6 +1259,11 @@ pub(super) fn keyboard(mut chars: MessageReader<KeyboardInput>, keys: Res<Button
             Focus::Direct => run(&Act::DirectConnect, &mut state),
             Focus::AddFriend => run(&Act::AddFriend, &mut state),
             Focus::ReportDetails => run(&Act::SendReport, &mut state),
+            Focus::Email if state.screen == Screen::Login => {
+                let register = !state.sign_in;
+                v3_submit(&mut state, register);
+            }
+            Focus::Email | Focus::EmailCode => run(&Act::OpenHlEmail, &mut state),
             Focus::Server | Focus::None => {
                 state.focus = Focus::None;
                 let _ = state.settings.save();
@@ -1134,6 +1408,14 @@ pub(super) enum Act {
     /// RC83: Settings' Game folder (the folder dialog; saved for the next start) and its Restart.
     BrowseGameFolder,
     Relaunch,
+    // The OpenHL account (`net::openhl`): the email fields, Send code (Forgot password), Settings' Add email /
+    // Verify, Sign out and Delete account.
+    FocusEmail,
+    FocusEmailCode,
+    SendRecoveryCode,
+    OpenHlEmail,
+    OpenHlSignOut,
+    OpenHlDelete,
 }
 
 pub(super) fn clicks(buttons: Query<(&Interaction, &Act), Changed<Interaction>>, mut state: ResMut<LauncherState>) {
@@ -1201,7 +1483,85 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         Act::AckRecoveryCode => {
             state.recovery_copied = false;
             state.recovery_shown = None;
-            state.screen = if state.v3 { Screen::Main } else { Screen::Home };
+            if state.v3 {
+                run_resume(state);
+            } else {
+                state.screen = Screen::Home;
+            }
+        }
+        Act::FocusEmail => state.focus = Focus::Email,
+        Act::FocusEmailCode => state.focus = Focus::EmailCode,
+        Act::SendRecoveryCode => {
+            let user = state.login_name.trim().to_owned();
+            match openhl_base(state) {
+                _ if state.job.is_some() => {}
+                _ if user.is_empty() => {
+                    state.status = "Enter your username.".into();
+                    state.focus = Focus::Login;
+                }
+                Some(base) => state.start_job("Sending…", move || match crate::net::openhl::CentralAccount::recover_start(&base, &user) {
+                    Ok(()) => JobDone::OpenHlDone("If the account has an email address, a code is on its way.".into()),
+                    Err(e) => JobDone::Failed(e.sentence()),
+                }),
+                None => state.status = "OpenHL accounts aren't available.".into(),
+            }
+        }
+        Act::OpenHlEmail => {
+            let Some(central) = crate::net::openhl::current() else { return };
+            if state.job.is_some() {
+                return;
+            }
+            if state.email_pending {
+                let code = std::mem::take(&mut state.code_typed);
+                state.focus = Focus::None;
+                state.start_job("Checking…", move || match central.verify_email(&code) {
+                    Ok(()) => JobDone::EmailVerified,
+                    Err(e) => JobDone::Failed(e.sentence()),
+                });
+            } else if state.old_password.is_empty() || state.email_typed.trim().is_empty() {
+                state.status = "Enter your email and your current password.".into();
+            } else {
+                let (password, email) = (std::mem::take(&mut state.old_password), state.email_typed.trim().to_owned());
+                state.focus = Focus::None;
+                state.start_job("Sending…", move || match central.add_email(&password, &email) {
+                    Ok(()) => JobDone::EmailSent,
+                    Err(e) => JobDone::Failed(e.sentence()),
+                });
+            }
+        }
+        Act::OpenHlSignOut => {
+            if let Some(c) = crate::net::openhl::current() {
+                info!("launcher: signed out of OpenHL");
+                crate::net::openhl::forget();
+                std::thread::spawn(move || c.logout());
+            }
+            if state.account.as_ref().is_some_and(|a| a.session.openhl()) {
+                state.account = None;
+                state.characters.clear();
+            }
+            state.email_pending = false;
+            state.confirm_delete_account = false;
+        }
+        Act::OpenHlDelete => {
+            let Some(central) = crate::net::openhl::current() else { return };
+            if state.job.is_some() {
+                return;
+            }
+            if state.old_password.is_empty() {
+                state.status = "Enter your current password to delete the account.".into();
+                state.focus = Focus::OldPassword;
+            } else if !state.confirm_delete_account {
+                state.confirm_delete_account = true;
+                state.status = "Press Delete account again to delete it for good.".into();
+            } else {
+                state.confirm_delete_account = false;
+                let password = std::mem::take(&mut state.old_password);
+                state.focus = Focus::None;
+                state.start_job("Deleting…", move || match central.delete(&password) {
+                    Ok(()) => JobDone::OpenHlDone("Your OpenHL account was deleted.".into()),
+                    Err(e) => JobDone::Failed(e.sentence()),
+                });
+            }
         }
         Act::UseDevLogin | Act::UseAccountLogin => {
             state.account_mode = matches!(act, Act::UseAccountLogin);
@@ -1722,6 +2082,8 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
             if state.screen == Screen::Login && state.account_target.as_ref().is_some_and(|t| !t.realm) {
                 clear_transient(state);
                 state.account_target = None;
+                state.resume = None;
+                state.acct_form = AcctForm::Login;
                 state.screen = Screen::Servers;
             } else {
                 to_main(state);
@@ -1798,6 +2160,10 @@ fn to_main(state: &mut LauncherState) {
     }
     state.account_target = None;
     state.after_ready = None;
+    state.resume = None;
+    if state.acct_form == AcctForm::Claim {
+        state.acct_form = AcctForm::Login;
+    }
     state.screen = Screen::Main;
 }
 
@@ -2017,17 +2383,10 @@ fn join_server_v3(state: &mut LauncherState, i: usize) {
         return;
     }
     state.account = None;
-    if let Some(saved) = crate::net::account::Sessions::load().get_in(&addr, state.directory_of(&addr).as_deref()).cloned() {
-        state.join_after = Some(addr.clone());
-        start_restore(state, saved, &addr);
-        return;
-    }
-    state.set_account_target(AccountTarget { addr, name: entry.name, realm: false });
-    state.sign_in = true;
-    state.password.clear();
     state.status.clear();
-    state.focus = if state.login_name.is_empty() { Focus::Login } else { Focus::Password };
-    state.screen = Screen::Login;
+    // A remembered session, an OpenHL ticket, or the form the server needs (`poll_jobs` opens it).
+    state.join_after = Some(addr.clone());
+    start_sign_in(state, &addr);
 }
 
 /// The render preset of a quality choice (the hardware tiers' budgets are keyed by it).
@@ -2104,6 +2463,10 @@ fn do_recover(state: &mut LauncherState) {
     if state.job.is_some() {
         return;
     }
+    if state.v3 && state.openhl_form() {
+        openhl_recover(state);
+        return;
+    }
     let (server, user, code) = (state.settings.server_addr.clone(), state.login_name.trim().to_owned(), state.recovery_typed.trim().to_owned());
     if user.is_empty() || code.is_empty() || state.new_password.chars().count() < 8 {
         state.status = "Enter your username, your recovery code and a new password (8+ characters).".into();
@@ -2125,12 +2488,50 @@ fn do_recover(state: &mut LauncherState) {
     });
 }
 
-/// M11: Settings' change password (logged in): old + new -> `POST /v1/password`.
+/// Forgot password on the OpenHL form: username + the recovery code or the emailed code + a new password.
+fn openhl_recover(state: &mut LauncherState) {
+    let (user, code) = (state.login_name.trim().to_owned(), state.recovery_typed.trim().to_owned());
+    if user.is_empty() || code.is_empty() || !crate::net::openhl::valid_password(&state.new_password) {
+        state.status = "Enter your username, the code and a new password (10 or more characters).".into();
+        return;
+    }
+    let Some(base) = openhl_base(state) else {
+        state.status = "OpenHL accounts aren't available.".into();
+        return;
+    };
+    let new = std::mem::take(&mut state.new_password);
+    state.recovery_typed.clear();
+    state.focus = Focus::None;
+    state.start_job("Resetting your password…", move || match crate::net::openhl::CentralAccount::recover(&base, &user, &code, &new) {
+        Ok((a, recovery)) => {
+            crate::net::openhl::set_current(Some(a));
+            JobDone::OpenHlReady { recovery, email_pending: false }
+        }
+        Err(e) => JobDone::Failed(e.sentence()),
+    });
+}
+
+/// M11: Settings' change password (logged in): old + new -> `POST /v1/password` on a server with its own
+/// accounts, else the OpenHL account's.
 fn do_change_password(state: &mut LauncherState) {
-    let Some(session) = state.account.as_ref().map(|a| a.session.clone()) else { return };
     if state.job.is_some() {
         return;
     }
+    let local = state.account.as_ref().filter(|a| !a.session.openhl()).map(|a| a.session.clone());
+    let Some(session) = local else {
+        let Some(central) = crate::net::openhl::current() else { return };
+        if state.old_password.is_empty() || !crate::net::openhl::valid_password(&state.new_password) {
+            state.status = "Enter your current password and a new one (10 or more characters).".into();
+            return;
+        }
+        let (old, new) = (std::mem::take(&mut state.old_password), std::mem::take(&mut state.new_password));
+        state.focus = Focus::None;
+        state.start_job("Changing your password…", move || match central.change_password(&old, &new) {
+            Ok(()) => JobDone::OpenHlDone("Password changed. Your other sign-ins were ended.".into()),
+            Err(e) => JobDone::Failed(e.sentence()),
+        });
+        return;
+    };
     if state.old_password.is_empty() || state.new_password.chars().count() < 8 {
         state.status = "Enter your current password and a new one (8+ characters).".into();
         return;
@@ -2434,7 +2835,7 @@ pub(super) fn redraw(
             if let Some(code) = &state.recovery_shown {
                 let copy = if state.recovery_copied { "Copied" } else { "Copy" };
                 let buttons: &[(&str, Act, bool)] = if recovery_copy_on() { &[(copy, Act::CopyRecoveryCode, false), ("Done", Act::AckRecoveryCode, true)] } else { &[("Done", Act::AckRecoveryCode, true)] };
-                super::menu::modal(&mut commands, &theme, "Recovery code", Some(code), "Keep it safe. It resets a forgotten password and is shown only now.", buttons, s);
+                super::menu::modal(&mut commands, &theme, "Recovery code", Some(code), "Save this code. It resets a forgotten password and is shown only now.", buttons, s);
             } else if let Some(c) = &state.server_confirm {
                 let body = format!("{} has a new certificate. Trust it only if you expected the change.", c.name);
                 super::menu::modal(&mut commands, &theme, "Trust the new certificate?", None, &body, &[("Trust it", Act::ConfirmServerAction, true), ("Cancel", Act::CancelServerAction, false)], s);
@@ -2442,7 +2843,12 @@ pub(super) fn redraw(
         }
         Screen::Login if state.v3 => {
             super::menu::account(&mut commands, panel, &state, &theme, s);
-            if let Some(c) = &state.server_confirm {
+            if let Some(code) = &state.recovery_shown {
+                // The OpenHL account's recovery code, shown once before going on.
+                let copy = if state.recovery_copied { "Copied" } else { "Copy" };
+                let buttons: &[(&str, Act, bool)] = if recovery_copy_on() { &[(copy, Act::CopyRecoveryCode, false), ("Done", Act::AckRecoveryCode, true)] } else { &[("Done", Act::AckRecoveryCode, true)] };
+                super::menu::modal(&mut commands, &theme, "Recovery code", Some(code), "Save this code. It resets a forgotten password and is shown only now.", buttons, s);
+            } else if let Some(c) = &state.server_confirm {
                 let body = format!("{} has a new certificate. Trust it only if you expected the change.", c.name);
                 super::menu::modal(&mut commands, &theme, "Trust the new certificate?", None, &body, &[("Trust it", Act::ConfirmServerAction, true), ("Cancel", Act::CancelServerAction, false)], s);
             }

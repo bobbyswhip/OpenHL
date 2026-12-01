@@ -145,7 +145,8 @@ pub(super) fn run(settings: super::Settings, test: Option<TestMode>, launched: I
         // the account screen. No realms service: the main menu (PLAY opens the server list).
         None if v3 => {
             let realms = super::realms::url(settings.realms_url.as_deref()).is_some();
-            if !realms || !crate::net::account::Sessions::load().sessions.is_empty() { Screen::Main } else { Screen::Login }
+            let openhl = realms && super::realms::url(settings.realms_url.as_deref()).and_then(|b| crate::net::openhl::CentralAccount::load(&b)).is_some();
+            if !realms || openhl || !crate::net::account::Sessions::load().sessions.is_empty() { Screen::Main } else { Screen::Login }
         }
         None => Screen::Login,
     };
@@ -2422,7 +2423,7 @@ fn tour_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, f
 }
 
 /// The `--launcher-test sheet` stops: (shot name, settle s).
-const SHEET: [(&str, f32); 25] = [
+const SHEET: [(&str, f32); 27] = [
     ("account-create", 3.0),
     ("account-create-typed", 1.5),
     ("account-waking", 1.5),
@@ -2447,6 +2448,9 @@ const SHEET: [(&str, f32); 25] = [
     ("servers-recent", 1.5),
     ("servers-hosting", 1.5),
     ("account-server", 1.5),
+    // OpenHL accounts: a local account to claim on a server, and Forgot password.
+    ("account-claim", 1.5),
+    ("account-reset", 1.5),
     ("character", 4.0),
     ("settings", 2.0),
     ("settings-account", 1.5),
@@ -2527,7 +2531,21 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
             ls.screen = Screen::Login;
             ls.sign_in = true;
             ls.password.clear();
-            ls.account_target = Some(ui::AccountTarget { addr: "192.168.1.20:5000".into(), name: "Ada's server".into(), realm: false });
+            ls.account_target = Some(ui::AccountTarget { addr: "192.168.1.20:5000".into(), name: "Ada's server".into(), realm: false, openhl: false });
+        }
+        "account-claim" => {
+            ls.screen = Screen::Login;
+            ls.password.clear();
+            ls.account_target = Some(ui::AccountTarget { addr: "play.example.com:5000".into(), name: "Ada's server".into(), realm: false, openhl: true });
+            ls.acct_form = ui::AcctForm::Claim;
+            ls.claim_name = "Ada".into();
+            ls.focus = ui::Focus::Password;
+        }
+        "account-reset" => {
+            ls.screen = Screen::Login;
+            ls.acct_form = ui::AcctForm::Recover;
+            ls.login_name = "Ada".into();
+            ls.focus = ui::Focus::RecoveryCode;
         }
         "character" => {
             ls.screen = Screen::Character;

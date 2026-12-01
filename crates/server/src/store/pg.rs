@@ -26,6 +26,8 @@ pub const MIGRATIONS: &[&str] = &[
     super::realm::MIGRATION_PG,
     // 21: rc130 house projects sized by active members (`store::crafts`).
     super::crafts::MIGRATION_PROJECT_MEMBERS_PG,
+    // 22: OpenHL accounts (`store::openhl`; the same DDL on both backends).
+    super::openhl::MIGRATION,
 ];
 
 impl SqlRepo {

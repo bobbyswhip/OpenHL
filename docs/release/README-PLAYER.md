@@ -120,17 +120,34 @@ bug reports. To move it, set the `OPENHL_HOME` environment variable to another f
   with `--no-voicechat` also disables it for that session.
 - If there is no microphone, the game runs as normal and you can still hear other players.
 
+## Your OpenHL account
+
+One OpenHL account signs you in to the official realms and to every community server that uses
+OpenHL accounts. Create it in the launcher with a username and password (an email address is
+optional). Save the recovery code it shows once: it resets a forgotten password. With an email
+address added and confirmed (Settings > Account), **Forgot password** can also send a code.
+Settings > Account also changes the password, signs out and deletes the account.
+
+Game servers never see your password. To join, the launcher asks OpenHL for a one-time join
+ticket that works only on that server, only from your connection, for one minute. If a VPN or
+proxy makes your connection to OpenHL look different from your connection to the server, the
+join is refused: turn it off and try again. If you had an account on a server before it moved to
+OpenHL accounts, the launcher asks once for that account's old password to keep its characters.
+If your account is banned, the launcher shows the reason; appeal by email to openhl@agentmail.to.
+
 ## Playing on a server
 
-Open the server list, add the server's address, and join. The first time you log in to a server,
+Open the server list, add the server's address, and join. The first time you sign in to a server,
 OpenHL remembers that server's certificate and warns you if it ever changes. If a host reset
-their server, its certificate changes and OpenHL refuses to send your password. Check with the
+their server, its certificate changes and OpenHL sends it nothing (no join ticket, no password). Check with the
 host that the reset was intended. The server list then shows "Certificate changed" for it: select
 it and press **Forget certificate** (the sign-in screen offers the same button). A confirmation
 shows the new certificate's fingerprint, which the host's server prints when it starts; after you
 confirm, your next log-in trusts the new certificate. **Remove server** takes a server off the list
 (add its address again to bring it back), including "This PC", the entry for a server you host on
-your own computer. **Play offline / host on this PC** on the sign-in screen plays without an account.
+your own computer. A server you host from the launcher uses its own accounts, so it works without
+internet or an OpenHL account; so do servers whose host chose their own accounts, which show the
+server's address on their sign-in screen.
 
 Servers anyone has listed show under **Community**, each with its flag and ping; tick **List
 publicly** when you add yours. Click a server for its page: your characters there, and **Report**

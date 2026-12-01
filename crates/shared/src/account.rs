@@ -32,6 +32,9 @@ use crate::appearance::Appearance;
 
 /// URL prefix of every endpoint.
 pub const API: &str = "/v1";
+/// The OpenHL service (realms, the community directory, OpenHL accounts and join tickets:
+/// docs/design/accounts.md). The launcher's realms URL and the server's `auth.service_url` default to it.
+pub const SERVICE_URL: &str = "https://tcw4nuatebbajqvborjuae5cfq0lgeyg.lambda-url.us-east-2.on.aws";
 /// Largest response body the client accepts.
 const MAX_RESPONSE: usize = 1 << 20;
 
@@ -220,6 +223,17 @@ pub struct ServerInfo {
     /// shows its flag.
     #[serde(default)]
     pub country: String,
+    /// How players sign in: `"openhl"` (OpenHL accounts and join tickets: the server never sees a
+    /// password) or `"local"` (the server's own accounts; also what older servers mean by nothing).
+    #[serde(default)]
+    pub auth: String,
+}
+
+impl ServerInfo {
+    /// The server signs players in with OpenHL accounts (join tickets).
+    pub fn openhl(&self) -> bool {
+        self.auth == "openhl"
+    }
 }
 
 /// Caps on what a server's `/v1/health` may show (applied on arrival, [`ServerInfo::clean`]).
@@ -239,7 +253,36 @@ impl ServerInfo {
         self.rules = display_list(&self.rules, MAX_INFO_RULES, 200);
         self.plugins = display_list(&self.plugins, MAX_INFO_PLUGINS, 64);
         self.country = display_text(&self.country, 2);
+        self.auth = display_text(&self.auth, 16);
         self
+    }
+}
+
+/// `POST /v1/session/ticket`: an OpenHL join ticket in place of a password (docs/design/accounts.md).
+/// The answer is the same [`Tokens`] a password login gives.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct TicketLogin {
+    pub ticket: String,
+}
+
+impl std::fmt::Debug for TicketLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TicketLogin { <redacted> }")
+    }
+}
+
+/// `POST /v1/session/claim`: links this server's existing local account `username` to the ticket's
+/// OpenHL account, after its old password is checked once (then password sign-in ends for it).
+#[derive(Serialize, Deserialize, Clone)]
+pub struct ClaimRequest {
+    pub ticket: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for ClaimRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClaimRequest").field("username", &self.username).finish_non_exhaustive()
     }
 }
 
@@ -377,10 +420,14 @@ pub struct ConnectResponse {
     pub character: String,
 }
 
-/// Every error body.
+/// Every error body: `error` is the sentence to show; `code`, when present, is a stable word a
+/// client can act on (`central_accounts`, `claim_required`, `banned`, `wrong_ip`, `ticket_used`,
+/// `ticket_expired`, `session_ip_mismatch`, ...).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ApiError {
     pub error: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub code: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -402,8 +449,8 @@ pub enum AccountError {
     Tls(String),
     /// The pinned certificate changed.
     PinMismatch { expected: String, got: String },
-    /// The server answered with an error.
-    Http { status: u16, message: String },
+    /// The server answered with an error (`code`: its [`ApiError::code`], empty if none).
+    Http { status: u16, message: String, code: String },
     /// The server's answer didn't parse.
     Protocol(String),
 }
@@ -426,6 +473,16 @@ impl std::fmt::Display for AccountError {
 }
 
 impl std::error::Error for AccountError {}
+
+impl AccountError {
+    /// The server's error code (`""` unless it answered with one).
+    pub fn code(&self) -> &str {
+        match self {
+            AccountError::Http { code, .. } => code,
+            _ => "",
+        }
+    }
+}
 
 /// `AB:CD:...` (uppercase hex, colon-separated) — the form the server prints at startup.
 pub fn fingerprint_hex(fp: &[u8; 32]) -> String {
@@ -592,13 +649,11 @@ impl AccountClient {
         let bytes = body.map(serde_json::to_vec).transpose().map_err(|e| AccountError::Protocol(e.to_string()))?;
         let (r, connect) = self.request_timed(method, path, bearer, bytes.as_deref())?;
         if !(200..300).contains(&r.status) {
-            // Server text, cleaned on arrival (docs/design/security.md).
-            let message = serde_json::from_slice::<ApiError>(&r.body)
-                .map(|e| crate::untrusted::display_text(&e.error, 300))
-                .ok()
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| format!("HTTP {}", r.status));
-            return Err(AccountError::Http { status: r.status, message });
+            // Server text, cleaned on arrival (docs/design/security.md); the code is a bare word or nothing.
+            let e = serde_json::from_slice::<ApiError>(&r.body).ok();
+            let message = e.as_ref().map(|e| crate::untrusted::display_text(&e.error, 300)).filter(|m| !m.is_empty()).unwrap_or_else(|| format!("HTTP {}", r.status));
+            let code = e.map(|e| e.code).filter(|c| c.len() <= 32 && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).unwrap_or_default();
+            return Err(AccountError::Http { status: r.status, message, code });
         }
         let v = serde_json::from_slice(&r.body).map_err(|e| AccountError::Protocol(e.to_string()))?;
         Ok((v, r.fingerprint, connect))
@@ -633,6 +688,16 @@ impl AccountClient {
 
     pub fn login(&self, c: &Credentials) -> Result<(Tokens, [u8; 32]), AccountError> {
         self.call("POST", &format!("{API}/login"), None, Some(c)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
+    }
+
+    /// `POST /v1/session/ticket`: signs in with an OpenHL join ticket (no password reaches the server).
+    pub fn session_ticket(&self, ticket: &str) -> Result<(Tokens, [u8; 32]), AccountError> {
+        self.call("POST", &format!("{API}/session/ticket"), None, Some(&TicketLogin { ticket: ticket.to_owned() })).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
+    }
+
+    /// `POST /v1/session/claim`: links this server's local account to the ticket's OpenHL account.
+    pub fn session_claim(&self, req: &ClaimRequest) -> Result<(Tokens, [u8; 32]), AccountError> {
+        self.call("POST", &format!("{API}/session/claim"), None, Some(req)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
     }
 
     /// M11: change the password (logs out every other session).
@@ -727,7 +792,10 @@ pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u
     let (hostport, path) = rest.split_once('/').map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
     let host = hostport.rsplit_once(':').filter(|(_, p)| p.parse::<u16>().is_ok()).map_or(hostport, |(h, _)| h).to_owned();
     let with_port = if hostport.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { hostport.to_owned() } else { format!("{hostport}:{}", if tls { 443 } else { 80 }) };
-    let addr = with_port.to_socket_addrs().map_err(|e| AccountError::Network(format!("{hostport}: {e}")))?.next().ok_or_else(|| AccountError::Network(format!("{hostport}: no address")))?;
+    // IPv4 first: game servers are reached over IPv4, and a join ticket names the address the
+    // service saw, so the ticket request must leave over the same family (docs/design/accounts.md).
+    let addrs: Vec<SocketAddr> = with_port.to_socket_addrs().map_err(|e| AccountError::Network(format!("{hostport}: {e}")))?.collect();
+    let addr = prefer_ipv4(&addrs).ok_or_else(|| AccountError::Network(format!("{hostport}: no address")))?;
     let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(|e| AccountError::Network(format!("{hostport}: {e}")))?;
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
@@ -756,6 +824,11 @@ pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u
         read_capped(&mut s, MAX_RESPONSE).map_err(|e| AccountError::Network(e.to_string()))?
     };
     parse_response(&raw)
+}
+
+/// The first IPv4 address, else the first of any family.
+pub fn prefer_ipv4(addrs: &[SocketAddr]) -> Option<SocketAddr> {
+    addrs.iter().find(|a| a.is_ipv4()).or_else(|| addrs.first()).copied()
 }
 
 /// Reads to EOF, refusing more than `cap` bytes (an `InvalidData` "response too large" error). A
@@ -889,6 +962,24 @@ mod tests {
         assert_eq!((raw.rules.len(), raw.rules[0].as_str()), (MAX_INFO_RULES, "be kind"));
         assert!(raw.plugins.len() == MAX_INFO_PLUGINS && raw.plugins.iter().all(|p| p.chars().count() == 64));
         assert_eq!(raw.country, "GB");
+    }
+
+    #[test]
+    fn ipv4_first_and_error_codes() {
+        let v6: SocketAddr = "[::1]:5000".parse().unwrap();
+        let v4: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        assert_eq!(prefer_ipv4(&[v6, v4]), Some(v4));
+        assert_eq!(prefer_ipv4(&[v6]), Some(v6));
+        assert_eq!(prefer_ipv4(&[]), None);
+        let e: ApiError = serde_json::from_str(r#"{"error":"sign in with OpenHL"}"#).unwrap();
+        assert_eq!(e.code, "", "older servers send no code");
+        assert_eq!(serde_json::to_string(&ApiError { error: "x".into(), code: String::new() }).unwrap(), r#"{"error":"x"}"#);
+        let t = TicketLogin { ticket: "TICKETSECRET".into() };
+        let c = ClaimRequest { ticket: "TICKETSECRET".into(), username: "ada".into(), password: "PASSWORDSECRET".into() };
+        assert!(!format!("{t:?}{c:?}").contains("SECRET"), "no ticket or password in logs");
+        let info = ServerInfo { auth: "openhl\u{202e}".into(), ..Default::default() }.clean();
+        assert!(info.openhl());
+        assert!(!ServerInfo::default().openhl(), "an older server: local accounts");
     }
 
     #[test]

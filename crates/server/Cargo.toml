@@ -51,6 +51,8 @@ base64 = "0.22"
 getrandom = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+# OpenHL join tickets (`auth::ticket`): ES256 verification. The ring rustls already builds (no new crate).
+ring = "0.17"
 # Server plugins (docs/design/plugins.md): the wasmtime host runtime, and server.toml / plugin.toml.
 plugin-host = { path = "../plugin-host" }
 toml = "1"

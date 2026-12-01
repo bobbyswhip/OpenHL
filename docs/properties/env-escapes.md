@@ -1482,8 +1482,8 @@ No wire change (protocol stays `0x4f484c5f4d330033`); no schema change. New prop
 
 Flags (no escape needed; defaults unchanged except the cap now being enforced): `--max-players <n>` (property
 `server.max_players`, default 100, which `/v1/health` already advertised; joins over it are refused with "the
-server is full"; parked bodies don't count), `--public` (`--bind 0.0.0.0`, `--auth accounts`, `--max-players 32`
-unless set, plus the port-forwarding checklist at start), `openhl-server db check`, console `/status`, `/cheats`.
+server is full"; parked bodies don't count), `--public` (`--bind 0.0.0.0`, `--auth accounts` (since 2026-12-01:
+`--auth openhl`), `--max-players 32` unless set, plus the port-forwarding checklist at start), `openhl-server db check`, console `/status`, `/cheats`.
 
 ## Added with the NPC alive round 2 pass (npc2 agent, 2026-10-30, protocol `0x4f484c5f4d330033`)
 
@@ -2266,8 +2266,8 @@ from the client, and a clearer first-run folder screen.
 |---|---|---|---|---|
 | `OPENHL_DIRECTORY_CERTS` | client | on | `0`: a realm is never trusted because the directory lists its certificate. On (now also in the server list's checks, not only on PLAY): when the realms directory came over verified HTTPS and a realm presents exactly the `cert` it lists, the pin is replaced silently and the row shows Online with players / capacity. Any other certificate still shows "certificate changed" + Trust it. Tests `a_vouched_realm_is_repinned_by_the_list_check`, `the_directory_vouches_only_for_its_own_certificate`. | `crates/client/src/launcher/servers.rs` (`check_one`, `vouches`) |
 | `OPENHL_SERVERS_REAL_ONLY` | client | on | `0`: rc69's list: every pinned server (`known_servers.json`) and every recent one in All. On: All lists the realms, the servers the player added or favourited, servers joined by address this session and This PC only while a server answers there; recent servers stay in Recent; loopback addresses are never listed (old local test servers). Nothing on disk is changed. Test `v3_lists_real_servers_only`. | `crates/client/src/launcher/servers.rs` (`load_listed`, `is_loopback`, `rows`) |
-| `OPENHL_SERVER_EXE` | client | unset | Path to the `openhl-server` that Servers > Host starts (default: next to `openhl.exe`, else `..\server\`). Host runs it with `--public --port 5000` without a console window (log `<home>\logs\hosted-server.log`); the launcher shows the LAN address with Copy and Stop and "Internet: forward UDP and TCP 5000 to this PC"; quitting the launcher stops it (`/quit`, killed after 20 s). `openhl host [--port N] [--secs S]` does the same headless. | `crates/client/src/launcher/host.rs` |
-| `OPENHL_HOST_BIND` | client | unset | An IP: Host's server keeps `--public`'s accounts but listens on that address only (`--bind`; tests on a shared PC, no firewall prompt). | `crates/client/src/launcher/host.rs` (`args`) |
+| `OPENHL_SERVER_EXE` | client | unset | Path to the `openhl-server` that Servers > Host starts (default: next to `openhl.exe`, else `..\server\`). Host runs it with `--public --auth local --port 5000` (its own accounts: works offline, no OpenHL account) without a console window (log `<home>\logs\hosted-server.log`); the launcher shows the LAN address with Copy and Stop and "Internet: forward UDP and TCP 5000 to this PC"; quitting the launcher stops it (`/quit`, killed after 20 s). `openhl host [--port N] [--secs S]` does the same headless. | `crates/client/src/launcher/host.rs` |
+| `OPENHL_HOST_BIND` | client | unset | An IP: Host's server keeps its arguments (local accounts) but listens on that address only (`--bind`; tests on a shared PC, no firewall prompt). | `crates/client/src/launcher/host.rs` (`args`) |
 | `OPENHL_NAV_HEADER` | client | on | `0`: no top bar (rc69). On: every launcher screen but the loading screen and the game has a top bar: the OpenHL mark (main menu) and Play / Servers / Character / Settings, the current tab gold and underlined. Back on every sub-screen is a large button at the top left (Esc does the same; on the main menu Esc closes a PLAY failure). | `crates/client/src/launcher/menu.rs` (`nav_bar`, `header`), `ui.rs` (`to_main`, `escape_back`) |
 | `OPENHL_MENU_GI_MS` | client | 6 | `0`: the GI bake under the menus uses the tier's budget (30 ms on High) as in rc69, where it ran ~18 s of 60-110 ms menu frames after the world's initial set. A number: the bake's per-frame budget (ms) while the menus or the creator are up; the loading screen and the game keep the tier's. | `crates/client/src/launcher/frontend.rs` (`menu_budget`), `crates/client/src/render/gi.rs` (`GiMenuBudget`) |
 | `OPENHL_GI_ROW_WAVES` | client | on | `0`: a GI bake / refresh step bakes a whole slice of a volume (152 x 42 voxels x 48 rays), however long it takes. On: rows are baked in 16-voxel chunks and a step bakes one wave of chunks (one per compute thread), so the frame budget holds (a whole row took ~40 ms). | `crates/client/src/render/gi.rs` (`wave_rows`) |
@@ -3508,3 +3508,17 @@ Server console (no variable): `/floo discover <name> <point|all>` makes a Floo f
 | `OPENHL_COMMUNITY` | client (launcher) | on | `0`: no community servers in the server list (the realms, saved servers and direct connect are unchanged). Off too whenever the realms service is (`OPENHL_REALMS=0` or an empty URL). | `crates/client/src/launcher/directory.rs` `enabled` |
 | `OPENHL_LINK_HANDOFF` | client (launcher) | `<OpenHL home>/join-link.txt` | (not a 0/1 switch) the file a second `openhl.exe` started with an `openhl://` link writes for the open launcher (tests). | `crates/client/src/launcher/link.rs` `handoff_path` |
 | `server.country` (property) | server | `""` | Two capital letters (ISO 3166-1 alpha-2): `/v1/health` reports it as `country` and the launcher shows its flag. Empty or anything else: not reported. | `crates/server/src/main.rs` `server_tuning::COUNTRY`, `auth/http.rs` `country` |
+
+## OpenHL accounts and join tickets (2026-12-01, client + server HTTPS API, protocol unchanged, store schema 22, four properties)
+
+Design: docs/design/accounts.md (the contract), docs/design/launcher.md "OpenHL account and join tickets". `--auth` takes
+`openhl` (the default on a non-loopback `--bind` and with `--public`), `local` (`accounts` is its old name) or `dev`.
+Store migration 22 adds `accounts.openhl_sub` (unique where set) and `sessions.bind_ip`. Plugins can't set `auth.*`.
+
+| Variable / property | Side | Default | Effect when changed | Code |
+|---|---|---|---|---|
+| `OPENHL_ACCOUNT_FILE` | client (launcher) | `<OpenHL home>/openhl_account.json` | (path override, tests) where the OpenHL sign-in token lives, sealed with DPAPI; replaced on every refresh, removed on Sign out, Delete account or when the service ends it. Never a password. `OPENHL_REMEMBER_SESSION=0`: not written or read. | `crates/client/src/net/openhl.rs` `path`, `CentralAccount::{save, load}` |
+| `auth.ticket_ip_check` (property) | server | `true` | `false`: a ticket whose `ip` differs is taken from a loopback or private peer on any server (a server bound only to loopback / private addresses always allows that). A public peer must always match. | `crates/server/src/auth/mod.rs` `tuning`, `auth/http.rs` `checked_ticket` |
+| `auth.reject_banned` (property) | server | `true` | `false`: tickets with an OpenHL network ban are taken; `/status` and `/bans` show who. `/ban allow <name>` lets one player in while it is on. | same |
+| `auth.service_url` (property) | server | `shared::account::SERVICE_URL` | Where the ticket keys are fetched (`<url>/v1/keys`, cached 1 h; on an unknown `kid` at most once a minute). Empty: never fetched (only built-in and `auth.trust_key` keys). Restart. | `crates/server/src/auth/ticket.rs` `service_fetch`, `main.rs` `openhl_verifier` |
+| `auth.trust_key` (property) | server | `""` | Development only: one more ES256 key, as `directory-local.py --print-key` prints it. Restart. | `auth/ticket.rs` `parse_trust_key` |

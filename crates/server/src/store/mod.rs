@@ -40,6 +40,8 @@ pub mod night;
 pub mod pg;
 // Shared store phase 3 (migration 20): the account lease, shared pots, the change feed, realm-local rows.
 pub mod realm;
+// Migration 22: an account's OpenHL account id (join tickets) and a session's bound address.
+pub mod openhl;
 pub mod sqlite;
 // Economy Stage D: the trade window's and the Owl Post's rows (`crate::trade`, `crate::owlpost`).
 pub mod trade;
@@ -76,6 +78,8 @@ pub struct AccountRow {
     pub pass_hash: String,
     pub imported: bool,
     pub dev: bool,
+    /// The OpenHL account (a join ticket's `sub`) this account is bound to, if any (migration 22).
+    pub sub: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +88,8 @@ pub struct SessionRow {
     pub account_id: i64,
     pub expires: i64,
     pub revoked: bool,
+    /// The peer address a ticket session was issued to (its tokens work only from there; migration 22).
+    pub bind_ip: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,7 +204,20 @@ pub trait Repo: Send {
     fn touch_login(&mut self, account: i64, now: i64) -> anyhow::Result<()>;
     /// Marks the account imported; `false` if it already was.
     fn mark_imported(&mut self, account: i64) -> anyhow::Result<bool>;
-    fn create_session(&mut self, account: i64, refresh_hash: &[u8; 32], now: i64, expires: i64) -> anyhow::Result<i64>;
+    fn create_session(&mut self, account: i64, refresh_hash: &[u8; 32], now: i64, expires: i64) -> anyhow::Result<i64> {
+        self.create_session_bound(account, refresh_hash, now, expires, None)
+    }
+    /// A session whose tokens work only from `bind_ip` (a join-ticket sign-in; `None`: anywhere).
+    fn create_session_bound(&mut self, account: i64, refresh_hash: &[u8; 32], now: i64, expires: i64, bind_ip: Option<&str>) -> anyhow::Result<i64>;
+    /// The account bound to OpenHL account `sub` (migration 22).
+    fn account_by_sub(&mut self, sub: &str) -> anyhow::Result<Option<AccountRow>>;
+    /// A new account bound to OpenHL account `sub` under `username`, with no password. `Ok(Err(why))`: the
+    /// name (or the sub) is taken.
+    fn create_linked_account(&mut self, username: &str, sub: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>>;
+    /// Binds the existing local `account` to OpenHL account `sub` (a claim): its password and recovery code
+    /// are cleared, its sessions end, and it is renamed to `rename` when that name is free. `Ok(Err(why))`:
+    /// already bound, a dev account, or `sub` already has an account here.
+    fn link_account(&mut self, account: i64, sub: &str, rename: Option<&str>) -> anyhow::Result<Result<(), String>>;
     fn session_by_refresh(&mut self, refresh_hash: &[u8; 32]) -> anyhow::Result<Option<SessionRow>>;
     fn session(&mut self, id: i64) -> anyhow::Result<Option<SessionRow>>;
     fn revoke_session(&mut self, id: i64) -> anyhow::Result<()>;

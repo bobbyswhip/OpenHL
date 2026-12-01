@@ -356,20 +356,22 @@ pub(super) fn address_label(addr: &str) -> String {
 }
 
 /// The account screen's title. A community server is named by its ADDRESS, never by the name its
-/// host chose (which could copy a realm's: F4, docs/design/security.md).
+/// host chose (which could copy a realm's: F4, docs/design/security.md). The OpenHL account's forms
+/// are plain ("Sign in", "Create account", "Reset password"); a claim names the account and the server.
 pub(super) fn account_title(st: &LauncherState) -> String {
     match &st.account_target {
-        Some(t) if !t.realm => format!("Sign in to {}", address_label(&t.addr)),
+        Some(t) if st.acct_form == super::ui::AcctForm::Claim => format!("Claim {} on {}", st.claim_name, address_label(&t.addr)),
+        Some(t) if !t.realm && !t.openhl => format!("Sign in to {}", address_label(&t.addr)),
         _ if st.acct_form == super::ui::AcctForm::Recover => "Reset password".into(),
         _ if st.sign_in => "Sign in".into(),
         _ => "Create account".into(),
     }
 }
 
-/// Under a community server's title: the host's chosen name, quoted, and the one fixed line
-/// that it is not an OpenHL realm.
+/// Under a community server's title (its own accounts): the host's chosen name, quoted, and the one
+/// fixed line that it is not an OpenHL realm.
 pub(super) fn account_subtitle(st: &LauncherState) -> Option<String> {
-    let t = st.account_target.as_ref().filter(|t| !t.realm)?;
+    let t = st.account_target.as_ref().filter(|t| !t.realm && !t.openhl)?;
     let name = shared::untrusted::display_text(&t.name, 32);
     Some(if name.is_empty() || name == t.addr { "Community server with its own accounts".into() } else { format!("\u{201c}{name}\u{201d} · community server with its own accounts") })
 }
@@ -382,7 +384,7 @@ pub(super) fn account_line(st: &LauncherState) -> Option<(String, bool)> {
         return Some((p.line(st.flow.machine.eta_left(st.now())), matches!(p, Phase::Failed(_))));
     }
     if st.job.is_some() {
-        return Some((if st.sign_in { "Signing in…".into() } else { "Creating your account…".into() }, false));
+        return Some((if !st.status.is_empty() { st.status.clone() } else if st.sign_in { "Signing in…".into() } else { "Creating your account…".into() }, false));
     }
     (!st.status.is_empty()).then(|| (st.status.clone(), true))
 }
@@ -394,10 +396,17 @@ pub(super) fn account_actions(st: &LauncherState) -> Vec<(&'static str, Act, boo
     if busy {
         return vec![("Cancel", Act::CancelPlay, false)];
     }
-    if st.acct_form == super::ui::AcctForm::Recover {
-        return vec![("Reset password", Act::SubmitRecover, true), ("Back", Act::BackToSignIn, false)];
+    if st.acct_form == super::ui::AcctForm::Claim {
+        return vec![("Claim", Act::LoginContinue, true)];
     }
-    let third_party = st.account_target.as_ref().is_some_and(|t| !t.realm);
+    if st.acct_form == super::ui::AcctForm::Recover {
+        return if st.openhl_form() {
+            vec![("Reset password", Act::SubmitRecover, true), ("Send code", Act::SendRecoveryCode, false), ("Back", Act::BackToSignIn, false)]
+        } else {
+            vec![("Reset password", Act::SubmitRecover, true), ("Back", Act::BackToSignIn, false)]
+        };
+    }
+    let third_party = st.account_target.as_ref().is_some_and(|t| !t.realm && !t.openhl);
     let mut v: Vec<(&'static str, Act, bool)> = if st.sign_in {
         vec![("Sign in", Act::LoginContinue, true), ("Create an account", Act::ToggleSignIn, false), ("Forgot password", Act::ForgotPassword, false)]
     } else {
@@ -424,13 +433,19 @@ pub(super) fn account(commands: &mut Commands, panel: Entity, st: &LauncherState
     }
     crate::ui_theme::spawn_divider(commands, panel, theme, "divider", 220.0 * s);
     let masked = |v: &str| "*".repeat(v.chars().count());
-    if st.acct_form == super::ui::AcctForm::Recover {
+    if st.acct_form == super::ui::AcctForm::Claim {
+        field(commands, panel, theme, &masked(&st.password), "Password", Act::FocusPassword, st.focus == Focus::Password, w, s);
+    } else if st.acct_form == super::ui::AcctForm::Recover {
         field(commands, panel, theme, &st.login_name, "Username", Act::FocusLogin, st.focus == Focus::Login, w, s);
-        field(commands, panel, theme, &st.recovery_typed, "Recovery code", Act::FocusRecoveryCode, st.focus == Focus::RecoveryCode, w, s);
+        // The OpenHL account takes its recovery code or a code sent to its email in one field.
+        field(commands, panel, theme, &st.recovery_typed, if st.openhl_form() { "Code" } else { "Recovery code" }, Act::FocusRecoveryCode, st.focus == Focus::RecoveryCode, w, s);
         field(commands, panel, theme, &masked(&st.new_password), "New password", Act::FocusNewPassword, st.focus == Focus::NewPassword, w, s);
     } else {
         field(commands, panel, theme, &st.login_name, "Username", Act::FocusLogin, st.focus == Focus::Login, w, s);
         field(commands, panel, theme, &masked(&st.password), "Password", Act::FocusPassword, st.focus == Focus::Password, w, s);
+        if st.openhl_form() && !st.sign_in {
+            field(commands, panel, theme, &st.email_typed, "Email (optional)", Act::FocusEmail, st.focus == Focus::Email, w, s);
+        }
     }
     let acts = account_actions(st);
     let gap = commands.spawn((Node { height: px(4.0 * s), ..default() }, ChildOf(panel))).id();
@@ -496,16 +511,16 @@ mod tests {
         let mut settings = super::super::Settings::default();
         settings.account_user = Some("realmuser".into());
         let mut st = LauncherState::new(Screen::Login, settings, None);
-        st.set_account_target(super::super::ui::AccountTarget { addr: "a.example:5000".into(), name: "A".into(), realm: false });
+        st.set_account_target(super::super::ui::AccountTarget { addr: "a.example:5000".into(), name: "A".into(), realm: false, openhl: false });
         assert_eq!(st.login_name, "", "the realm username is not offered to a community server");
         st.login_name = "alice".into();
         st.password = "secret-for-a".into();
         st.recovery_typed = "code-for-a".into();
-        st.set_account_target(super::super::ui::AccountTarget { addr: "A.Example.".into(), name: "A".into(), realm: false });
+        st.set_account_target(super::super::ui::AccountTarget { addr: "A.Example.".into(), name: "A".into(), realm: false, openhl: false });
         assert_eq!((st.login_name.as_str(), st.password.as_str()), ("alice", "secret-for-a"), "same server (another spelling): kept");
-        st.set_account_target(super::super::ui::AccountTarget { addr: "b.example:5000".into(), name: "B".into(), realm: false });
+        st.set_account_target(super::super::ui::AccountTarget { addr: "b.example:5000".into(), name: "B".into(), realm: false, openhl: false });
         assert!(st.login_name.is_empty() && st.password.is_empty() && st.recovery_typed.is_empty() && st.pending_cred.is_none());
-        st.set_account_target(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Realm".into(), realm: true });
+        st.set_account_target(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Realm".into(), realm: true, openhl: false });
         assert_eq!(st.login_name, "realmuser");
         unsafe { std::env::remove_var("OPENHL_SESSION_FILE") };
     }
@@ -521,18 +536,42 @@ mod tests {
         assert_eq!(a.iter().filter(|x| x.2).count(), 1);
         st.sign_in = true;
         assert_eq!(account_actions(&st)[0].0, "Sign in");
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false });
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false, openhl: false });
         let a = account_actions(&st);
         assert!(a.iter().any(|x| x.0 == "Join without an account") && !a.iter().any(|x| x.0 == "Back"), "Back is the header's");
         assert_eq!(account_title(&st), "Sign in to a");
         // F4: a community server named like a realm is still shown by its address.
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "Evil.Example:5001".into(), name: "Hogwarts\u{202e}".into(), realm: false });
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "Evil.Example:5001".into(), name: "Hogwarts\u{202e}".into(), realm: false, openhl: false });
         assert_eq!(account_title(&st), "Sign in to evil.example:5001");
         assert_eq!(account_subtitle(&st).as_deref(), Some("\u{201c}Hogwarts\u{201d} · community server with its own accounts"));
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Hogwarts".into(), realm: true });
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Hogwarts".into(), realm: true, openhl: false });
         assert_eq!(account_subtitle(&st), None, "realms: no extra line");
         st.flow.machine.phase = Phase::Waking { name: "Hogwarts".into() };
         assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Cancel"]);
         assert_eq!(account_line(&st), Some(("Waking Hogwarts…".into(), false)));
+    }
+
+    /// The OpenHL account's forms: plain titles, no host-chosen name, never "Join without an account", the email
+    /// only when creating, Send code on Forgot password; a claim names the account and the server's address.
+    #[test]
+    fn openhl_forms() {
+        let mut st = LauncherState::new(Screen::Login, super::super::Settings::default(), None);
+        assert!(st.openhl_form(), "first run: the OpenHL account");
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "Play.Example.com:5000".into(), name: "Hogwarts\u{202e}".into(), realm: false, openhl: true });
+        st.sign_in = true;
+        assert!(st.openhl_form());
+        assert_eq!((account_title(&st).as_str(), account_subtitle(&st)), ("Sign in", None));
+        assert!(!account_actions(&st).iter().any(|x| x.0 == "Join without an account"));
+        st.sign_in = false;
+        assert_eq!(account_title(&st), "Create account");
+        st.acct_form = super::super::ui::AcctForm::Recover;
+        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Reset password", "Send code", "Back"]);
+        st.acct_form = super::super::ui::AcctForm::Claim;
+        st.claim_name = "Ada".into();
+        assert_eq!(account_title(&st), "Claim Ada on play.example.com");
+        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Claim"]);
+        st.acct_form = super::super::ui::AcctForm::Login;
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false, openhl: false });
+        assert!(!st.openhl_form(), "a server with its own accounts: its own form");
     }
 }

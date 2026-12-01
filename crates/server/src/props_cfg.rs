@@ -109,6 +109,7 @@ pub fn register_all() {
     crate::session::tuning::register();
     crate::store::realm::tuning::register();
     crate::server_tuning::register();
+    crate::auth::tuning::register();
 }
 
 /// `server.toml` (docs/design/plugins.md §8.3, §12.3), parsed.
@@ -223,6 +224,10 @@ pub fn apply_server_toml(cfg: &ServerToml) -> Vec<String> {
                 }
                 l.lock(k);
             }
+        }
+        // Who may sign in (`auth.*`: trusted ticket keys, the IP and ban checks) is the host's alone: plugins can't change it.
+        for d in props::decls().into_iter().filter(|d| d.key.starts_with("auth.")) {
+            l.lock(&d.key);
         }
         Ok(())
     })

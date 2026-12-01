@@ -27,7 +27,7 @@ pub fn push_command(line: String) {
 /// Where the store and its backups live (`None`: `--no-db`).
 #[derive(Resource, Clone, Debug, Default)]
 pub struct StoreInfo {
-    /// "dev" / "accounts".
+    /// "dev mode" / "local accounts" / "OpenHL accounts".
     pub mode: &'static str,
     pub db: Option<PathBuf>,
     pub backups: PathBuf,
@@ -80,14 +80,14 @@ fn answer(
     store: Res<StoreInfo>,
     wc: Option<Res<WorldCollision>>,
     panics: Option<Res<crate::crash::PanicLog>>,
-    players: Query<(&PlayerName, Has<Parked>), With<ServerPlayer>>,
+    players: Query<(&PlayerName, Has<Parked>, Option<&crate::persist::Persisted>), With<ServerPlayer>>,
 ) {
     let lines: Vec<String> = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
     if lines.is_empty() {
         return;
     }
     let up = time.elapsed_secs() as u64;
-    let (n, parked) = players.iter().fold((0, 0), |(n, p), (_, pk)| (n + 1, p + pk as usize));
+    let (n, parked) = players.iter().fold((0, 0), |(n, p), (_, pk, _)| (n + 1, p + pk as usize));
     let cap = crate::server_tuning::MAX_PLAYERS.get();
     let mut out = vec![format!("status: up {}h{:02}m{:02}s | {} {}", up / 3600, up / 60 % 60, up % 60, shared::version::describe(shared::net::PROTOCOL_ID), store.mode)];
     out.push(format!(
@@ -124,6 +124,11 @@ fn answer(
             ));
         }
         None => out.push("  store: off (--no-db)".into()),
+    }
+    // Players let in with an OpenHL network ban (allowed, or `auth.reject_banned` off): only the flag and its reason.
+    let flagged: Vec<String> = players.iter().filter_map(|(name, _, p)| crate::moderation::network_ban(p?.account_id).map(|why| format!("{} ({why})", name.0))).collect();
+    if !flagged.is_empty() {
+        out.push(format!("  OpenHL network bans online: {}", flagged.join(", ")));
     }
     let (events, pairs) = crate::cheats::totals();
     out.push(format!(

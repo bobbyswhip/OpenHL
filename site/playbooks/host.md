@@ -88,8 +88,10 @@ Start-Process -FilePath "$dir\openhl-server.exe" -ArgumentList "--public","--por
   -RedirectStandardOutput "$dir\server.log" -RedirectStandardError "$dir\server.err.log" -NoNewWindow
 ```
 
-`--public` is `--bind 0.0.0.0 --auth accounts --max-players 32` plus a port-forwarding checklist in
-the log. The first start builds the world cache and can take several minutes. Ready when the log has:
+`--public` is `--bind 0.0.0.0 --auth openhl --max-players 32` plus a port-forwarding checklist in
+the log. `--auth openhl`: players sign in with their OpenHL account (a join ticket; the server never
+sees a password); only these servers can be listed. For a private or offline server with its own
+usernames and passwords add `--auth local`. The first start builds the world cache and can take several minutes. Ready when the log has:
 
 ```
 openhl-server listening on udp
@@ -158,12 +160,13 @@ same LAN join with the LAN address; many routers don't loop the public one back.
 
 ## 8. Players join
 
-Players add `<public IP>:5000` (or the LAN address) in the game's server list. The first login pins
-the server's certificate fingerprint. Accounts are this server's own (`--auth accounts`).
+Players add `<public IP>:5000` (or the LAN address) in the game's server list and sign in with their
+OpenHL account. The first sign-in pins the server's certificate fingerprint. A player with an older
+account on this server (from `--auth local`) is asked once for its old password, which links it to
+their OpenHL account with its characters.
 
 The public server list ({{site}}/play/) only lists servers that sign players in with OpenHL
-accounts. Current server builds answer `local_accounts`, so share the address directly until that
-ships. The call, for when it does:
+accounts (`--auth openhl`, the default with `--public`). The call:
 
 ```powershell
 '{"addr":"<public IP or host>:5000"}' | Set-Content -Encoding ascii body.json
@@ -203,9 +206,10 @@ The server window takes commands (when started with `-NoNewWindow` from your ses
 | `/list` | players: position, region, ping |
 | `/kick <name> [reason]` | remove a player |
 | `/ban <name|account|username> [reason]`, `/unban`, `/bans` | account bans |
+| `/ban allow <name>`, `/ban disallow <name>` | let a player with an OpenHL network ban in anyway (`auth.reject_banned`) |
 | `/mute <name> [minutes]`, `/unmute <name>` | text mutes |
-| `/account delete <username>` then `... confirm` | shows, then deletes an account and everything about it |
-| `/resetpassword <account>` | temporary password for a locked-out player |
+| `/account delete <username>` then `... confirm` | shows, then deletes this server's account and everything about it (not the OpenHL account) |
+| `/resetpassword <account>` | temporary password for a locked-out player (`--auth local`) |
 | `/plugins`, `/plugin info <id>`, `/plugin reload <id>` | plugins |
 | `/save`, `/backup` | save everyone / back up now |
 | `/quit [message]`, `/restart [message]` | tell players, save, stop (`/restart`: launchers reconnect) |

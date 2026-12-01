@@ -23,6 +23,7 @@ keys = ["pvp.default"]
 
 | Namespace | Properties |
 |---|---:|
+| [auth](auth.md) | 4 |
 | [awards](awards.md) | 4 |
 | [bank](bank.md) | 6 |
 | [beasts](beasts.md) | 4 |

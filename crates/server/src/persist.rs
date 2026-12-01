@@ -193,10 +193,12 @@ pub enum Identity {
 }
 
 /// Classifies a `Hello` (see the module doc). `Err` = refuse the join with that reason.
-pub fn identify(mode: AuthMode, store: bool, client_id: Option<u64>, user_data: Option<&[u8; 256]>, hello: &Hello, issued: Option<&IssuedTokens>) -> Result<Identity, String> {
+/// `peer`: the UDP link's remote address (a connect token from a join-ticket session joins only from the
+/// address that session belongs to: `auth::IssuedTokens::consume_from`).
+pub fn identify(mode: AuthMode, store: bool, client_id: Option<u64>, user_data: Option<&[u8; 256]>, hello: &Hello, issued: Option<&IssuedTokens>, peer: Option<std::net::IpAddr>) -> Result<Identity, String> {
     if let Some(b) = user_data.and_then(TokenBinding::decode) {
         let ok = match (client_id, issued) {
-            (Some(id), Some(issued)) => issued.consume(id, &b),
+            (Some(id), Some(issued)) => issued.consume_from(id, &b, peer),
             _ => false,
         };
         if !ok || !store {
@@ -1247,18 +1249,27 @@ mod tests {
     #[test]
     fn identify_rules() {
         let hello = Hello { name: "Ada".into(), version: "x".into(), bot: false, appearance: Default::default() };
-        assert_eq!(identify(AuthMode::Dev, true, Some(5), None, &hello, None), Ok(Identity::Dev { name: "Ada".into() }));
-        assert_eq!(identify(AuthMode::Dev, false, Some(5), None, &hello, None), Ok(Identity::Ephemeral));
-        assert!(identify(AuthMode::Accounts, true, Some(5), None, &hello, None).is_err());
+        assert_eq!(identify(AuthMode::Dev, true, Some(5), None, &hello, None, None), Ok(Identity::Dev { name: "Ada".into() }));
+        assert_eq!(identify(AuthMode::Dev, false, Some(5), None, &hello, None, None), Ok(Identity::Ephemeral));
+        assert!(identify(AuthMode::Accounts, true, Some(5), None, &hello, None, None).is_err());
         let bot = Hello { bot: true, ..hello.clone() };
-        assert_eq!(identify(AuthMode::Dev, true, Some(5), None, &bot, None), Ok(Identity::Ephemeral));
+        assert_eq!(identify(AuthMode::Dev, true, Some(5), None, &bot, None, None), Ok(Identity::Ephemeral));
         // A token binding counts only once, and only for the client id it was issued to.
         let issued = IssuedTokens::default();
         let b = TokenBinding { account_id: 3, character_id: 9 };
         issued.issue(77, b);
         let ud = b.encode();
-        assert!(identify(AuthMode::Accounts, true, Some(78), Some(&ud), &hello, Some(&issued)).is_err());
-        assert_eq!(identify(AuthMode::Accounts, true, Some(77), Some(&ud), &hello, Some(&issued)), Ok(Identity::Account { account_id: 3, character_id: 9 }));
-        assert!(identify(AuthMode::Accounts, true, Some(77), Some(&ud), &hello, Some(&issued)).is_err());
+        assert!(identify(AuthMode::Accounts, true, Some(78), Some(&ud), &hello, Some(&issued), None).is_err());
+        assert_eq!(identify(AuthMode::Accounts, true, Some(77), Some(&ud), &hello, Some(&issued), None), Ok(Identity::Account { account_id: 3, character_id: 9 }));
+        assert!(identify(AuthMode::Accounts, true, Some(77), Some(&ud), &hello, Some(&issued), None).is_err());
+        // A join-ticket session's token joins only from that session's address (IPv4-mapped counts as IPv4).
+        let home: std::net::IpAddr = "203.0.113.7".parse().unwrap();
+        issued.issue_bound(80, b, Some(home));
+        assert!(identify(AuthMode::Accounts, true, Some(80), Some(&ud), &hello, Some(&issued), Some("198.51.100.1".parse().unwrap())).is_err(), "another address");
+        assert!(identify(AuthMode::Accounts, true, Some(80), Some(&ud), &hello, Some(&issued), Some(home)).is_err(), "spent by the refused try");
+        issued.issue_bound(81, b, Some(home));
+        assert!(identify(AuthMode::Accounts, true, Some(81), Some(&ud), &hello, Some(&issued), None).is_err(), "no address known: refused");
+        issued.issue_bound(82, b, Some(home));
+        assert!(identify(AuthMode::Accounts, true, Some(82), Some(&ud), &hello, Some(&issued), Some("::ffff:203.0.113.7".parse().unwrap())).is_ok());
     }
 }

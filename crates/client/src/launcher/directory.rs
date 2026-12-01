@@ -109,6 +109,7 @@ pub fn error_text(body: &[u8], fallback: &str) -> String {
         "not_openhl" => "That isn't an OpenHL server.",
         "unreachable" => "The server didn't answer.",
         "wrong_version" => "That server runs another version of OpenHL.",
+        "local_accounts" => "That server uses its own accounts. Only servers with OpenHL accounts can be listed.",
         "blocked" => "That server can't be listed.",
         "rate_limited" => "Too many tries. Try again later.",
         "unknown_server" => "That server isn't known.",
@@ -336,6 +337,7 @@ mod tests {
         assert_eq!(error_text(br#"{"error":"not_openhl"}"#, "f"), "That isn't an OpenHL server.");
         assert_eq!(error_text(br#"{"error":"rate_limited","message":"  "}"#, "f"), "Too many tries. Try again later.");
         assert_eq!(error_text(br#"{"error":"something_new"}"#, "f"), "f");
+        assert!(error_text(br#"{"error":"local_accounts"}"#, "f").contains("OpenHL accounts"));
         assert_eq!(error_text(b"<html>502</html>", REPORT_FAILED), REPORT_FAILED);
         assert_eq!(error_text(br#"{"error":"x","message":"line\nbreak\u0007"}"#, "f"), "line break");
         assert_eq!(error_text(format!(r#"{{"message":"{}"}}"#, "m".repeat(900)).as_bytes(), "f").len(), 200);

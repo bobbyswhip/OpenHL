@@ -147,7 +147,7 @@ mod tests {
     use super::*;
 
     fn saved(server: &str, dir: &str) -> Saved {
-        Saved { server: server.into(), account: "ada".into(), refresh: "r".into(), directory: dir.into() }
+        Saved { server: server.into(), account: "ada".into(), refresh: "r".into(), directory: dir.into(), ..Default::default() }
     }
 
     #[test]

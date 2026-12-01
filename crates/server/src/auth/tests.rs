@@ -77,6 +77,7 @@ fn server_with(status: ServerStatus) -> (SocketAddr, [u8; 32], IssuedTokens, cra
         limits: Arc::new(limit::Limits::new(200.0, 50.0)),
         status,
         attests: Default::default(),
+        openhl: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     (addr, tls.fingerprint, issued, thread)
@@ -102,7 +103,7 @@ fn health_and_tokens_wait_for_the_netcode_server() {
     let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!((v["ok"].as_bool(), v["starting"].as_bool(), v["error"].as_str()), (Some(false), Some(true), Some(STILL_WAKING)));
     match c.health() {
-        Err(AccountError::Http { status: 503, message }) => assert_eq!(message, STILL_WAKING),
+        Err(AccountError::Http { status: 503, message, .. }) => assert_eq!(message, STILL_WAKING),
         other => panic!("health while starting: {other:?}"),
     }
     // Registering works (no token for the game); login and connect wait.
@@ -135,6 +136,7 @@ fn logins_wait_out_a_database_outage() {
         limits: Arc::new(limit::Limits::new(200.0, 50.0)),
         status: ServerStatus::new(),
         attests: Default::default(),
+        openhl: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let c = AccountClient::new(&addr.to_string(), 0, Pin::FirstUse).unwrap();
@@ -213,7 +215,8 @@ fn https_end_to_end() {
     let bytes = c.connect_token(&t.session, &ConnectRequest { character: "ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID }).unwrap();
     assert_eq!(bytes.len(), 2048);
     assert!(lightyear::netcode::ConnectToken::try_from_bytes(&bytes).is_ok());
-    let held = issued.0.lock().unwrap().values().map(|v| v.0).collect::<Vec<_>>();
+    let held = issued.0.lock().unwrap().values().map(|v| v.binding).collect::<Vec<_>>();
+    assert!(issued.0.lock().unwrap().values().all(|v| v.ip.is_none()), "a password session's token isn't bound to an address");
     assert_eq!(held.len(), 1);
     let id = *issued.0.lock().unwrap().keys().next().unwrap();
     assert!(issued.consume(id, &held[0]));
@@ -305,6 +308,7 @@ fn play_summary_and_attest() {
         limits: Arc::new(limit::Limits::new(200.0, 50.0)),
         status: ServerStatus::new(),
         attests: Default::default(),
+        openhl: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let c = AccountClient::new(&addr.to_string(), 0, Pin::FirstUse).unwrap();
@@ -355,4 +359,197 @@ fn play_summary_and_attest() {
         assert_eq!(http::country(bad), None, "{bad:?}");
     }
     assert!(c.health().unwrap().country.is_empty(), "not set: not reported");
+}
+
+/// `--auth`: the three modes and the old name.
+#[test]
+fn auth_modes() {
+    assert_eq!(parse_auth("openhl"), Some((AuthMode::Accounts, AccountMode::OpenHl)));
+    assert_eq!(parse_auth("local"), Some((AuthMode::Accounts, AccountMode::Local)));
+    assert_eq!(parse_auth("accounts"), parse_auth("local"), "`accounts` is the old name of `local`");
+    assert_eq!(parse_auth("dev"), Some((AuthMode::Dev, AccountMode::Local)));
+    assert_eq!(parse_auth("OpenHL"), None);
+    assert_eq!((AccountMode::OpenHl.word(), AccountMode::Local.word()), ("openhl", "local"));
+    let any: IpAddr = "0.0.0.0".parse().unwrap();
+    let v = || ticket::Verifier::new(ticket::KeySet::new(vec![], None));
+    assert!(!Central::new(v(), &[1u8; 32], any).lan_bind, "every interface: not a LAN-only server");
+    assert!(Central::new(v(), &[1u8; 32], "192.168.1.5".parse().unwrap()).lan_bind);
+    assert!(Central::new(v(), &[1u8; 32], IpAddr::V4(Ipv4Addr::LOCALHOST)).lan_bind);
+    assert!(!Central::new(v(), &[1u8; 32], "203.0.113.9".parse().unwrap()).lan_bind);
+    assert_eq!(Central::new(v(), &[0xABu8; 32], any).aud, ["AB"; 32].join(":"));
+}
+
+/// A live `--auth openhl` server over an in-memory store whose tickets `signer` signs. `lan_bind` false, so a
+/// loopback peer's ticket must name 127.0.0.1 like any other.
+fn openhl_server(signer: &ticket::tests::Signer) -> (SocketAddr, [u8; 32], IssuedTokens, Store, crate::store::StoreThread) {
+    let (store, thread) = Store::spawn(Box::new(SqliteRepo::memory().unwrap()));
+    let tls = tls::setup(&store, None, None).unwrap();
+    let issued = IssuedTokens::default();
+    let verifier = ticket::Verifier::new(ticket::KeySet::new(vec![signer.public()], None));
+    let central = Central { verifier, aud: shared::account::fingerprint_hex(&tls.fingerprint), lan_bind: false };
+    let ctx = AuthContext {
+        store: store.clone(),
+        session_key: Arc::new(vec![3u8; 32]),
+        netcode_key: [5u8; 32],
+        protocol_id: shared::net::PROTOCOL_ID,
+        game_addr: "127.0.0.1:5999".parse().unwrap(),
+        issued: issued.clone(),
+        limits: Arc::new(limit::Limits::new(200.0, 50.0)),
+        status: ServerStatus::new(),
+        attests: Default::default(),
+        openhl: Some(Arc::new(central)),
+    };
+    let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+    (addr, tls.fingerprint, issued, store, thread)
+}
+
+/// A ticket for `fp`'s server from 127.0.0.1, now.
+fn ticket_for(s: &ticket::tests::Signer, fp: &[u8; 32], sub: &str, name: &str, jti: &str) -> serde_json::Value {
+    let now = crate::store::now();
+    serde_json::json!({"v":1,"kid":s.kid,"sub":sub,"name":name,"aud":shared::account::fingerprint_hex(fp),"addr":"127.0.0.1:5000","ip":"127.0.0.1","iat":now,"exp":now + 60,"jti":jti,"standing":"ok"})
+}
+
+fn code_of<T: std::fmt::Debug>(r: Result<T, AccountError>) -> (u16, String) {
+    match r {
+        Err(AccountError::Http { status, code, .. }) => (status, code),
+        other => panic!("expected an HTTP error, got {other:?}"),
+    }
+}
+
+/// `--auth openhl` end to end through the launcher's client: health says so, every password endpoint answers
+/// 403 `central_accounts`, a ticket signs in (creating the account under its OpenHL name, the same account on
+/// the next ticket), every account endpoint works on that session, a ticket works once and only for this server
+/// and this address, a session bound to another address is refused (token and refresh), and a local mode server
+/// refuses tickets.
+#[test]
+fn openhl_tickets_end_to_end() {
+    let s = ticket::tests::Signer::new("test-key");
+    let (addr, fp, issued, store, _thread) = openhl_server(&s);
+    let c = AccountClient::new(&addr.to_string(), 0, Pin::Fingerprint(fp)).unwrap();
+    assert_eq!(c.health().unwrap().auth, "openhl");
+    assert!(c.health().unwrap().openhl());
+    assert_eq!(code_of(c.register(&creds("ada", "correct horse"))), (403, "central_accounts".into()));
+    assert_eq!(code_of(c.login(&creds("ada", "correct horse"))), (403, "central_accounts".into()));
+    assert_eq!(code_of(c.recover(&RecoverRequest { username: "ada".into(), recovery_code: "x".into(), new_password: "correct horse".into() })), (403, "central_accounts".into()));
+    assert_eq!(code_of(c.change_password("x", &PasswordChange { old_password: "a".into(), new_password: "b".into() })), (403, "central_accounts".into()));
+    // Sign in with a ticket: the account appears under the OpenHL name.
+    let t1 = s.sign(&ticket_for(&s, &fp, "acct_1", "Ada_99", "j1"));
+    let (tok, seen) = c.session_ticket(&t1).unwrap();
+    assert_eq!((tok.account.as_str(), seen), ("Ada_99", fp));
+    assert_eq!(code_of(c.session_ticket(&t1)), (401, "ticket_used".into()), "a ticket works once");
+    let look = shared::appearance::Appearance::default();
+    c.save_character(&tok.session, &CharacterEntry { name: "Ada".into(), appearance: look.clone() }).unwrap();
+    assert_eq!(c.characters(&tok.session).unwrap().characters.len(), 1);
+    assert_eq!(c.summary(&tok.session).unwrap().characters[0].name, "Ada");
+    assert!(c.attest(&tok.session).is_ok());
+    let bytes = c.connect_token(&tok.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID }).unwrap();
+    assert_eq!(bytes.len(), 2048);
+    let ips: Vec<Option<IpAddr>> = issued.0.lock().unwrap().values().map(|i| i.ip).collect();
+    assert_eq!(ips, vec![Some(IpAddr::V4(Ipv4Addr::LOCALHOST))], "the connect token joins only from the session's address");
+    let t2 = c.refresh(&tok.refresh).unwrap();
+    assert!(c.characters(&t2.session).is_ok(), "refresh from the same address");
+    // The next ticket: the same account (by sub), characters kept.
+    let (tok2, _) = c.session_ticket(&s.sign(&ticket_for(&s, &fp, "acct_1", "Ada_99", "j2"))).unwrap();
+    assert_eq!(c.characters(&tok2.session).unwrap().characters[0].name, "Ada");
+    // Another server's ticket, another address's, an expired one, an unknown key's.
+    let mut other = ticket_for(&s, &fp, "acct_1", "Ada_99", "j3");
+    other["aud"] = shared::account::fingerprint_hex(&[9u8; 32]).into();
+    assert_eq!(code_of(c.session_ticket(&s.sign(&other))), (401, "wrong_server".into()));
+    let mut far = ticket_for(&s, &fp, "acct_1", "Ada_99", "j4");
+    far["ip"] = "198.51.100.1".into();
+    assert_eq!(code_of(c.session_ticket(&s.sign(&far))), (401, "wrong_ip".into()));
+    let mut old = ticket_for(&s, &fp, "acct_1", "Ada_99", "j5");
+    old["iat"] = (crate::store::now() - 200).into();
+    old["exp"] = (crate::store::now() - 140).into();
+    assert_eq!(code_of(c.session_ticket(&s.sign(&old))), (401, "ticket_expired".into()));
+    let stranger = ticket::tests::Signer::new("not-ours");
+    assert_eq!(code_of(c.session_ticket(&stranger.sign(&ticket_for(&stranger, &fp, "acct_1", "Ada_99", "j6")))), (401, "unknown_key".into()));
+    assert_eq!(code_of(c.session_ticket("garbage")), (401, "bad_ticket".into()));
+    // A session bound to another address: its token and its refresh token are refused, nothing rotated.
+    let (refresh, hash) = new_refresh().unwrap();
+    let (sid, aid) = store
+        .call_blocking(move |r| {
+            let a = r.account_by_sub("acct_1").unwrap().unwrap().id;
+            (r.create_session_bound(a, &hash, crate::store::now(), crate::store::now() + 999, Some("198.51.100.9")).unwrap(), a)
+        })
+        .unwrap();
+    let elsewhere = sign_session(&[3u8; 32], &Claims { v: 1, a: aid, u: "Ada_99".into(), s: sid, e: crate::store::now() + 600 });
+    assert_eq!(code_of(c.characters(&elsewhere)), (401, "session_ip_mismatch".into()));
+    assert_eq!(code_of(c.refresh(&refresh)), (401, "session_ip_mismatch".into()));
+    assert!(!store.call_blocking(move |r| r.session(sid).unwrap().unwrap().revoked).unwrap(), "not rotated from elsewhere");
+    // A local-accounts server refuses tickets.
+    let (laddr, lfp, _, _lt) = server();
+    let lc = AccountClient::new(&laddr.to_string(), 0, Pin::Fingerprint(lfp)).unwrap();
+    assert_eq!(lc.health().unwrap().auth, "local");
+    assert_eq!(code_of(lc.session_ticket(&s.sign(&ticket_for(&s, &lfp, "acct_1", "Ada_99", "j7")))), (403, "local_accounts".into()));
+}
+
+/// A local account of the ticket's name blocks creating one (409 `claim_required`); the claim needs its old
+/// password once (as slow and as rate-limited as a login), then binds it: password cleared, the OpenHL name
+/// taken, its characters kept, never claimed twice.
+#[test]
+fn claiming_a_local_account() {
+    let s = ticket::tests::Signer::new("test-key");
+    let (addr, fp, _issued, store, _thread) = openhl_server(&s);
+    let c = AccountClient::new(&addr.to_string(), 0, Pin::Fingerprint(fp)).unwrap();
+    let hash = hash_password("old password 1").unwrap();
+    let look = shared::appearance::Appearance::default();
+    let lk = look.clone();
+    store
+        .call_blocking(move |r| {
+            let a = r.create_account("bob", &hash, 1).unwrap().unwrap();
+            r.save_character(a.id, "Bobby", &lk, 1).unwrap().unwrap();
+        })
+        .unwrap();
+    assert_eq!(code_of(c.session_ticket(&s.sign(&ticket_for(&s, &fp, "acct_b", "Bob", "c1")))), (409, "claim_required".into()), "names compare case-insensitively");
+    let claim = |jti: &str, pw: &str| shared::account::ClaimRequest { ticket: s.sign(&ticket_for(&s, &fp, "acct_b", "Bob", jti)), username: "bob".into(), password: pw.into() };
+    assert_eq!(code_of(c.session_claim(&claim("c2", "wrong password"))), (401, "claim_failed".into()));
+    let unknown = shared::account::ClaimRequest { username: "nobody".into(), ..claim("c3", "old password 1") };
+    assert_eq!(code_of(c.session_claim(&unknown)), (401, "claim_failed".into()), "an unknown name: the same answer");
+    let (tok, _) = c.session_claim(&claim("c4", "old password 1")).unwrap();
+    assert_eq!(tok.account, "Bob", "takes the OpenHL name");
+    assert_eq!(c.characters(&tok.session).unwrap().characters[0].name, "Bobby", "characters kept");
+    let row = store.call_blocking(|r| r.account_by_sub("acct_b").unwrap().unwrap()).unwrap();
+    assert_eq!(row.pass_hash, "!", "password sign-in ended");
+    assert!(!verify_password("old password 1", &row.pass_hash));
+    assert_eq!(code_of(c.session_claim(&claim("c5", "old password 1"))), (401, "claim_failed".into()), "claimed once");
+    // From now on a ticket finds it.
+    let (t2, _) = c.session_ticket(&s.sign(&ticket_for(&s, &fp, "acct_b", "Bob", "c6"))).unwrap();
+    assert_eq!(c.characters(&t2.session).unwrap().characters[0].name, "Bobby");
+    // A second OpenHL account can't claim another local account once it has its own here.
+    let hash2 = hash_password("carol's pass").unwrap();
+    store.call_blocking(move |r| r.create_account("carol", &hash2, 1).unwrap().unwrap()).unwrap();
+    let steal = shared::account::ClaimRequest { ticket: s.sign(&ticket_for(&s, &fp, "acct_b", "Bob", "c7")), username: "carol".into(), password: "carol's pass".into() };
+    assert_eq!(code_of(c.session_claim(&steal)), (409, "already_linked".into()));
+}
+
+/// OpenHL network bans: refused with the reason code and the appeal address; a player on the allow list
+/// (`/ban allow`, kept in `mod:list`) is let in and flagged for `/status`.
+#[test]
+fn banned_tickets() {
+    let s = ticket::tests::Signer::new("test-key");
+    let (addr, fp, _issued, store, _thread) = openhl_server(&s);
+    let c = AccountClient::new(&addr.to_string(), 0, Pin::Fingerprint(fp)).unwrap();
+    let banned = |jti: &str| {
+        let mut t = ticket_for(&s, &fp, "acct_x", "Mallory", jti);
+        t["standing"] = "banned".into();
+        t["ban"] = serde_json::json!({"scope":"network","reason":"malware","until":null});
+        s.sign(&t)
+    };
+    match c.session_ticket(&banned("b1")) {
+        Err(AccountError::Http { status: 403, code, message }) => {
+            assert_eq!(code, "banned");
+            assert!(message.contains("malware") && message.contains(APPEAL_EMAIL), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(store.call_blocking(|r| r.account_by_sub("acct_x").unwrap()).unwrap().is_none(), "no account made");
+    let mut l = crate::moderation::List::default();
+    l.apply(&crate::moderation::Op::Allow { sub: "acct_x".into(), name: "Mallory".into() }, 0);
+    let json = serde_json::to_string(&l).unwrap();
+    store.call_blocking(move |r| r.update_world_state(crate::moderation::KEY, &mut |_| Some(json.clone()), 1).unwrap()).unwrap();
+    let (tok, _) = c.session_ticket(&banned("b2")).unwrap();
+    assert_eq!(tok.account, "Mallory");
+    let id = store.call_blocking(|r| r.account_by_sub("acct_x").unwrap().unwrap().id).unwrap();
+    assert_eq!(crate::moderation::network_ban(id).as_deref(), Some("malware"), "/status shows the flag");
 }

@@ -18,8 +18,8 @@ people reach over the internet, and keeping it healthy. Nothing here needs a pai
 openhl-server.exe --public --port 5000
 ```
 
-`--public` is a preset: `--bind 0.0.0.0` (every network card), `--auth accounts` (players register
-and log in; no dev names), `--max-players 32`. Each part can still be given on its own and wins
+`--public` is a preset: `--bind 0.0.0.0` (every network card), `--auth openhl` (players sign in with
+their OpenHL account; no dev names), `--max-players 32`. Each part can still be given on its own and wins
 (`--public --max-players 60`). At start the console prints a checklist:
 
 ```
@@ -46,9 +46,17 @@ hosting: saves in C:\Users\you\AppData\Local\OpenHL\server\openhl.db (backups be
 
 - `--auth dev` (the default on `--bind 127.0.0.1`): any name joins, no passwords. LAN parties and
   testing only. Never expose it: anyone could join as anyone.
-- `--auth accounts` (the default on any other bind, and with `--public`): players register in the
-  launcher. The server makes a self-signed certificate on first start and prints its SHA-256
-  fingerprint; launchers pin it on first login. Keep `openhl.db`: it holds that certificate's key.
+- `--auth openhl` (the default on any other bind, and with `--public`): players sign in with their
+  OpenHL account through a one-minute join ticket; the server never sees a password. Only these
+  servers can be listed publicly. Local accounts already in `openhl.db` are kept and claimed once
+  with their old password. OpenHL network bans are refused (`auth.reject_banned`; `/ban allow
+  <name>` lets one player in).
+- `--auth local` (`accounts` is the old name): the server's own accounts; players register in the
+  launcher with a username and password. For private, LAN or offline servers.
+
+The server makes a self-signed certificate on first start and prints its SHA-256 fingerprint;
+launchers pin it on first sign-in. Keep `openhl.db`: it holds that certificate's key (a new
+certificate also means every OpenHL join ticket is made for the new one).
 
 ## Saves, backups and checking the store
 

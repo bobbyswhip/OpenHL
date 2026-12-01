@@ -10,8 +10,8 @@
 
 use serde::Deserialize;
 
-/// The built-in realms service (filled in for a release build; empty = no realms).
-pub const REALMS_URL: &str = "https://tcw4nuatebbajqvborjuae5cfq0lgeyg.lambda-url.us-east-2.on.aws";
+/// The built-in realms service: the OpenHL service (it also holds OpenHL accounts: `net::openhl`).
+pub const REALMS_URL: &str = shared::account::SERVICE_URL;
 /// How often a wake polls the realms list (s).
 pub const POLL_S: f32 = 5.0;
 /// How long a wake may take before the launcher gives up (s).

@@ -90,8 +90,9 @@ Asking for a ticket doesn't replace the sign-in token. Tickets are limited to 30
 A server accepts a ticket only if every check passes:
 
 1. The ticket is at most 2 KiB, splits into exactly two base64url parts, and the signature decodes to 64 bytes.
-2. `kid` is a key from `GET /v1/keys` whose `not_after` hasn't passed. Cache the keys for up to an hour. On an unknown
-   `kid`, fetch them again, at most once a minute.
+2. `kid` is a key from `GET /v1/keys` whose `not_after` hasn't passed (the service writes it as RFC 3339 UTC,
+   `2026-12-01T12:05:00Z`). Cache the keys for up to an hour. On an unknown `kid`, fetch them again, at most once a
+   minute.
 3. The signature verifies with that key over the exact payload bytes. Do this before trusting any field.
 4. The payload is a JSON object with exactly these types: `v` = 1, `kid`, `sub`, `name`, `aud`, `addr`, `ip`, `jti` and
    `standing` strings, `iat` and `exp` integers, and `exp - iat` no more than 60. When `standing` is `banned`, `ban` is

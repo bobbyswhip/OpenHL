@@ -484,6 +484,9 @@ const MIGRATIONS: &[&str] = &[
     // 21: rc130 (`crate::school::house`, `school.project_members`): the active members a house project was sized
     // for (one nullable column; NULL = its needs as written, every row before this and while the property is 0).
     super::crafts::MIGRATION_PROJECT_MEMBERS_SQLITE,
+    // 22: OpenHL accounts (docs/design/accounts.md; `store::openhl`, `crate::auth::ticket`): the OpenHL account an
+    // account is bound to (unique, indexed) and the address a join-ticket session is bound to.
+    super::openhl::MIGRATION,
 ];
 
 /// Tests: the first `n` migrations (a store as an older server left it).
@@ -602,11 +605,11 @@ impl SqlRepo {
     }
 
     fn account_row(r: &super::db::Row) -> anyhow::Result<AccountRow> {
-        Ok(AccountRow { id: r.get(0)?, username: r.get(1)?, pass_hash: r.get(2)?, dev: r.get::<_, i64>(3)? != 0, imported: r.get::<_, i64>(4)? != 0 })
+        Ok(AccountRow { id: r.get(0)?, username: r.get(1)?, pass_hash: r.get(2)?, dev: r.get::<_, i64>(3)? != 0, imported: r.get::<_, i64>(4)? != 0, sub: r.get(5)? })
     }
 
     fn session_row(r: &super::db::Row) -> anyhow::Result<SessionRow> {
-        Ok(SessionRow { id: r.get(0)?, account_id: r.get(1)?, expires: r.get(2)?, revoked: r.get::<_, i64>(3)? != 0 })
+        Ok(SessionRow { id: r.get(0)?, account_id: r.get(1)?, expires: r.get(2)?, revoked: r.get::<_, i64>(3)? != 0, bind_ip: r.get(4)? })
     }
 
     fn character_row(r: &super::db::Row) -> anyhow::Result<(i64, i64, String, String)> {
@@ -672,7 +675,7 @@ fn house_of(a: &Appearance) -> String {
     format!("{:?}", a.house)
 }
 
-const ACCOUNT_COLS: &str = "id, username, pass_hash, dev, imported";
+pub(super) const ACCOUNT_COLS: &str = "id, username, pass_hash, dev, imported, openhl_sub";
 
 impl Repo for SqliteRepo {
     fn create_account(&mut self, username: &str, pass_hash: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>> {
@@ -680,7 +683,7 @@ impl Repo for SqliteRepo {
         let Some(id) = id else {
             return Ok(Err("that username is taken".into()));
         };
-        Ok(Ok(AccountRow { id, username: username.to_owned(), pass_hash: pass_hash.to_owned(), imported: false, dev: false }))
+        Ok(Ok(AccountRow { id, username: username.to_owned(), pass_hash: pass_hash.to_owned(), imported: false, dev: false, sub: None }))
     }
 
     fn account_by_name(&mut self, username: &str) -> anyhow::Result<Option<AccountRow>> {
@@ -707,19 +710,19 @@ impl Repo for SqliteRepo {
         Ok(self.db.execute("UPDATE accounts SET imported = 1 WHERE id = ?1 AND imported = 0", [account])? == 1)
     }
 
-    fn create_session(&mut self, account: i64, refresh_hash: &[u8; 32], now: i64, expires: i64) -> anyhow::Result<i64> {
-        let id: i64 = self.db.query_row("INSERT INTO sessions (account_id, refresh_hash, created, expires) VALUES (?1, ?2, ?3, ?4) RETURNING id", params![account, &refresh_hash[..], now, expires], |r| r.get(0))?;
+    fn create_session_bound(&mut self, account: i64, refresh_hash: &[u8; 32], now: i64, expires: i64, bind_ip: Option<&str>) -> anyhow::Result<i64> {
+        let id: i64 = self.db.query_row("INSERT INTO sessions (account_id, refresh_hash, created, expires, bind_ip) VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id", params![account, &refresh_hash[..], now, expires, bind_ip], |r| r.get(0))?;
         // Opportunistic cleanup of long-dead sessions.
         self.db.execute("DELETE FROM sessions WHERE expires < ?1", [now - 30 * 86400])?;
         Ok(id)
     }
 
     fn session_by_refresh(&mut self, refresh_hash: &[u8; 32]) -> anyhow::Result<Option<SessionRow>> {
-        self.db.query_row("SELECT id, account_id, expires, revoked FROM sessions WHERE refresh_hash = ?1", [&refresh_hash[..]], Self::session_row).optional()
+        self.db.query_row("SELECT id, account_id, expires, revoked, bind_ip FROM sessions WHERE refresh_hash = ?1", [&refresh_hash[..]], Self::session_row).optional()
     }
 
     fn session(&mut self, id: i64) -> anyhow::Result<Option<SessionRow>> {
-        self.db.query_row("SELECT id, account_id, expires, revoked FROM sessions WHERE id = ?1", [id], Self::session_row).optional()
+        self.db.query_row("SELECT id, account_id, expires, revoked, bind_ip FROM sessions WHERE id = ?1", [id], Self::session_row).optional()
     }
 
     fn revoke_session(&mut self, id: i64) -> anyhow::Result<()> {
@@ -749,6 +752,18 @@ impl Repo for SqliteRepo {
 
     fn delete_account(&mut self, account: i64, keep_name: bool) -> anyhow::Result<Option<super::erase::Erased>> {
         super::erase::delete_account(&mut *self.db, account, keep_name)
+    }
+
+    fn account_by_sub(&mut self, sub: &str) -> anyhow::Result<Option<AccountRow>> {
+        self.db.query_row(&format!("SELECT {ACCOUNT_COLS} FROM accounts WHERE openhl_sub = ?1"), [sub], Self::account_row).optional()
+    }
+
+    fn create_linked_account(&mut self, username: &str, sub: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>> {
+        super::openhl::create_linked(&mut *self.db, username, sub, now)
+    }
+
+    fn link_account(&mut self, account: i64, sub: &str, rename: Option<&str>) -> anyhow::Result<Result<(), String>> {
+        super::openhl::link(&mut *self.db, account, sub, rename)
     }
 
     fn list_characters(&mut self, account: i64) -> anyhow::Result<Vec<CharacterRow>> {

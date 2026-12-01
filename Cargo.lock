@@ -9304,6 +9304,7 @@ dependencies = [
  "plugin-host",
  "postgres",
  "rcgen",
+ "ring",
  "rusqlite",
  "rustls",
  "rustls-pki-types",

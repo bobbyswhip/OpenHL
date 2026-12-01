@@ -1202,8 +1202,9 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
             commands.entity(r).insert(Node { margin: UiRect::top(px(8.0 * s)), ..default() });
             small(commands, r, theme, "Reset all keys", Act::Shell(ShellOp::ResetKeys), s);
         }
-        SettingsTab::Account => match &st.account {
-            Some(a) => {
+        // One account area: a server's own account while signed in to one, else the OpenHL account.
+        SettingsTab::Account => match (st.account.as_ref().filter(|a| !a.session.openhl()), crate::net::openhl::current()) {
+            (Some(a), _) => {
                 vrow(commands, body, theme, "Account", a.session.account(), None, rw, s);
                 commands.spawn((theme.text("CHANGE PASSWORD", 14.0 * s, theme.gold, FontRole::Header), Node { margin: UiRect::top(px(12.0 * s)), ..default() }, ChildOf(body)));
                 let old = "*".repeat(st.old_password.chars().count());
@@ -1215,11 +1216,41 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
                 button(commands, r, theme, if st.job.is_some() { "Please wait…" } else { "Change password" }, Act::ChangePassword, false, s);
                 button(commands, r, theme, "Sign out", Act::Logout, false, s);
             }
-            None => {
+            (None, Some(c)) => openhl_account(commands, body, st, theme, &c.username(), rw, s),
+            (None, None) => {
                 button(commands, body, theme, "Sign in", Act::SignInAccount, false, s);
             }
         },
     }
+}
+
+/// Settings > Account for the OpenHL account: its name; the email (Add email, then the emailed code and
+/// Verify); the current password (it confirms a new password, an email and Delete account) and a new one.
+fn openhl_account(commands: &mut Commands, body: Entity, st: &LauncherState, theme: &UiTheme, name: &str, rw: f32, s: f32) {
+    let fw = rw.min(400.0 * s);
+    let busy = st.job.is_some();
+    vrow(commands, body, theme, "Account", name.to_owned(), None, rw, s);
+    let gap = |commands: &mut Commands| {
+        commands.spawn((Node { height: px(10.0 * s), ..default() }, ChildOf(body)));
+    };
+    gap(commands);
+    if st.email_pending {
+        super::menu::field(commands, body, theme, &st.code_typed, "Code", Act::FocusEmailCode, st.focus == Focus::EmailCode, fw, s);
+    } else {
+        super::menu::field(commands, body, theme, &st.email_typed, "Email", Act::FocusEmail, st.focus == Focus::Email, fw, s);
+    }
+    gap(commands);
+    let old = "*".repeat(st.old_password.chars().count());
+    super::menu::field(commands, body, theme, &old, "Current password", Act::FocusOldPassword, st.focus == Focus::OldPassword, fw, s);
+    let new = "*".repeat(st.new_password.chars().count());
+    super::menu::field(commands, body, theme, &new, "New password", Act::FocusNewPassword, st.focus == Focus::NewPassword, fw, s);
+    let r = rowbox(commands, body, 8.0 * s);
+    commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), column_gap: px(8.0 * s), flex_wrap: FlexWrap::Wrap, ..default() });
+    let wait = "Please wait…";
+    button(commands, r, theme, if busy { wait } else { "Change password" }, Act::ChangePassword, false, s);
+    button(commands, r, theme, if st.email_pending { "Verify" } else { "Add email" }, Act::OpenHlEmail, false, s);
+    button(commands, r, theme, "Sign out", Act::OpenHlSignOut, false, s);
+    button(commands, r, theme, if st.confirm_delete_account { "Really delete" } else { "Delete account" }, Act::OpenHlDelete, false, s);
 }
 
 // ---------------------------------------------------------------------------

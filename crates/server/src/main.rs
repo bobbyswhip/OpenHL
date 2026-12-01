@@ -179,11 +179,13 @@ const USAGE: &str = "usage: openhl-server [options]
  Hosting:
   --port <udp>     UDP port players connect to (default 5000; forward/allow it for internet play)
   --bind <addr>    address to listen on (default 127.0.0.1 = this PC only; 0.0.0.0 for LAN/internet)
-  --public         internet hosting preset: --bind 0.0.0.0, --auth accounts, --max-players 32, and a
+  --public         internet hosting preset: --bind 0.0.0.0, --auth openhl, --max-players 32, and a
                port-forwarding checklist at startup (docs/release/server-hosting.md)
   --max-players <n>  most players at once (default 100); later joins are told the server is full
-  --auth <dev|accounts>  dev: any name joins, no passwords; accounts: players log in through the HTTPS
-               endpoints (default: dev on a loopback --bind, else accounts)
+  --auth <openhl|local|dev>  openhl: players sign in with their OpenHL account (a join ticket; this server never
+               sees a password; only these servers can be listed publicly); local: this server's own accounts
+               (username + password; LAN, offline or private; `accounts` is the old name); dev: any name joins, no
+               passwords (default: dev on a loopback --bind, else openhl)
   --auth-port <tcp>  HTTPS login endpoints' TCP port (default: the same number as --port); --no-auth-http: none
   --tls-cert <pem> --tls-key <pem>  a real certificate (default: a self-signed one kept in the store; its
                SHA-256 fingerprint is printed at startup for players to pin)
@@ -239,7 +241,8 @@ console: /status | /cheats [reset] | /list | /tp <name> <x> <y> <z> | /tp <name>
          /time [<day>] [HH:MM] | /timescale <x> | /npcs | /enemies | /spawn <EnemyID> [n] [player]
          /save | /backup | /give <name> <item> [qty] | /gold <name> <+-amount>
          /resetpassword <account>   (a temporary password for a locked-out player; ends their sessions)
-         /account delete <username> [confirm]   (deletes the account, its characters and everything about them)
+         /account delete <username> [confirm]   (deletes this server's account, its characters and everything about them; an OpenHL account itself is untouched)
+         /ban <name> [reason] | /unban <name> | /bans | /ban allow <name> | /ban disallow <name>   (allow: let a player with an OpenHL network ban in)
          /vmute <name> | /vunmute <name> | /voice   (voice chat moderation / stats)
          /school <name> | /setyear <name> <1-8> | /setcl <name> <n> | /grantspell <name> <key|all> | /revokespell <name> <key|all>
          /kp <name> <subject> <n> | /startlesson <name> <subject> [catchup] | /hp <name> <+-n> [reason] | /standings
@@ -267,7 +270,8 @@ struct Args {
     // M8.
     db: Option<PathBuf>,
     no_db: bool,
-    auth: Option<auth::AuthMode>,
+    /// `--auth`: how joins are authenticated and whose accounts players use.
+    auth: Option<(auth::AuthMode, auth::AccountMode)>,
     auth_port: Option<u16>,
     no_auth_http: bool,
     tls_cert: Option<PathBuf>,
@@ -388,11 +392,8 @@ fn parse_args() -> Result<Args, String> {
             "--db" => a.db = Some(val("--db")?.into()),
             "--no-db" => a.no_db = true,
             "--auth" => {
-                a.auth = Some(match val("--auth")?.as_str() {
-                    "dev" => auth::AuthMode::Dev,
-                    "accounts" => auth::AuthMode::Accounts,
-                    s => return Err(format!("--auth {s}: dev or accounts")),
-                })
+                let v = val("--auth")?;
+                a.auth = Some(auth::parse_auth(&v).ok_or_else(|| format!("--auth {v}: openhl, local or dev"))?);
             }
             "--auth-port" => a.auth_port = Some(val("--auth-port")?.parse().map_err(|e| format!("--auth-port: {e}"))?),
             "--no-auth-http" => a.no_auth_http = true,
@@ -445,13 +446,37 @@ fn parse_args() -> Result<Args, String> {
             a.bind = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
         }
         if a.auth.is_none() {
-            a.auth = Some(auth::AuthMode::Accounts);
+            a.auth = auth::parse_auth("openhl");
         }
         if !a.max_players_set {
             a.props.push(("server.max_players", PV::Int(32)));
         }
     }
     Ok(a)
+}
+
+/// `--auth` when none is given: dev on a loopback bind (this PC only), else OpenHL accounts.
+fn default_auth(bind: IpAddr) -> (auth::AuthMode, auth::AccountMode) {
+    if bind.is_loopback() { (auth::AuthMode::Dev, auth::AccountMode::Local) } else { (auth::AuthMode::Accounts, auth::AccountMode::OpenHl) }
+}
+
+/// The join-ticket checker of `--auth openhl`: the built-in keys, `auth.trust_key` (development) and the
+/// service's `/v1/keys` (`auth.service_url`), first fetched in the background now.
+fn openhl_verifier() -> auth::ticket::Verifier {
+    let trust = auth::tuning::TRUST_KEY.get();
+    let dev = auth::ticket::parse_trust_key(&trust);
+    match (&dev, trust.trim().is_empty()) {
+        (Some(k), _) => warn!("auth: trusting the development ticket key {} (auth.trust_key)", k.kid),
+        (None, false) => warn!("auth: auth.trust_key isn't a key ({{\"kid\",\"alg\":\"ES256\",\"x\",\"y\"}}); ignored"),
+        _ => {}
+    }
+    let url = auth::tuning::SERVICE_URL.get();
+    let fetch = (!url.trim().is_empty()).then(|| auth::ticket::service_fetch(&url));
+    let v = auth::ticket::Verifier::new(auth::ticket::KeySet::with_built_in(dev.into_iter().collect(), fetch));
+    if auth::ticket::BUILT_IN_KEYS.is_empty() {
+        info!("auth: no built-in OpenHL ticket key in this build; keys come from {}", if url.trim().is_empty() { "nowhere (auth.service_url is empty)" } else { url.trim() });
+    }
+    v
 }
 
 /// This PC's LAN address: the source address the OS would use to reach a public address (a UDP
@@ -892,9 +917,9 @@ fn main() {
     let addr = SocketAddr::new(args.bind, args.port);
 
     // M8 persistence & accounts (docs/design/M8-persistence-accounts.md).
-    let auth_mode = args.auth.unwrap_or(if args.bind.is_loopback() { auth::AuthMode::Dev } else { auth::AuthMode::Accounts });
+    let (auth_mode, account_mode) = args.auth.unwrap_or_else(|| default_auth(args.bind));
     if args.no_db && auth_mode == auth::AuthMode::Accounts {
-        eprintln!("openhl-server: --auth accounts needs the store (drop --no-db)");
+        eprintln!("openhl-server: --auth {} needs the store (drop --no-db)", account_mode.word());
         std::process::exit(2);
     }
     let store = if args.no_db {
@@ -939,6 +964,11 @@ fn main() {
         let started = (|| -> anyhow::Result<(SocketAddr, auth::tls::TlsSetup)> {
             let tls = auth::tls::setup(s, args.tls_cert.as_deref(), args.tls_key.as_deref())?;
             let session_key = s.call_blocking(|r| r.secret("session_hmac_key", 32))??;
+            let openhl = (account_mode == auth::AccountMode::OpenHl).then(|| Arc::new(auth::Central::new(openhl_verifier(), &tls.fingerprint, auth_addr.ip())));
+            if let Some(c) = openhl.clone() {
+                // The keys are fetched now, not on the first player's sign-in.
+                std::thread::spawn(move || c.verifier.keys.refresh(store::now(), false));
+            }
             let ctx = auth::AuthContext {
                 store: s.clone(),
                 session_key: Arc::new(session_key),
@@ -949,6 +979,7 @@ fn main() {
                 limits: Arc::new(auth::limit::Limits::default()),
                 status: status.clone(),
                 attests: Default::default(),
+                openhl,
             };
             Ok((auth::http::start(ctx, tls.config.clone(), auth_addr)?, tls))
         })();
@@ -966,9 +997,10 @@ fn main() {
     }
     info!(
         "auth: {} mode{}",
-        match auth_mode {
-            auth::AuthMode::Dev => "DEV (all-zero netcode key: any name joins; never expose this to the internet)",
-            auth::AuthMode::Accounts => "accounts (per-session connect tokens only)",
+        match (auth_mode, account_mode) {
+            (auth::AuthMode::Dev, _) => "DEV (all-zero netcode key: any name joins; never expose this to the internet)",
+            (_, auth::AccountMode::OpenHl) => "OpenHL accounts (join tickets: no password reaches this server; per-session connect tokens only)",
+            (_, auth::AccountMode::Local) => "local accounts (this server's own usernames and passwords; per-session connect tokens only)",
         },
         if store.is_some() { "; characters persist" } else { "" }
     );
@@ -1098,7 +1130,11 @@ fn main() {
         None => collectibles::WorldObjects::new(db.clone()),
     };
     app.insert_resource(status::StoreInfo {
-        mode: if auth_mode == auth::AuthMode::Dev { "dev mode" } else { "accounts mode" },
+        mode: match (auth_mode, account_mode) {
+            (auth::AuthMode::Dev, _) => "dev mode",
+            (_, auth::AccountMode::OpenHl) => "OpenHL accounts",
+            (_, auth::AccountMode::Local) => "local accounts",
+        },
         db: store.as_ref().map(|_| args.db.clone().unwrap_or_else(store::default_path)),
         backups: persist_cfg.backup_dir.clone(),
         db_backups: persist_cfg.db_backups.clone(),
@@ -1790,13 +1826,13 @@ fn receive_hello(
     cfg: Res<persist::PersistConfig>,
     store: Option<Res<store::Store>>,
     issued: Res<auth::IssuedTokens>,
-    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>, &mut MessageSender<ServerNotice>, &mut ClientInfo, Option<&lightyear::netcode::TokenUserData>), With<ClientOf>>,
+    mut links: Query<(Entity, &RemoteId, &mut MessageReceiver<Hello>, &mut MessageSender<ServerNotice>, &mut ClientInfo, Option<&lightyear::netcode::TokenUserData>, Option<&PeerAddr>), With<ClientOf>>,
     // Server hardening: the player cap (parked bodies of dropped links don't count).
     in_game: Query<(), (With<ServerPlayer>, Without<session::Parked>)>,
 ) {
     let cap = server_tuning::MAX_PLAYERS.get() as usize;
     let mut joining = links.iter().filter(|l| l.4.joining).count();
-    for (link, remote, mut rx, mut tx, mut info, user_data) in &mut links {
+    for (link, remote, mut rx, mut tx, mut info, user_data, peer) in &mut links {
         for hello in rx.receive() {
             if info.player.is_some() || info.joining || info.kick_at.is_some() {
                 if info.player.is_some() {
@@ -1814,7 +1850,7 @@ fn receive_hello(
                 PeerId::Netcode(id) => Some(id),
                 _ => None,
             };
-            match persist::identify(cfg.mode, store.is_some(), client_id, user_data.map(|u| &u.0), &hello, Some(&issued)) {
+            match persist::identify(cfg.mode, store.is_some(), client_id, user_data.map(|u| &u.0), &hello, Some(&issued), peer.map(|p| p.0.ip())) {
                 Ok(identity) => {
                     info.joining = true;
                     joining += 1;

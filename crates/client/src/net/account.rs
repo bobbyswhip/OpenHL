@@ -7,6 +7,12 @@
 //! (trust on first use, like SSH); from then on a different certificate is refused before any
 //! password is sent. `OPENHL_AUTH_FINGERPRINT=<hex>` pins explicitly (what the server prints at
 //! startup) and wins over the file.
+//!
+//! **OpenHL accounts** (docs/design/accounts.md): a server whose `/v1/health` says `auth: openhl` gets a join
+//! ticket from the player's OpenHL account ([`super::openhl`]) instead of a password
+//! ([`AccountSession::with_ticket`]). The ticket names the certificate this PC pinned, and is sent only after
+//! the pin check and only to that certificate; a server whose certificate changed gets none. [`sign_in`] picks
+//! the way in for any server.
 
 use std::{
     collections::BTreeMap,
@@ -15,7 +21,7 @@ use std::{
 };
 
 use shared::{
-    account::{AccountClient, AccountError, CharacterEntry, CharacterList, ConnectRequest, Credentials, ImportRequest, ImportResult, Pin, Tokens, fingerprint_hex, parse_fingerprint},
+    account::{AccountClient, AccountError, CharacterEntry, CharacterList, ClaimRequest, ConnectRequest, Credentials, ImportRequest, ImportResult, Pin, ServerInfo, Tokens, fingerprint_hex, parse_fingerprint},
     net::DEFAULT_PORT,
 };
 
@@ -181,6 +187,9 @@ pub struct AccountSession {
     /// Shared store phase 4: the realms directory this server is listed in (`""`: none); its realms share
     /// accounts, so the remembered sign-in serves every one of them.
     directory: Mutex<String>,
+    /// Signed in with a join ticket (an `auth: openhl` server): a session the server refuses is renewed with a
+    /// new ticket, never a password.
+    openhl: bool,
 }
 
 impl std::fmt::Debug for AccountSession {
@@ -257,7 +266,36 @@ impl AccountSession {
             remember(&server, &fp);
         }
         let client = AccountClient { pin: Pin::Fingerprint(fp), ..client };
-        Ok(Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Default::default() }))
+        Ok(Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Default::default(), openhl: false }))
+    }
+
+    /// Signs in on an `auth: openhl` server with a join ticket from `central` (no password reaches the server).
+    /// The server's certificate is checked first (`/v1/health`, pinned as for any server); the ticket names that
+    /// certificate and goes only to it. A wrong-address, used or expired ticket is retried once with a fresh one.
+    /// Errors carry codes: `claim_required`, `banned`, `wrong_ip`, [`super::openhl::SIGNED_OUT`], ...
+    pub fn with_ticket(server: &str, central: &super::openhl::CentralAccount) -> Result<Arc<AccountSession>, AccountError> {
+        let (server, client, pin, fp) = pinned(server)?;
+        let tokens = ticket_tokens(&client, &server, central, None)?;
+        if pin == Pin::FirstUse {
+            remember(&server, &fp);
+        }
+        Ok(Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Default::default(), openhl: true }))
+    }
+
+    /// Claims this server's local account `username` for `central` with its old password, once (`POST
+    /// /v1/session/claim`); signs in as it.
+    pub fn claim(server: &str, central: &super::openhl::CentralAccount, username: &str, password: &str) -> Result<Arc<AccountSession>, AccountError> {
+        let (server, client, pin, fp) = pinned(server)?;
+        let tokens = ticket_tokens(&client, &server, central, Some((username.trim(), password)))?;
+        if pin == Pin::FirstUse {
+            remember(&server, &fp);
+        }
+        Ok(Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Default::default(), openhl: true }))
+    }
+
+    /// Signed in with a join ticket.
+    pub fn openhl(&self) -> bool {
+        self.openhl
     }
 
     /// M11: a forgotten password, reset with the account's recovery code; logs in. The new
@@ -272,7 +310,7 @@ impl AccountSession {
             remember(&server, &fp);
         }
         let client = AccountClient { pin: Pin::Fingerprint(fp), ..client };
-        Ok(Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Default::default() }))
+        Ok(Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Default::default(), openhl: false }))
     }
 
     /// M11: the recovery code the server sent with this session (on register / recover), once.
@@ -298,13 +336,21 @@ impl AccountSession {
         self.tokens.lock().map(|t| t.account.clone()).unwrap_or_default()
     }
 
-    /// Runs `f` with the session token; an expired session is refreshed once and retried.
+    /// Runs `f` with the session token; an expired session is refreshed once and retried. A ticket session the
+    /// server won't refresh (bound to another address, ended) gets a new ticket from the OpenHL account instead.
     fn with_session<T>(&self, f: impl Fn(&str) -> Result<T, AccountError>) -> Result<T, AccountError> {
         let session = self.tokens.lock().map(|t| t.session.clone()).unwrap_or_default();
         match f(&session) {
             Err(AccountError::Http { status: 401, .. }) => {
                 let refresh = self.tokens.lock().map(|t| t.refresh.clone()).unwrap_or_default();
-                let fresh = self.client.refresh(&refresh)?;
+                let fresh = match self.client.refresh(&refresh) {
+                    Ok(t) => t,
+                    Err(AccountError::Http { status: 401, .. }) if self.openhl => {
+                        let central = super::openhl::current().ok_or_else(need_openhl)?;
+                        ticket_tokens(&self.client, &self.server, &central, None)?
+                    }
+                    Err(e) => return Err(e),
+                };
                 let s = fresh.session.clone();
                 if let Ok(mut t) = self.tokens.lock() {
                     *t = fresh;
@@ -396,17 +442,12 @@ impl AccountSession {
         let (account, refresh) = self.tokens.lock().map(|t| (t.account.clone(), t.refresh.clone())).unwrap_or_default();
         let directory = self.directory.lock().map(|d| d.clone()).unwrap_or_default();
         let mut f = Sessions::load();
-        f.put(Saved { server: self.server.clone(), account, refresh, directory });
+        f.put(Saved { server: self.server.clone(), account, refresh, directory, openhl: self.openhl });
         f.save();
     }
 
-    /// RC66: signs in again with a remembered refresh token (rotates it; the new one is saved).
-    /// A refused token (`Http { status: 401 }`) is forgotten here.
-    pub fn restore(saved: &Saved) -> Result<Arc<AccountSession>, AccountError> {
-        Self::restore_at(saved, &saved.server)
-    }
-
-    /// Shared store phase 4: [`Self::restore`] at `server`, which may be another realm of the saved sign-in's
+    /// RC66: signs in again with a remembered refresh token (rotates it; the new one is saved; a refused
+    /// token, `Http { status: 401 }`, is forgotten here). Shared store phase 4: at `server`, which may be another realm of the saved sign-in's
     /// directory (realms share accounts and sessions; each realm still issues its own connect tokens). The
     /// rotated token is saved for `server` and replaces the sibling's entry.
     pub fn restore_at(saved: &Saved, server: &str) -> Result<Arc<AccountSession>, AccountError> {
@@ -424,13 +465,22 @@ impl AccountSession {
             }
             Err(e) => {
                 // Only the server the token was saved for can say it's dead (a sibling refusing it forgets nothing).
-                if matches!(e, AccountError::Http { status: 401, .. }) && server_key(&saved.server) == server_key(&server) {
+                let dead = matches!(e, AccountError::Http { status: 401, .. });
+                if dead && server_key(&saved.server) == server_key(&server) {
                     forget_session(&saved.server);
+                }
+                // A ticket session (bound to an address this PC no longer has, or ended): a new ticket instead.
+                if dead && saved.openhl {
+                    let central = super::openhl::current().ok_or_else(need_openhl)?;
+                    let s = AccountSession::with_ticket(&server, &central)?;
+                    s.set_directory(Some(&saved.directory).filter(|d| !d.is_empty()).map(String::as_str));
+                    s.remember();
+                    return Ok(s);
                 }
                 return Err(e);
             }
         };
-        let s = Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Mutex::new(saved.directory.clone()) });
+        let s = Arc::new(AccountSession { server, client, tokens: Mutex::new(tokens), remember: Default::default(), directory: Mutex::new(saved.directory.clone()), openhl: saved.openhl });
         s.remember();
         Ok(s)
     }
@@ -451,6 +501,9 @@ pub struct Saved {
     /// directory: its realms share accounts, so any of them takes it ([`Sessions::get_in`]).
     #[serde(default)]
     pub directory: String,
+    /// Made with a join ticket from the OpenHL account (forgotten when it signs out).
+    #[serde(default)]
+    pub openhl: bool,
 }
 
 impl std::fmt::Debug for Saved {
@@ -555,6 +608,98 @@ pub fn forget_session(server: &str) {
     }
 }
 
+/// Forgets every remembered session made with the OpenHL account (it signed out on this PC).
+pub fn forget_openhl_sessions() {
+    let mut f = Sessions::load();
+    let n = f.sessions.len();
+    f.sessions.retain(|s| !s.openhl);
+    if f.sessions.len() != n {
+        f.save();
+    }
+}
+
+/// The error a sign-in gives when the OpenHL account must be signed in first.
+fn need_openhl() -> AccountError {
+    AccountError::Http { status: 401, message: "sign in to your OpenHL account".into(), code: super::openhl::NEED_SIGN_IN.into() }
+}
+
+/// `server`'s address, a client pinned to the certificate it presents now (first-use trust as anywhere; a
+/// changed certificate is refused here, before any ticket exists), the pin it had and the fingerprint seen.
+fn pinned(server: &str) -> Result<(String, AccountClient, Pin, [u8; 32]), AccountError> {
+    let server = normalize_server(server);
+    let pin = pin_for(&server);
+    let client = AccountClient::new(&server, DEFAULT_PORT, pin)?;
+    let (_, fp) = client.call::<(), ServerInfo>("GET", &format!("{}/health", shared::account::API), None, None)?;
+    Ok((server, AccountClient { pin: Pin::Fingerprint(fp), ..client }, pin, fp))
+}
+
+/// A join ticket for `server` naming `client`'s pinned certificate, presented to it (`claim`: claiming a local
+/// account with its password instead). A ticket the server found for another address, used or expired is
+/// replaced once with a fresh one.
+fn ticket_tokens(client: &AccountClient, server: &str, central: &super::openhl::CentralAccount, claim: Option<(&str, &str)>) -> Result<Tokens, AccountError> {
+    let Pin::Fingerprint(fp) = client.pin else { return Err(AccountError::Tls("no pinned certificate".into())) };
+    let (key, cert) = (server_key(server), fingerprint_hex(&fp));
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        let ticket = central.ticket(&key, &cert).map_err(super::openhl::ServiceError::into_account)?;
+        let r = match claim {
+            Some((username, password)) => client.session_claim(&ClaimRequest { ticket, username: username.to_owned(), password: password.to_owned() }),
+            None => client.session_ticket(&ticket),
+        };
+        match r {
+            Ok((t, _)) => return Ok(t),
+            Err(e) if tries < 2 && matches!(e.code(), "wrong_ip" | "ticket_used" | "ticket_expired") => {
+                bevy::log::info!("account: {key} refused the join ticket ({}); asking for a fresh one", e.code());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// How the launcher gets into a server.
+#[derive(Debug)]
+pub enum SignIn {
+    Session(Arc<AccountSession>),
+    /// An `auth: openhl` server and no OpenHL account signed in here: sign in to OpenHL first.
+    NeedOpenHl,
+    /// A server with its own accounts and no remembered session that works: its sign-in form.
+    NeedLocal,
+    /// An `auth: openhl` server where an unclaimed local account has the player's name: claim it.
+    Claim(String),
+    Failed(AccountError),
+}
+
+/// Signs in on `server` the way it takes (its `/v1/health` says): a remembered session first (`saved`), then,
+/// on an OpenHL server, a join ticket from the signed-in OpenHL account. Never a password.
+pub fn sign_in(server: &str, saved: Option<&Saved>) -> SignIn {
+    let server = normalize_server(server);
+    let info = match AccountClient::new(&server, DEFAULT_PORT, pin_for(&server)).and_then(|c| c.health()) {
+        Ok(i) => i,
+        Err(e) => return SignIn::Failed(e),
+    };
+    let restored = saved.map(|s| AccountSession::restore_at(s, &server));
+    if !info.openhl() {
+        return match restored {
+            Some(Ok(s)) => SignIn::Session(s),
+            Some(Err(AccountError::Http { status: 401, .. })) | None => SignIn::NeedLocal,
+            Some(Err(e)) => SignIn::Failed(e),
+        };
+    }
+    match restored {
+        Some(Ok(s)) if s.openhl => return SignIn::Session(s),
+        Some(Err(e)) if e.code() != super::openhl::NEED_SIGN_IN && !matches!(e, AccountError::Http { status: 401, .. }) => return SignIn::Failed(e),
+        _ => {}
+    }
+    let Some(central) = super::openhl::current() else { return SignIn::NeedOpenHl };
+    match AccountSession::with_ticket(&server, &central) {
+        Ok(s) => SignIn::Session(s),
+        Err(e) if e.code() == "claim_required" => SignIn::Claim(central.username()),
+        Err(e) if e.code() == super::openhl::NEED_SIGN_IN => SignIn::NeedOpenHl,
+        Err(e) => SignIn::Failed(e),
+    }
+}
+
 /// What the front-end's server list learns about one server: its `/v1/health` answer and its
 /// ping: the TCP connect time of that request (one network round trip to the server's account
 /// port; the TLS handshake and the request are not counted). Read-only: never remembers a
@@ -596,6 +741,7 @@ mod tests {
     fn sessions_keep_one_per_server() {
         let mut f = Sessions::default();
         f.put(Saved { server: "realm1.example".into(), account: "ada".into(), refresh: "r1".into(), ..Default::default() });
+        assert!(!f.sessions[0].openhl);
         f.put(Saved { server: "b.example:5000".into(), account: "bo".into(), refresh: "r2".into(), ..Default::default() });
         f.put(Saved { server: "Realm1.Example:5000".into(), account: "ada".into(), refresh: "r3".into(), ..Default::default() });
         assert_eq!(f.sessions.len(), 2);
@@ -614,13 +760,13 @@ mod tests {
     fn realms_of_a_directory_share_the_sign_in() {
         let dir = "https://realms.example/v1";
         let mut f = Sessions::default();
-        f.put(Saved { server: "realm1.example:5000".into(), account: "ada".into(), refresh: "r1".into(), directory: dir.into() });
+        f.put(Saved { server: "realm1.example:5000".into(), account: "ada".into(), refresh: "r1".into(), directory: dir.into(), ..Default::default() });
         f.put(Saved { server: "lan.example:5000".into(), account: "bo".into(), refresh: "l1".into(), ..Default::default() });
         assert_eq!(f.get_in("realm2.example:5000", Some(dir)).map(|s| s.refresh.as_str()), Some("r1"), "a sibling realm borrows it");
         assert!(f.get_in("realm2.example:5000", None).is_none(), "not listed in the directory: no");
         assert!(f.get_in("other.example:5000", Some("https://elsewhere/v1")).is_none());
         assert_eq!(f.get_in("lan.example", None).map(|s| s.refresh.as_str()), Some("l1"));
-        f.put(Saved { server: "realm2.example:5000".into(), account: "ada".into(), refresh: "r2".into(), directory: dir.into() });
+        f.put(Saved { server: "realm2.example:5000".into(), account: "ada".into(), refresh: "r2".into(), directory: dir.into(), ..Default::default() });
         assert!(f.get("realm1.example:5000").is_none(), "the rotated sibling entry is gone");
         assert_eq!(f.get_in("realm1.example:5000", Some(dir)).map(|s| s.refresh.as_str()), Some("r2"));
         assert_eq!(f.sessions.len(), 2);
@@ -719,5 +865,115 @@ mod tests {
         assert!(forget_in(&mut m, &normalize_server("Play.Example.com")));
         assert_eq!(m.keys().collect::<Vec<_>>(), vec!["127.0.0.1:5000"]);
         assert!(!forget_in(&mut m, "other:5000"));
+    }
+
+    /// A local TLS game server (a throwaway self-signed certificate) answering each request by its path;
+    /// returns its address, its certificate's fingerprint and the requests it saw.
+    fn tls_mock(answer: fn(&str) -> (&'static str, String)) -> (String, [u8; 32], Arc<Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("127.0.0.1:{}", l.local_addr().unwrap().port());
+        let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let fp = shared::account::cert_fingerprint(cert.cert.der());
+        let key = rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let cfg = Arc::new(rustls::ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(vec![cert.cert.der().clone()], key).unwrap());
+        let seen = Arc::new(Mutex::new(vec![]));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(tcp) = conn else { continue };
+                let mut s = rustls::StreamOwned::new(rustls::ServerConnection::new(cfg.clone()).unwrap(), tcp);
+                let mut buf = vec![0u8; 16384];
+                let Ok(n) = s.read(&mut buf) else { continue };
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split(' ').nth(1).unwrap_or_default().to_owned();
+                seen2.lock().unwrap().push(req);
+                let (status, body) = answer(&path);
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = s.flush();
+                s.conn.send_close_notify();
+                let _ = s.flush();
+            }
+        });
+        (addr, fp, seen)
+    }
+
+    fn openhl_game(path: &str) -> (&'static str, String) {
+        match path {
+            "/v1/health" => ("200 OK", r#"{"ok":true,"name":"Mock","auth":"openhl"}"#.into()),
+            "/v1/session/ticket" => ("200 OK", r#"{"account":"Ada_99","session":"S1","session_expires_in":900,"refresh":"R1","imported":true}"#.into()),
+            _ => ("404 Not Found", r#"{"error":"not found"}"#.into()),
+        }
+    }
+
+    /// Joining an `auth: openhl` server (local mocks only): no OpenHL account -> its sign-in; with one, the
+    /// certificate is checked first, the ticket names exactly that certificate and the server's key, and goes
+    /// only to that server; the session is remembered as an OpenHL one. A server whose certificate changed
+    /// gets no ticket (the service is never asked). A local name to claim reads as `Claim`.
+    #[test]
+    fn tickets_go_only_to_the_pinned_server() {
+        let _g = PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("openhl-ticket-join-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        // SAFETY: tests that touch these env vars hold PIN_ENV_LOCK.
+        unsafe {
+            std::env::set_var("OPENHL_KNOWN_SERVERS", dir.join("known.json"));
+            std::env::set_var("OPENHL_SESSION_FILE", dir.join("session.json"));
+            std::env::set_var("OPENHL_ACCOUNT_FILE", dir.join("account.json"));
+        }
+        let _ = std::fs::remove_file(dir.join("known.json"));
+        let (game, fp, seen) = tls_mock(openhl_game);
+        super::super::openhl::set_current(None);
+        assert!(matches!(sign_in(&game, None), SignIn::NeedOpenHl));
+        let (base, svc) = super::super::openhl::tests::mock(vec![
+            ("200 OK", r#"{"account":"a1","username":"Ada_99","token":"TOK","expires_s":1}"#.into()),
+            ("200 OK", r#"{"ticket":"P.S","expires_s":60}"#.into()),
+        ]);
+        let central = super::super::openhl::CentralAccount::login(&base, "Ada_99", "long enough pw").unwrap();
+        super::super::openhl::set_current(Some(central));
+        let s = match sign_in(&game, None) {
+            SignIn::Session(s) => s,
+            other => panic!("{other:?}"),
+        };
+        assert!(s.openhl() && s.account() == "Ada_99");
+        assert_eq!(pin_for(&game), Pin::Fingerprint(fp), "pinned on first use");
+        s.remember();
+        assert!(Sessions::load().get(&game).is_some_and(|x| x.openhl), "remembered as an OpenHL session");
+        let svc_seen = svc.join().unwrap();
+        let body = super::super::openhl::tests::body(&svc_seen[1]);
+        assert_eq!(body["cert"], fingerprint_hex(&fp), "the ticket names the certificate just seen");
+        assert_eq!(body["server"], server_key(&game));
+        let reqs = seen.lock().unwrap().clone();
+        assert!(reqs[reqs.len() - 2].starts_with("GET /v1/health") && reqs.last().unwrap().contains("\"ticket\":\"P.S\""), "{reqs:?}");
+        assert!(!reqs.iter().any(|r| r.contains("TOK")), "the OpenHL token never reaches a game server");
+        // Signing out of OpenHL forgets the OpenHL sessions.
+        forget_openhl_sessions();
+        assert!(Sessions::load().get(&game).is_none());
+        // Certificate changed: refused before any ticket (the service would panic on an unscripted request).
+        assert!(trust(&game, &fingerprint_hex(&[7u8; 32])));
+        let (base2, svc2) = super::super::openhl::tests::mock(vec![("200 OK", r#"{"account":"a1","username":"Ada_99","token":"TOK2","expires_s":1}"#.into())]);
+        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::login(&base2, "Ada_99", "long enough pw").unwrap()));
+        let n = seen.lock().unwrap().len();
+        assert!(matches!(sign_in(&game, None), SignIn::Failed(AccountError::PinMismatch { .. })));
+        assert_eq!(seen.lock().unwrap().len(), n, "nothing sent to a server whose certificate changed");
+        assert_eq!(svc2.join().unwrap().len(), 1, "no ticket asked for");
+        // A local name to claim.
+        let (claim_game, _, _) = tls_mock(|p| match p {
+            "/v1/health" => ("200 OK", r#"{"auth":"openhl"}"#.into()),
+            _ => ("409 Conflict", r#"{"error":"an account named Ada_99 already exists","code":"claim_required"}"#.into()),
+        });
+        let (base3, _svc3) = super::super::openhl::tests::mock(vec![
+            ("200 OK", r#"{"account":"a1","username":"Ada_99","token":"TOK3","expires_s":1}"#.into()),
+            ("200 OK", r#"{"ticket":"P.S","expires_s":60}"#.into()),
+        ]);
+        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::login(&base3, "Ada_99", "long enough pw").unwrap()));
+        assert!(matches!(sign_in(&claim_game, None), SignIn::Claim(n) if n == "Ada_99"));
+        super::super::openhl::set_current(None);
+        unsafe {
+            std::env::remove_var("OPENHL_KNOWN_SERVERS");
+            std::env::remove_var("OPENHL_SESSION_FILE");
+            std::env::remove_var("OPENHL_ACCOUNT_FILE");
+        }
     }
 }

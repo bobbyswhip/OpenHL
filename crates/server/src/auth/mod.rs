@@ -18,6 +18,10 @@
 //! - **Rate limits**: per-IP token bucket on every request + per-username and per-IP failed-
 //!   login backoff ([`limit`]).
 //! - **Logs** name accounts and peers, never passwords, tokens or hashes.
+//! - **OpenHL accounts** (`--auth openhl`, docs/design/accounts.md): players sign in with a join ticket
+//!   ([`ticket`]) instead of a password; the password endpoints answer 403 `central_accounts`. A ticket's
+//!   account is bound to a local account by its `sub` (`store::openhl`); its session works only from the
+//!   address it was issued to, and so does the connect token that session gets ([`IssuedTokens`]).
 
 // Play proofs for the OpenHL directory (`/v1/attest`).
 pub mod attest;
@@ -26,11 +30,13 @@ pub mod limit;
 pub mod listing;
 // rc76 (A13): reserved account and character names.
 pub mod names;
+// OpenHL join tickets (docs/design/accounts.md).
+pub mod ticket;
 pub mod tls;
 
 use std::{
     collections::HashMap,
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Condvar, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -213,20 +219,46 @@ pub fn refresh_hash(token: &str) -> [u8; 32] {
 /// Netcode client ids handed out by `/connect` and not used yet (shared with the game thread,
 /// which consumes one per join).
 #[derive(Resource, Clone, Default)]
-pub struct IssuedTokens(Arc<Mutex<HashMap<u64, (TokenBinding, Instant)>>>);
+pub struct IssuedTokens(pub(crate) Arc<Mutex<HashMap<u64, Issued>>>);
+
+/// One connect token handed out: who it is for, until when, and (a join-ticket session's) the only
+/// address its UDP join may come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Issued {
+    pub binding: TokenBinding,
+    pub until: Instant,
+    pub ip: Option<IpAddr>,
+}
 
 impl IssuedTokens {
     pub fn issue(&self, client_id: u64, b: TokenBinding) {
+        self.issue_bound(client_id, b, None);
+    }
+
+    /// [`Self::issue`] for a session bound to `ip`: the join must come from that address.
+    pub fn issue_bound(&self, client_id: u64, b: TokenBinding, ip: Option<IpAddr>) {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        m.retain(|_, (_, until)| *until > now);
-        m.insert(client_id, (b, now + Duration::from_secs(CONNECT_TOKEN_TTL as u64 + 30)));
+        m.retain(|_, i| i.until > now);
+        m.insert(client_id, Issued { binding: b, until: now + Duration::from_secs(CONNECT_TOKEN_TTL as u64 + 30), ip: ip.map(ticket::canonical) });
     }
 
     /// Consumes `client_id`'s issuance if it matches `b` (a replayed token fails here).
     pub fn consume(&self, client_id: u64, b: &TokenBinding) -> bool {
+        self.consume_from(client_id, b, None)
+    }
+
+    /// [`Self::consume`], and a bound issuance also needs the join's UDP `peer` to be its address (a token
+    /// relayed to another machine fails here). The issuance is spent either way.
+    pub fn consume_from(&self, client_id: u64, b: &TokenBinding, peer: Option<IpAddr>) -> bool {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        matches!(m.remove(&client_id), Some((have, until)) if have == *b && until > Instant::now())
+        match m.remove(&client_id) {
+            Some(i) if i.binding == *b && i.until > Instant::now() => match i.ip {
+                Some(want) => peer.is_some_and(|p| ticket::canonical(p) == want),
+                None => true,
+            },
+            _ => false,
+        }
     }
 }
 
@@ -237,6 +269,83 @@ pub enum AuthMode {
     Dev,
     /// Random netcode key; only connect tokens from `/connect` get in.
     Accounts,
+}
+
+/// Whose accounts players sign in with over HTTPS (`--auth`; `/v1/health`'s `auth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountMode {
+    /// OpenHL accounts: join tickets only, never a password (docs/design/accounts.md). Listable.
+    OpenHl,
+    /// The server's own accounts (username + password, kept in its store): LAN, offline, private.
+    Local,
+}
+
+impl AccountMode {
+    /// `/v1/health`'s word.
+    pub fn word(self) -> &'static str {
+        match self {
+            AccountMode::OpenHl => "openhl",
+            AccountMode::Local => "local",
+        }
+    }
+}
+
+/// `--auth <value>`: `openhl` (OpenHL accounts), `local` (the server's own accounts; `accounts` is its
+/// old name), `dev` (any name joins; the server's own accounts still work over HTTPS).
+pub fn parse_auth(v: &str) -> Option<(AuthMode, AccountMode)> {
+    match v {
+        "openhl" => Some((AuthMode::Accounts, AccountMode::OpenHl)),
+        "local" | "accounts" => Some((AuthMode::Accounts, AccountMode::Local)),
+        "dev" => Some((AuthMode::Dev, AccountMode::Local)),
+        _ => None,
+    }
+}
+
+/// Where banned players appeal (docs/design/trust-and-safety.md).
+pub const APPEAL_EMAIL: &str = "openhl@agentmail.to";
+
+/// OpenHL accounts on this server (`--auth openhl`).
+pub struct Central {
+    pub verifier: ticket::Verifier,
+    /// This server's certificate SHA-256 (`AA:BB:..`): a ticket's `aud` must be it.
+    pub aud: String,
+    /// The server listens on loopback or private addresses only (a LAN host): a LAN player's ticket names
+    /// the public address the service saw, so loopback and private peers may differ from it.
+    pub lan_bind: bool,
+}
+
+impl Central {
+    /// `fp`: the certificate's SHA-256; `bind`: the HTTPS listen address.
+    pub fn new(verifier: ticket::Verifier, fp: &[u8; 32], bind: IpAddr) -> Self {
+        Central { verifier, aud: shared::account::fingerprint_hex(fp), lan_bind: !bind.is_unspecified() && ticket::local_or_private(bind) }
+    }
+}
+
+/// `auth.*` properties (docs/properties/auth.md). Plugins can't change them (`props_cfg` locks the namespace).
+pub mod tuning {
+    shared::tunables! {
+        prefix = "auth";
+        /// A join ticket must come from the IP address it names (the address the OpenHL service saw). A server
+        /// bound to loopback or private addresses only (LAN hosting) always lets loopback and private peers
+        /// differ, since the service sees a LAN player by their public address. False: loopback and private
+        /// peers may differ on any server. A public peer's ticket must always match.
+        #[prop()]
+        pub static TICKET_IP_CHECK: bool = true;
+        /// Refuse join tickets whose OpenHL standing is "banned" (maintainer network bans; the player is shown
+        /// the reason code and how to appeal). `/ban allow <name>` lets one player in anyway. False: banned
+        /// players may join; `/status` and `/bans` show who.
+        #[prop()]
+        pub static REJECT_BANNED: bool = true;
+        /// The OpenHL service: where the ticket signing keys are fetched (`<url>/v1/keys`, cached for an hour;
+        /// the cached and built-in keys keep working while it is unreachable). Empty: never fetched.
+        #[prop(reload = Restart)]
+        pub static SERVICE_URL: String = shared::account::SERVICE_URL.to_owned();
+        /// Development only: one more ticket key to trust, as the local service prints it
+        /// (`python deploy/backend/directory-local.py --print-key`: `{"kid","alg":"ES256","x","y"}`). Never set
+        /// this on a public server unless you run that service yourself.
+        #[prop(reload = Restart)]
+        pub static TRUST_KEY: String = String::new();
+    }
 }
 
 /// Everything the HTTPS handlers need.
@@ -254,6 +363,14 @@ pub struct AuthContext {
     pub status: ServerStatus,
     /// Live play-proof codes (`/v1/attest`).
     pub attests: attest::Attests,
+    /// OpenHL accounts (`--auth openhl`); `None`: the server's own accounts.
+    pub openhl: Option<Arc<Central>>,
+}
+
+impl AuthContext {
+    pub fn account_mode(&self) -> AccountMode {
+        if self.openhl.is_some() { AccountMode::OpenHl } else { AccountMode::Local }
+    }
 }
 
 /// Live numbers for the server list (/v1/health): the game loop keeps `players` current.

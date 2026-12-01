@@ -29,6 +29,8 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 pub mod account;
+// The player's OpenHL account and join tickets (docs/design/accounts.md).
+pub mod openhl;
 pub mod protect;
 pub mod avatar;
 pub mod bot;

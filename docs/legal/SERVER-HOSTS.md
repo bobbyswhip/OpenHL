@@ -7,9 +7,11 @@ cannot see or control it.
 
 ## What your server holds
 
-- **Database** (`openhl.db` and its backups): account names, password hashes, characters and
-  progress, in-game letters, trades, bans and mutes, and your server's certificate key. Keep it
-  private and never share it.
+- **Database** (`openhl.db` and its backups): account names, characters and progress, in-game
+  letters, trades, bans and mutes, and your server's certificate key. With OpenHL accounts
+  (`--auth openhl`) it holds each player's OpenHL account id and username, never a password: players
+  sign in with a join ticket. With your own accounts (`--auth local`) it holds their password
+  hashes. Keep it private and never share it.
 - **Console log:** sign-ins with account names and IP addresses, public chat lines (whispers and
   study-group lines without their text), and moderation actions. If you save it to a file, that
   file holds the same.
@@ -33,8 +35,8 @@ Before people join, tell them in your server listing or rules:
 - who runs the server and how to reach you;
 - what you keep (the list above) and for how long;
 - which plugins you run;
-- how they can ask you to delete their account (you delete it with `/account delete <username>` in
-  the server console).
+- how they can ask you to delete their account on your server (you delete it with `/account delete
+  <username>` in the server console; their OpenHL account is theirs and isn't affected).
 
 Depending on where you and your players live, data protection law may apply to you.
 
