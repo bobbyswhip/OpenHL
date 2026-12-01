@@ -43,6 +43,8 @@ use anyhow::Context;
 use bevy::prelude::*;
 
 pub use settings::{QualityChoice, RESOLUTIONS, Settings, WindowModeChoice, apply_live as settings_apply_live, path as settings_path};
+/// The player files whose names and addresses the bug report scrubs (`crate::release::scrub`).
+pub(crate) use {friends::path as friends_path, lastspot::path as last_spot_path, servers::{list_path as servers_path, meta_path as servers_meta_path}};
 
 /// Settings changed from inside the game (HL's settings screen, `crate::hlui::settings`): the
 /// launcher's app takes them as its own (saved, applied live); without a launcher the sender

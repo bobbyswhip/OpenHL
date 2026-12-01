@@ -109,6 +109,11 @@ which the launcher's Friends tab uses to show who is playing where.
 - Players and the world: `/list`, `/kick <name> [reason]`, `/say <text>`, `/tp`, `/time`,
   `/weather`, `/season`, `/save`, `/backup`, `/resetpassword <account>`, `/quit`. `--help`
   lists the rest.
+- `/account delete <username>` shows what would be deleted; `/account delete <username> confirm`
+  deletes the account, its sign-ins, characters, bank, letters, Exchange listings, mutes, bios,
+  ignores and reports, and removes it from item, gold, trade and duel records. A player online is
+  kicked first. A banned account keeps only its locked name, its ban and the reports about it, so
+  the ban still holds. Backups made before the deletion still hold the account until they rotate out.
 
 ## Plugins
 

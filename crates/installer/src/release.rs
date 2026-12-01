@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 
 /// The `<base>` built into the installer (`--source` / `OPENHL_RELEASE_URL` override it), e.g.
 /// `https://github.com/<org>/<repo>/releases`. Empty until the repository is public.
-pub const DEFAULT_SOURCE: &str = "https://github.com/bobbyswhip/OpenHL-rs/releases";
+pub const DEFAULT_SOURCE: &str = "https://github.com/bobbyswhip/OpenHL/releases";
 
 /// The manifest's asset name.
 pub const MANIFEST_NAME: &str = "OpenHL-windows-x64.json";

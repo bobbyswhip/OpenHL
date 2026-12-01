@@ -20,7 +20,7 @@ music are read from **your own copy of Hogwarts Legacy** while you play.
 Windows 10 or 11 (64-bit), a DirectX 12 or Vulkan GPU, Hogwarts Legacy installed, 32 GB of RAM
 recommended.
 
-1. Download `OpenHL-Setup.exe` from [Releases](https://github.com/bobbyswhip/OpenHL-rs/releases/latest) and run it.
+1. Download `OpenHL-Setup.exe` from [Releases](https://github.com/bobbyswhip/OpenHL/releases/latest) and run it.
 2. OpenHL finds your Hogwarts Legacy install (or asks for the folder) and prepares a cache on the
    first launch, which takes a few minutes.
 3. Join a server from the server list.
@@ -68,6 +68,8 @@ OpenHL has no telemetry and no analytics.
 - When you join a server, your account name, password, character, chat and push-to-talk voice go
   to that server and nowhere else. Whoever hosts the server can see them.
 - Bug reports are a text file you choose to send.
+
+Full policy: [docs/legal/PRIVACY.md](docs/legal/PRIVACY.md).
 
 ## Code signing policy
 

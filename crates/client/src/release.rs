@@ -6,7 +6,8 @@
 //!   backtrace, version, command line) before the usual panic output ([`install_panic_hook`]).
 //! - **`openhl report`**: one text file a player can send us: version, OS, RAM, GPU, install and
 //!   cache state, the settings file, the newest logs (tails) and crash files. Home paths are
-//!   shortened to `~`. Characters, account files, keys and the server DB are never read.
+//!   shortened to `~`; account names, character names and server addresses are replaced by
+//!   tokens ([`scrub`]). Characters, sign-in tokens, keys and the server DB are never included.
 //! - **`openhl prepare`**: the launcher's first-run preparation without a window (install
 //!   discovery, disk space, opening the containers, the world index, HL's music score), plus cache verify/repair
 //!   (`hlassets::cachecheck`). Honours `OPENHL_HOME` and `--game-dir`, so it can be tried on a
@@ -18,6 +19,8 @@ use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use hlassets::cachecheck::utc_stamp;
+
+pub mod scrub;
 
 /// Log files kept (oldest deleted first).
 pub const KEEP_LOGS: usize = 10;
@@ -476,8 +479,8 @@ fn tail(p: &Path, max: usize) -> String {
 
 const REPORT_USAGE: &str = "usage: openhl report [--out <file>]
   Writes one text file to send with a bug report: version, OS, RAM, GPU, install and cache
-  state, settings, the newest logs and crash files. Never includes characters, account
-  files or keys. Default: <OpenHL folder>/reports/openhl-report-<time>.txt";
+  state, settings, the newest logs and crash files. Never includes characters, account or
+  character names, server addresses, passwords or keys. Default: <OpenHL folder>/reports/openhl-report-<time>.txt";
 
 /// `openhl report [--out <file>]`
 pub fn report_main(mut args: impl Iterator<Item = String>) -> Result<()> {
@@ -533,20 +536,22 @@ pub fn report_main(mut args: impl Iterator<Item = String>) -> Result<()> {
     put(format!("binkhelper: {}", crate::video_convert::find_helper().map(|p| p.display().to_string()).unwrap_or_else(|| "not found (paintings stay stills)".into())));
     put(String::new());
     put("## settings.ron".into());
-    let settings = std::env::var_os("OPENHL_SETTINGS").map(PathBuf::from).unwrap_or_else(|| home.join("settings.ron"));
-    put(std::fs::read_to_string(&settings).unwrap_or_else(|_| "(none)".into()));
+    let settings = crate::launcher::settings_path();
+    put(std::fs::read_to_string(&settings).map_or_else(|_| "(none)".into(), |t| scrub::settings(&t)));
+    // Account names, character names and server addresses never leave in the logs.
+    let names = scrub::Scrub::from_files(&settings);
     if let Some(logs) = logs_dir() {
         let crashes = newest(&logs, "crash-");
         put(format!("## Crash files ({} kept, newest 5 shown)", crashes.len()));
         for c in crashes.iter().take(5) {
             put(format!("### {}", c.display()));
-            put(tail(c, 64 * 1024));
+            put(names.apply(&tail(c, 64 * 1024)));
         }
         let all = newest(&logs, "openhl-");
         put(format!("## Logs ({} kept, newest 3 shown, last 512 KB each)", all.len()));
         for l in all.iter().take(3) {
             put(format!("### {}", l.display()));
-            put(tail(l, 512 * 1024));
+            put(names.apply(&tail(l, 512 * 1024)));
         }
     }
     // Shorten home paths (user names) in everything above.
@@ -561,7 +566,7 @@ pub fn report_main(mut args: impl Iterator<Item = String>) -> Result<()> {
     }
     std::fs::write(&out, r).with_context(|| format!("writing {}", out.display()))?;
     println!("report written: {}", out.display());
-    println!("Send this file with your bug report. It contains no characters, passwords or keys.");
+    println!("Send this file with your bug report. It contains no characters, account or character names, server addresses, passwords or keys.");
     Ok(())
 }
 

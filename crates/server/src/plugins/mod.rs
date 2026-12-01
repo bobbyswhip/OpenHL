@@ -1223,6 +1223,17 @@ fn chat_command(
     })
 }
 
+/// The server log's line for a delivered chat line. Public lines (nearby, house, everyone) carry the
+/// sender's name and the text; a whisper or a study-group line only that it happened (the sender's
+/// character id), never its text or recipient.
+fn chat_log_line(pc: &PendingChat, from_name: &str, from_character: i64, text: &str, recipients: usize) -> String {
+    let style = if pc.style == crate::rp::Style::Plain { String::new() } else { format!(" {:?}", pc.style) };
+    match pc.channel {
+        ChatChannel::Whisper | ChatChannel::Group => format!("chat [{:?}{style}] from character {from_character} ({recipients} recipient(s))", pc.channel),
+        _ => format!("chat [{:?}{style}] {from_name}: {text} ({recipients} recipient(s))", pc.channel),
+    }
+}
+
 /// Who a delivered line reaches. `house_of` is the live house (school's `Student`); `global_open`
 /// is `chat.global` or the sender's `openhl.chat.global` (closed: only the sender sees it).
 fn chat_recipients<'a, H: PartialEq>(pc: &PendingChat, snap: &'a Snapshot, say_r2: f32, house_of: impl Fn(&PlayerSnap) -> Option<H>, global_open: bool) -> Vec<&'a PlayerSnap> {
@@ -1753,8 +1764,7 @@ fn apply(
         let recipients = chat_recipients(&pc, &snap, say_r2, house_of, global_open);
         // rc78: an account's chat never reaches those who ignore it (`crate::rp`).
         let recipients: Vec<&PlayerSnap> = recipients.into_iter().filter(|r| r.id == from.id || !crate::rp::ignored(r.character_id, from.character_id)).collect();
-        let style = if pc.style == crate::rp::Style::Plain { String::new() } else { format!(" {:?}", pc.style) };
-        info!("chat [{:?}{style}] {}{}: {} ({} recipient(s))", pc.channel, from.name, pc.to.as_deref().map(|t| format!(" -> {t}")).unwrap_or_default(), text, recipients.len());
+        info!("{}", chat_log_line(&pc, &from.name, from.character_id, &text, recipients.len()));
         for r in recipients {
             // The sender's own whisper echo names who it went to.
             let shown = match (pc.channel, r.id == from.id, pc.to.as_deref()) {
@@ -1915,6 +1925,20 @@ pub fn default_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whispers and study-group lines reach the log without their text or recipient; public lines keep both.
+    #[test]
+    fn private_chat_text_never_reaches_the_log() {
+        let pc = |channel, to: Option<&str>| PendingChat { from: 1, channel, to: to.map(str::to_owned), to_id: None, style: crate::rp::Style::Plain };
+        for ch in [ChatChannel::Whisper, ChatChannel::Group] {
+            let l = chat_log_line(&pc(ch, Some("Bea")), "Ada", 7, "meet me at the bridge", 2);
+            assert!(!l.contains("bridge") && !l.contains("Bea") && !l.contains("Ada") && l.contains("character 7"), "{l}");
+        }
+        for ch in [ChatChannel::Say, ChatChannel::House, ChatChannel::Global] {
+            let l = chat_log_line(&pc(ch, None), "Ada", 7, "hello all", 3);
+            assert!(l.contains("Ada: hello all") && l.contains("3 recipient(s)"), "{l}");
+        }
+    }
 
     #[test]
     fn words_and_hex() {

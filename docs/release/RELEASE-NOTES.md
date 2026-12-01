@@ -140,5 +140,6 @@ Run `make-report.cmd` in the player folder (or `openhl report`). It writes one t
 - `settings.ron`;
 - the newest 5 crash files and the end of the 3 newest logs.
 
-Home-folder paths are shortened to `~`. It never reads characters, account or known-server
-files, keys, `voice.ron`, or server databases. Attach the file to your report.
+Home-folder paths are shortened to `~`, and account names, character names and server addresses
+are replaced with placeholders. It never includes characters, sign-in tokens, keys, `voice.ron`, or
+server databases. Attach the file to your report.

@@ -9,7 +9,7 @@ Everything hangs off ONE base URL, `<base>`, with no trailing slash:
 
 | Where | `<base>` |
 |---|---|
-| GitHub Releases | `https://github.com/bobbyswhip/OpenHL-rs/releases` |
+| GitHub Releases | `https://github.com/bobbyswhip/OpenHL/releases` |
 | Website / local test | `http://127.0.0.1:<port>/releases` (any host; `https` in production) |
 
 Two paths under it, the same ones GitHub serves:

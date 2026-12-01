@@ -747,6 +747,10 @@ impl Repo for SqliteRepo {
         Ok(())
     }
 
+    fn delete_account(&mut self, account: i64, keep_name: bool) -> anyhow::Result<Option<super::erase::Erased>> {
+        super::erase::delete_account(&mut *self.db, account, keep_name)
+    }
+
     fn list_characters(&mut self, account: i64) -> anyhow::Result<Vec<CharacterRow>> {
         let mut st = self.db.prepare("SELECT id, account_id, name, appearance FROM characters WHERE account_id = ?1 ORDER BY name")?;
         let rows = st.query_map([account], Self::character_row)?.collect::<Result<Vec<_>, _>>()?;
@@ -793,7 +797,7 @@ impl Repo for SqliteRepo {
     }
 
     fn delete_character(&mut self, account: i64, name: &str) -> anyhow::Result<bool> {
-        Ok(self.db.execute("DELETE FROM characters WHERE account_id = ?1 AND name = ?2", params![account, name.trim()])? > 0)
+        super::erase::delete_character(&mut *self.db, account, name)
     }
 
     fn rename_character(&mut self, account: i64, name: &str, new_name: &str, online: &std::collections::HashSet<i64>) -> anyhow::Result<Result<(), String>> {

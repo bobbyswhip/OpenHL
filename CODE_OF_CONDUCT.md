@@ -61,9 +61,8 @@ representative at an online or offline event.
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at:
 
-<!-- TODO(owner): put the private conduct contact here (the same address as in
-SECURITY.md, or another one) before publishing. Nothing has been filled in. -->
-`TODO: OWNER MUST ADD THE CONTACT BEFORE PUBLISHING`
+this repository's Security tab, "Report a vulnerability". The report is private: only the
+maintainers can read it. Say that it is a conduct report.
 
 All complaints will be reviewed and investigated promptly and fairly.
 

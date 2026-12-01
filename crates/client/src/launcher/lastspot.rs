@@ -45,7 +45,7 @@ pub fn enabled() -> bool {
     !std::env::var("OPENHL_LAST_SPOT").is_ok_and(|v| v.trim() == "0")
 }
 
-fn path() -> Option<PathBuf> {
+pub(crate) fn path() -> Option<PathBuf> {
     shared::paths::openhl_path("last_spot.ron")
 }
 

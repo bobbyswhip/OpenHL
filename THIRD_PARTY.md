@@ -149,3 +149,9 @@ section and marked "OpenHL patch" or "OpenHL:" in the source.
 **Our patches to every vendored Bevy / wgpu crate** (`vendor/bevy_camera`, `bevy_light`, `bevy_pbr`,
 `bevy_post_process`, `bevy_render`, `wgpu-core`) are licensed under the same terms as the crates
 they patch, **MIT OR Apache-2.0**, so they can be upstreamed. They are not AGPL.
+
+## Outfit font (SIL Open Font License 1.1)
+
+The website (`site/`) uses Outfit, copyright 2021 The Outfit Project Authors
+(<https://github.com/Outfitio/Outfit-Fonts>): unmodified Latin subsets in `site/src/fonts/`, with
+the licence text in `site/src/fonts/OFL.txt`.

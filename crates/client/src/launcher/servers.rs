@@ -139,7 +139,7 @@ pub struct Meta {
 
 pub const RECENT_MAX: usize = 12;
 
-fn meta_path() -> Option<PathBuf> {
+pub(crate) fn meta_path() -> Option<PathBuf> {
     std::env::var_os("OPENHL_SERVERS_META").map(PathBuf::from).or_else(|| shared::paths::openhl_path("servers-meta.json"))
 }
 

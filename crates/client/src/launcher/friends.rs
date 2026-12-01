@@ -42,7 +42,7 @@ pub trait FriendStore {
     fn describe(&self) -> &'static str;
 }
 
-fn path() -> Option<PathBuf> {
+pub(crate) fn path() -> Option<PathBuf> {
     std::env::var_os("OPENHL_FRIENDS").map(PathBuf::from).or_else(|| shared::paths::openhl_path("friends.json"))
 }
 

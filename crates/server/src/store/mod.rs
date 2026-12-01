@@ -20,6 +20,8 @@ pub mod db;
 pub mod crafts;
 // Economy Stage E: the Gringotts Exchange, the shops' living stock, the commission board.
 pub mod exchange;
+// Character and account deletion (no schema change: delete, or clear who a row was about).
+pub mod erase;
 // Shared store: `openhl-server db export` (a portable SQLite copy of any store).
 pub mod export;
 // Economy Stage A: today's per-account book and the `/economy` reports.
@@ -184,13 +186,17 @@ pub trait Repo: Send {
     /// M11: the argon2 hash of the account's recovery code, if it has one.
     fn recovery_hash(&mut self, account: i64) -> anyhow::Result<Option<String>>;
     fn set_recovery_hash(&mut self, account: i64, hash: &str) -> anyhow::Result<()>;
+    /// Deletes the account, its sessions and characters and everything keyed by them ([`erase`]). With
+    /// `keep_name` (a banned account) the account row stays, locked, holding only its username. `None`: no such account.
+    fn delete_account(&mut self, account: i64, keep_name: bool) -> anyhow::Result<Option<erase::Erased>>;
 
     // -- characters --
     fn list_characters(&mut self, account: i64) -> anyhow::Result<Vec<CharacterRow>>;
     fn character(&mut self, id: i64) -> anyhow::Result<Option<CharacterRow>>;
     /// Creates `name` (or, if this account already owns it, replaces its appearance).
     fn save_character(&mut self, account: i64, name: &str, appearance: &Appearance, now: i64) -> anyhow::Result<Result<i64, String>>;
-    /// Deletes the account's character `name` (and, by cascade, all its state); `false` if it has none.
+    /// Deletes the account's character `name` (and, by cascade, all its state; its letters, item and gold
+    /// record and trades lose who it was, [`erase`]); `false` if it has none.
     fn delete_character(&mut self, account: i64, name: &str) -> anyhow::Result<bool>;
     /// M11: renames the account's character `name` to `new_name`, unless its id is in `online`.
     /// `Ok(Err(why))` for a refusal (no such character, online, invalid or taken name).

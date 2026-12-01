@@ -245,8 +245,9 @@ interface host {
     kick: func(id: entity-id, reason: string) -> result<_, error>;
     /// Audited gold change (refuses to go below 0); returns the new balance. perm: economy.gold
     add-gold: func(id: entity-id, delta: s64, reason: string) -> result<u64, error>;
-    /// Audited item grant/removal; returns how many moved. perm: inventory.give / inventory.take
+    /// Audited item grant; returns how many moved. perm: inventory.give
     give-item: func(id: entity-id, item: string, qty: u32, reason: string) -> result<u32, error>;
+    /// Audited item removal; returns how many moved. perm: inventory.take
     take-item: func(id: entity-id, item: string, qty: u32, reason: string) -> result<u32, error>;
     gold: func(id: entity-id) -> option<u64>;
 
@@ -277,8 +278,9 @@ interface host {
     record location { id: string, pos: vec3, yaw: f32 }
     /// An HL location (point + yaw) by id.
     hl-location: func(id: string) -> option<location>;
-    /// Read-only SELECT over the player's own game data DB (server side). perm: gamedb.read
+    /// The result of `gamedb-query`.
     record rows { columns: list<string>, rows: list<list<prop-value>> }
+    /// Read-only SELECT over the player's own game data DB (server side). perm: gamedb.read
     gamedb-query: func(sql: string, params: list<prop-value>) -> result<rows, error>;
 
     // ---- zones (flags like pvp=deny are enforced natively, no plugin call per hit) ----
@@ -346,6 +348,7 @@ interface host {
     kv-keys: func(prefix: string) -> list<string>;
     /// Per-character data container (namespaced by this plugin). Persisted with the character.
     data-get: func(player: entity-id, key: string) -> option<prop-value>;
+    /// Sets one value in the per-character data container; `none` removes it.
     data-set: func(player: entity-id, key: string, value: option<prop-value>) -> result<_, error>;
 
     // ---- config + properties ----

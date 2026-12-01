@@ -315,8 +315,9 @@ Cache v14, previous plan (superseded for base textures by the plan above):
 - **`openhl report`** (or `make-report.cmd`) writes `reports\openhl-report-<UTC>.txt`. It contains
   the version, OS, RAM, CPUs, the GPU, install/store/build, the cache dirs with their format
   stamps, free space, whether binkhelper was found, `settings.ron`, the newest 5 crash files and
-  the tails of the 3 newest logs. Home-folder paths are cut to `~`. It never reads characters,
-  account or known-server files, keys, `voice.ron` or server DBs.
+  the tails of the 3 newest logs. Home-folder paths are cut to `~`, and account names, character
+  names and server addresses become `<account>`, `<character>` and `<server>`. It never includes
+  characters, sign-in tokens, keys, `voice.ron` or server DBs.
 
 ### Crash classes and what the release carries
 

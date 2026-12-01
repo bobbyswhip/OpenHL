@@ -118,6 +118,8 @@ mod prophet;
 mod tale;
 // rc76 (launch audit A3): text mutes and account bans.
 mod moderation;
+// 1.0 privacy: `/account delete <username>` (an account and everything about it).
+mod account_delete;
 // rc78 (launch): the roleplay chat layer and the repeatable gold sinks.
 mod rp;
 mod sinks;
@@ -237,6 +239,7 @@ console: /status | /cheats [reset] | /list | /tp <name> <x> <y> <z> | /tp <name>
          /time [<day>] [HH:MM] | /timescale <x> | /npcs | /enemies | /spawn <EnemyID> [n] [player]
          /save | /backup | /give <name> <item> [qty] | /gold <name> <+-amount>
          /resetpassword <account>   (a temporary password for a locked-out player; ends their sessions)
+         /account delete <username> [confirm]   (deletes the account, its characters and everything about them)
          /vmute <name> | /vunmute <name> | /voice   (voice chat moderation / stats)
          /school <name> | /setyear <name> <1-8> | /setcl <name> <n> | /grantspell <name> <key|all> | /revokespell <name> <key|all>
          /kp <name> <subject> <n> | /startlesson <name> <subject> [catchup] | /hp <name> <+-n> [reason] | /standings
@@ -1264,7 +1267,7 @@ fn main() {
         ));
         // Economy Stage D: the trade window (HL's bound item types) and the Owl Post (HL's Owlery and Post Office).
         app.add_plugins((trade::TradePlugin { db: db.clone() }, owlpost::OwlPostPlugin { db: db.clone(), origin }));
-        app.add_plugins((prophet::ProphetPlugin, tale::TalePlugin, moderation::ModerationPlugin, rp::RpPlugin, sinks::SinksPlugin));
+        app.add_plugins((prophet::ProphetPlugin, tale::TalePlugin, moderation::ModerationPlugin, rp::RpPlugin, sinks::SinksPlugin, account_delete::AccountDeletePlugin));
         // Economy Stage E (docs/design/economy.md §6.3, §7.1): the Gringotts Exchange and the shops' living stock.
         app.add_plugins((economy::exchange::ExchangePlugin, economy::stock::StockPlugin));
         // Lore-loop §3-4: shop talk and the Relief Fund.
@@ -2628,6 +2631,8 @@ fn console(
             // rc76 (A3): `/mute <name> [min]`, `/unmute`, `/ban <name|account|username> [reason]`, `/unban`, `/bans`.
             "/mute" | "/unmute" | "/ban" | "/unban" | "/bans" => moderation::push_console(line.trim_start_matches('\u{feff}').to_owned()),
             // rc78: `/reports [n]` (players' reports, `rp`); `/sink <name> </titles ...|/vault ...|/banner ...>` (tests).
+            // 1.0 privacy: `/account delete <username> [confirm]` (account_delete.rs).
+            "/account" => account_delete::push_console(line.trim_start_matches('\u{feff}').to_owned()),
             "/reports" => rp::push_console(line.trim_start_matches('\u{feff}').to_owned()),
             "/sink" => sinks::push_console(line.trim_start_matches('\u{feff}').to_owned()),
             "/stuck" => match rest.first().and_then(|n| find(n)).and_then(|e| players.get(e).ok()) {

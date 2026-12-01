@@ -23,7 +23,7 @@ use shared::{
 #[cfg(test)]
 pub(crate) static PIN_ENV_LOCK: Mutex<()> = Mutex::new(());
 
-fn known_path() -> Option<PathBuf> {
+pub(crate) fn known_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("OPENHL_KNOWN_SERVERS") {
         return Some(PathBuf::from(p));
     }
@@ -347,7 +347,7 @@ pub fn shared_signin_enabled() -> bool {
     shared::social::env_on("OPENHL_SHARED_SIGNIN")
 }
 
-fn sessions_path() -> Option<PathBuf> {
+pub(crate) fn sessions_path() -> Option<PathBuf> {
     std::env::var_os("OPENHL_SESSION_FILE").map(PathBuf::from).or_else(|| shared::paths::openhl_path("session.json"))
 }
 

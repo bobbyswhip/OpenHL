@@ -1,0 +1,179 @@
+# Privacy Policy
+
+Effective: 1 December 2026
+
+OpenHL is a free, open-source game made by volunteers, "the OpenHL maintainers". This page says
+what data the game, this website and the official realms handle, and who handles it.
+
+## Who is responsible
+
+- **The OpenHL maintainers:** this website, the official realm list, and the official realms (the
+  servers at the top of the launcher's server list).
+- **Community server hosts:** anyone can run an OpenHL server. Each host is responsible for the
+  data on their server. The maintainers cannot see or control it; ask that server's host.
+- **GitHub:** downloads, source code and issues are on GitHub, under GitHub's own privacy
+  statement.
+
+## No tracking
+
+OpenHL has no telemetry, no analytics, no ads and no automatic crash uploads. Logs and crash files
+stay on your PC unless you send them. This website sets no cookies and stores nothing in your
+browser. A web host may keep ordinary access logs, such as IP addresses and pages requested.
+
+## What leaves your PC
+
+### Installing and updating
+
+`OpenHL-Setup.exe` downloads OpenHL from GitHub Releases. GitHub sees your IP address and the
+installer's version, as with any download. OpenHL only updates when you run the installer or
+press **Update OpenHL**.
+
+### The server list
+
+- The launcher asks the official realm list, hosted with a cloud provider, which realms exist.
+  Joining a sleeping realm asks it to wake that realm. These requests carry the realm's id and
+  the game version, nothing about you, but like any internet request they reveal your IP address.
+- The launcher asks each server in your list, and the servers of friends you added, for its name,
+  player count and the names of players online. Those servers see your IP address.
+
+### Your account
+
+An account belongs to one server (the official realms share one). When you register or sign in,
+the launcher sends your account name and password over an encrypted connection (TLS). It
+remembers each server's certificate the first time and refuses to send your password if the
+certificate changes.
+
+The server stores:
+
+- your account name;
+- your password as a salted argon2id hash, never the password itself;
+- your recovery code, shown to you once and stored only as a hash;
+- sign-in tokens, stored only as hashes;
+- when the account was created and when you last signed in.
+
+OpenHL never asks for an email address, real name, phone number or payment details.
+
+### Playing
+
+The server receives and stores what the game needs: your characters (name, appearance, house),
+where they are, inventory, gold, progress, quests, in-game letters and trades, and in-game records
+such as house points, detentions and duel results. It keeps a record of item and gold changes to
+protect the in-game economy. Other players see your character's name, appearance, position and
+actions.
+
+### Text chat
+
+Chat goes to the server, which delivers it to the players it is for: those nearby, your house, a
+whisper's recipient, or everyone. The server prints public chat lines (nearby, house and everyone)
+with the sender's character name to its log. Whispers and study-group lines are logged only as
+having been sent, without their text or recipient. Chat is not saved in the database.
+
+### Voice chat
+
+- Push-to-talk is the default: nothing is sent until you hold the key. You can switch to voice
+  activation or turn voice chat off in Settings.
+- While you are in a game with voice chat on, the game keeps your microphone open so push-to-talk
+  starts at once. Audio is processed on your PC until you transmit.
+- Your voice is compressed on your PC and relayed by the server to players near you. The server
+  does not decode, record or store it, and nothing turns it into text.
+
+### Server logs
+
+The server prints a log to its console. It includes sign-ins, registrations and password changes
+with the account name and IP address, public chat lines, joins and moderation actions. It never includes
+passwords, tokens or password hashes. The server writes no log file unless its host saves the
+console output.
+
+On the official realms, the log is kept on the realm's machine, rotated daily with at most 7 days
+kept, and deleted when the realm shuts down.
+
+### Moderation
+
+Server moderators can kick, mute and ban accounts. A ban or mute records the account, the name,
+the reason and the time, and is kept until it is lifted. Deleting an account removes its mutes; a
+banned account keeps its name, its ban and the reports about it, locked, so the ban still holds.
+
+## Plugins
+
+Hosts can add plugins to their server. Plugins run in a sandbox with no network access and can only
+write to their own data folder. They can see character names, the account name when you join,
+positions, health, chat lines (whispers included), commands and gameplay events, and they can store
+data about characters. They never see passwords, IP addresses or voice. The host chooses which
+plugins run.
+
+## What stays on your PC
+
+Everything OpenHL writes goes to `%LOCALAPPDATA%\OpenHL`: settings, voice settings, your server and
+friends lists, remembered server certificates, a sign-in token that keeps you signed in (never your
+password), offline characters, the game-file cache, logs (the newest 10) and crash files. None of it
+is uploaded.
+
+### Bug reports
+
+`make-report.cmd` writes one text file that you choose whether to send. It contains your OpenHL
+version, OS, CPU count, RAM, GPU, where Hogwarts Legacy is installed and its version, the cache
+folders, your settings file, the newest crash files and the end of the newest logs. Your Windows
+user folder is shortened to `~`. It does not include your password, sign-in token, saved characters
+or certificate list. Account names, character names and server addresses in your settings and logs
+are replaced with placeholders. Read the file before you send it. A report posted in a
+public GitHub issue is public.
+
+## How long data is kept
+
+- **Accounts:** until the host deletes them. Deleting an account deletes its sign-ins, characters,
+  bank and the data about them; backups made before then keep it until they expire. OpenHL has
+  no self-service account deletion yet; for the official realms, ask us (see Your rights).
+- **Characters:** until you delete them in the launcher. Item and gold records and trade records
+  keep the amounts but no longer say who. Letters the character sent are deleted, except those
+  not yet collected, which stay without its name or text.
+- **In-game letters:** deleted 30 days after they are collected.
+- **Sign-in tokens:** expire after 30 days and are deleted 30 days after that.
+- **Backups:** a server keeps 7 nightly backups by default. Backups of the official realms are kept
+  for up to 30 days.
+- **Server logs:** see Server logs.
+
+## Security
+
+- Sign-in uses TLS, with the certificate pinned on first use.
+- Passwords and recovery codes are hashed with argon2id. Tokens are stored as hashes.
+- Sign-in requests are rate-limited per IP address, and failed sign-ins slow down.
+- On account servers, game traffic is encrypted per connection.
+- Plugins are sandboxed.
+- The official realms' database is private and encrypted at rest.
+
+No system is perfectly secure. Report security problems privately, as
+[SECURITY.md](../../SECURITY.md) explains.
+
+## Children
+
+OpenHL is not made for children under 13, and we do not knowingly collect data from them. If you
+think a child under 13 has an account on an official realm, tell us and we will delete it.
+
+## Your rights
+
+- Turn voice chat off, or play offline without an account.
+- Delete your characters in the launcher.
+- For an account on an official realm, you can ask for a copy of your data, a correction, or
+  deletion. Open an issue at
+  [github.com/bobbyswhip/OpenHL/issues](https://github.com/bobbyswhip/OpenHL/issues) with the
+  realm and account name. Never post your password or recovery code. We may ask you to show that
+  the account is yours.
+- For a community server, ask its host.
+
+Depending on where you live, you may have further rights over your data, including the right to
+complain to your data protection authority.
+
+## Where data is processed
+
+The official realm list and realms run with a cloud provider in the United States. GitHub may
+process data in the United States and elsewhere. Community servers can be anywhere.
+
+## Changes
+
+We change this policy in the OpenHL repository, where every change is visible in its history, and
+update the effective date.
+
+## Contact
+
+[GitHub issues](https://github.com/bobbyswhip/OpenHL/issues) for questions and requests.
+Security problems: [SECURITY.md](../../SECURITY.md).
