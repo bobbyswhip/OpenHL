@@ -107,6 +107,9 @@ pub enum PatchOp {
     RemoveCell(String),
     SetEnabled { widget: String, enabled: bool },
     SetInput(Text),
+    /// A content-pack image (pack index) as the icon of cell `cell` (docs/design/content-packs.md
+    /// §5.2). Without that image the cell keeps its item's HL icon.
+    SetIcon { cell: String, image: u16 },
 }
 
 /// Server → client: plugin UI.

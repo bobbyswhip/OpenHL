@@ -1,4 +1,4 @@
-# Content packs: design (2026-12-01; PROPOSED, awaiting owner sign-off)
+# Content packs: design (2026-12-01; approved with the recommended answers; implemented, see "As built")
 
 **Owner direction (governing).** "Make a way for servers to add their own models/content/music/etc,
 in a secure way so clients connecting don't have to worry about what servers have in their custom
@@ -16,7 +16,7 @@ code.
 
 Contents: 1 Pack and allow-list · 2 Content disarm · 3 Manifest, transport, cache · 4 Limits and
 consent · 5 Using content in the world · 6 Runtime budgets · 7 Host workflow · 8 Shared validator
-and tests · 9 Threats · 10 Phasing · 11 Open questions.
+and tests · 9 Threats · 10 Phasing · 11 Open questions · 12 As built.
 
 ---
 
@@ -711,3 +711,21 @@ days. Steps 1-2 gate everything; 3-4 and 5 can overlap once `shared::packs` is m
 | 6 | Decode in-process or in a helper process? | In-process for v1, helper process next. |
 | 7 | Default caps: Always without prompt up to 1 GiB, cache 4 GiB? | Yes. |
 | 8 | Show the pack size in the server list? | Yes, in the detail panel; no extra label. |
+
+---
+
+## 12. As built (2026-12-01)
+
+Where the implementation differs from the sections above, the safer option was taken:
+
+| Section | As built |
+|---|---|
+| §3.2 client | A downloading file is held **in memory** (at most 4 downloads plus 2 waiting for the disarm worker), never written to disk before disarm; the one resume (`Range: bytes=N-`) happens inside the same download. Server code: `crates/server/src/packs.rs`; client: `crates/client/src/packs/{mod,fetch,cache,world}.rs`; `AccountClient::download` / `pack_manifest` in `shared::account`. |
+| §3.2 server | Only `Range: bytes=N-` is accepted (anything else is 416). The rate limit is decided once the request line is read: `/v1/pack/<hash>` spends the pack's own bucket and gives its sign-in connection slot back, everything else the sign-in bucket (a request that never reaches its path still costs a sign-in token). `--packs <dir>` sets the packs folder. |
+| §3.3 | `index.json` also keeps the per-server prompt answers. |
+| §4.3 | The prompt is the launcher's modal (title = server name, `Custom content · 84 MB`). A required pack whose manifest can't be read stops the join with `Couldn't download server content.`; a file that fails mid-download falls back (no toast yet; the reason is logged). The **Custom content** control and **Clear downloaded content** sit in Settings (Graphics tab). |
+| §5.3 | `[[region_music]]` `region` is a world.json region key (case-insensitive), matched against the region the server has the player in. |
+| §5.4 | `PackAudio::Play.follow` is a player id (as plugin beacons). Prop relevance uses the netstate distance bit, `packs.prop_relevance_m` with 10 % hysteresis, at 4 Hz. |
+| §5.2 | The probe passed: one wasmtime 49 linker carries `openhl:plugin@0.1.0` and `openhl:packs/packs`; `plugin-host` binds `world plugin-packs` with `with: { "openhl:plugin": ... }`, so the 0.1 types are shared. The SDK's feature `packs` builds against `plugin-packs`; the sample `plugins/pack-demo` is its own cargo workspace so feature unification never gives other plugins the packs world. |
+| §6 | Not built: the 32 MiB per frame-second upload rate limit (pack textures upload when admitted). A model's textures and mesh memory count once, at its nearest prop. |
+| §7.2 | `--canonical` writes images as `.png`, music as `.ogg`, sounds as 16-bit `.wav` (for listening) and models as their `OHLM` record. |

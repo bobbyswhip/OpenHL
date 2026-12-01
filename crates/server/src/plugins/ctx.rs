@@ -787,3 +787,163 @@ pub fn due_after(h: &Hub, w: wh::When) -> TimerDue {
         wh::When::GameMinutes(m) => TimerDue::Game(h.game_min + m.max(1) as f64),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Content packs (`openhl:packs/packs`, docs/design/content-packs.md §5.2)
+// ---------------------------------------------------------------------------------------------
+
+use plugin_host::wit_packs as wp;
+use shared::packs::{PackAudio, SCALE_MAX, SCALE_MIN};
+
+/// Prop calls (spawn, move, remove) per plugin per second.
+const PROP_OPS_PER_S: u32 = 200;
+
+impl Ctx {
+    /// The served pack and its queue, or `unavailable`.
+    fn pack(&self) -> Result<(Arc<crate::packs::Pack>, crate::packs::PackQueue), wt::Error> {
+        self.hub().pack.clone().ok_or_else(|| wt::Error::Unavailable("this server serves no content pack".into()))
+    }
+
+    /// The pack index of `name` as `kind` (`invalid` for an unknown name or the wrong kind).
+    fn asset(pack: &crate::packs::Pack, name: &str, kind: packs::Kind) -> Result<u16, wt::Error> {
+        pack.index(name, kind).ok_or_else(|| wt::Error::Invalid(format!("no {kind} {name:?} in the pack")))
+    }
+
+    /// One prop call under the per-plugin rate (`invalid` with the cap past it, as beacons do).
+    fn prop_op(&self) -> Result<(), wt::Error> {
+        let mut h = self.hub();
+        let now = h.now_s;
+        let e = h.pack_ops.entry(self.plugin.clone()).or_insert((now, 0));
+        if now - e.0 >= 1.0 {
+            *e = (now, 0);
+        }
+        if e.1 >= PROP_OPS_PER_S {
+            return Err(wt::Error::Invalid(format!("at most {PROP_OPS_PER_S} prop calls per second")));
+        }
+        e.1 += 1;
+        Ok(())
+    }
+
+    fn transform(pos: wt::Vec3, rot: wp::Quat, scale: f32) -> Result<(Vec3, Quat, f32), wt::Error> {
+        let p = from_v3(pos);
+        let q = Quat::from_xyzw(rot.x, rot.y, rot.z, rot.w);
+        if !shared::untrusted::all_finite(&p.to_array(), shared::untrusted::MAX_COORD) {
+            return Err(wt::Error::Invalid("prop position".into()));
+        }
+        if !q.is_finite() || q.length() < 0.5 {
+            return Err(wt::Error::Invalid("prop rotation".into()));
+        }
+        if !(scale.is_finite() && (SCALE_MIN..=SCALE_MAX).contains(&scale)) {
+            return Err(wt::Error::Invalid(format!("prop scale must be {SCALE_MIN}..={SCALE_MAX}")));
+        }
+        Ok((p, q.normalize(), scale))
+    }
+}
+
+impl wp::Host for Ctx {
+    fn play_sound(&mut self, to: wh::Target, sound: String, at: Option<wt::Vec3>, follow: Option<u64>, opts: wp::SoundOpts) -> Result<u32, wt::Error> {
+        self.need("packs.audio")?;
+        self.running()?;
+        let (pack, queue) = self.pack()?;
+        let idx = Self::asset(&pack, &sound, packs::Kind::Sound)?;
+        let ids = self.targets(&to)?;
+        let at = at.map(from_v3);
+        if let Some(p) = at
+            && !shared::untrusted::all_finite(&p.to_array(), shared::untrusted::MAX_COORD)
+        {
+            return Err(wt::Error::Invalid("sound position".into()));
+        }
+        if let Some(f) = follow
+            && self.hub().snap.player(f).is_none()
+        {
+            return Err(wt::Error::Stale);
+        }
+        let handle = {
+            let mut h = self.hub();
+            h.pack_handle = h.pack_handle.wrapping_add(1).max(1);
+            h.pack_handle
+        };
+        let msg = PackAudio::Play { handle, sound: idx, at, follow, volume_db: opts.volume_db, pitch: opts.pitch, max_distance: opts.max_distance, looped: opts.looped };
+        // Clamped here as on the client; the per-player start rate is applied by the game thread.
+        let msg = msg.cleaned().ok_or_else(|| wt::Error::Invalid("sound parameters".into()))?;
+        queue.push(crate::packs::Op::Audio { to: ids, msg });
+        Ok(handle)
+    }
+
+    fn stop_sound(&mut self, to: wh::Target, handle: u32, fade_ms: u32) {
+        let Ok((_, queue)) = self.pack() else { return };
+        if self.need("packs.audio").is_err() {
+            return;
+        }
+        if let Ok(ids) = self.targets(&to) {
+            queue.push(crate::packs::Op::Audio { to: ids, msg: PackAudio::Stop { handle, fade_ms: fade_ms.min(shared::packs::FADE_MS_MAX) } });
+        }
+    }
+
+    fn play_music(&mut self, to: wh::Target, track: String, fade_ms: u32, looped: bool) -> Result<(), wt::Error> {
+        self.need("packs.audio")?;
+        self.running()?;
+        let (pack, queue) = self.pack()?;
+        let idx = Self::asset(&pack, &track, packs::Kind::Music)?;
+        let ids = self.targets(&to)?;
+        queue.push(crate::packs::Op::Music { to: ids, track: Some(idx), fade_ms: fade_ms.min(shared::packs::FADE_MS_MAX), looped });
+        Ok(())
+    }
+
+    fn stop_music(&mut self, to: wh::Target, fade_ms: u32) {
+        let Ok((_, queue)) = self.pack() else { return };
+        if self.need("packs.audio").is_err() {
+            return;
+        }
+        if let Ok(ids) = self.targets(&to) {
+            queue.push(crate::packs::Op::Music { to: ids, track: None, fade_ms: fade_ms.min(shared::packs::FADE_MS_MAX), looped: false });
+        }
+    }
+
+    fn spawn_prop(&mut self, p: wp::Prop) -> Result<u64, wt::Error> {
+        self.need("packs.props")?;
+        self.running()?;
+        let (pack, queue) = self.pack()?;
+        let model = Self::asset(&pack, &p.model, packs::Kind::Model)?;
+        let texture = p.texture.as_deref().map(|t| Self::asset(&pack, t, packs::Kind::Image)).transpose()?;
+        let (pos, rot, scale) = Self::transform(p.pos, p.rot, p.scale)?;
+        self.prop_op()?;
+        let id = queue.reserve().ok_or_else(|| wt::Error::Invalid(format!("at most {} props per server", shared::packs::MAX_PROPS)))?;
+        self.hub().pack_props.insert(id, self.plugin.clone());
+        queue.push(crate::packs::Op::Spawn { id, spec: crate::packs::PropSpec { model, texture, pos, rot, scale, collide: p.collide }, owner: Some(self.plugin.clone()) });
+        Ok(id)
+    }
+
+    fn move_prop(&mut self, id: u64, pos: wt::Vec3, rot: wp::Quat, scale: f32) -> Result<(), wt::Error> {
+        self.need("packs.props")?;
+        let (_, queue) = self.pack()?;
+        if self.hub().pack_props.get(&id).map(String::as_str) != Some(self.plugin.as_str()) {
+            return Err(wt::Error::Stale);
+        }
+        let (pos, rot, scale) = Self::transform(pos, rot, scale)?;
+        self.prop_op()?;
+        queue.push(crate::packs::Op::Move { id, pos, rot, scale });
+        Ok(())
+    }
+
+    fn remove_prop(&mut self, id: u64) {
+        let Ok((_, queue)) = self.pack() else { return };
+        let mine = self.hub().pack_props.get(&id).map(String::as_str) == Some(self.plugin.as_str());
+        if mine && self.prop_op().is_ok() {
+            self.hub().pack_props.remove(&id);
+            queue.push(crate::packs::Op::Remove { id });
+        }
+    }
+
+    fn cell_icon(&mut self, to: u64, window: String, cell: String, image: String) -> Result<(), wt::Error> {
+        let (pack, _) = self.pack()?;
+        let idx = Self::asset(&pack, &image, packs::Kind::Image)?;
+        if self.hub().windows.owner(to, &window) != Some(self.plugin.as_str()) {
+            return Err(wt::Error::Invalid(format!("window {window} isn't open")));
+        }
+        if cell.is_empty() || cell.len() > 64 {
+            return Err(wt::Error::Invalid("cell id".into()));
+        }
+        self.ui_to(to, PluginUi::Patch { window, ops: vec![ui::PatchOp::SetIcon { cell, image: idx }] })
+    }
+}

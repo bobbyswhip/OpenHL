@@ -224,6 +224,16 @@ The server window takes commands (when started with `-NoNewWindow` from your ses
 - The log shows `plugins: <id> <version> enabled`, or the reason it isn't.
 - Write one: {{site}}/api/get-started.md.
 
+### Custom content
+
+- A pack is a folder under `packs\` next to the exe: `pack.toml` (`[pack]` `id`, `version`) and the
+  folders `models\` (`.glb`), `sounds\` and `music\` (`.ogg`), `images\` (`.png`). Nothing else is served.
+- Check it the way players' clients will: `& "$dir\openhl-server.exe" pack check "$dir\packs\fair"`.
+  Exit 0 = every file passed; each rejected file has its reason on its line.
+- Serve it: `packs.pack = "fair"` under `[properties]` in `server.toml`, then restart. The log has
+  `packs: serving "<id>" <version>`. `packs.required = true` turns away players who decline it.
+- Ship only content you may redistribute, and nothing extracted from any game.
+
 ## 12. Update and roll back
 
 1. `/quit` (players are told and saved).

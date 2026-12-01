@@ -21,6 +21,9 @@ pub mod limits;
 pub mod manifest;
 pub mod model;
 pub mod ogg;
+/// Generated test inputs for other crates' tests (never in a shipped build).
+#[cfg(feature = "testkit")]
+pub mod testkit;
 
 use std::fmt;
 use std::sync::Arc;

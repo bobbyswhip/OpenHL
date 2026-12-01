@@ -5,6 +5,9 @@
 [workspace]
 resolver = "3"
 members = ["openhl-plugin-sdk", "hello-world", "sdk-examples", "openhl-pvp-rules", "openhl-schedules"]
+# The content-pack sample turns on the SDK's `packs` feature: its own workspace, so cargo's feature
+# unification never gives the other plugins the packs world.
+exclude = ["pack-demo"]
 
 [workspace.package]
 version = "0.1.0"

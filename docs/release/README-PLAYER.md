@@ -159,6 +159,12 @@ server again), **Server list** (also Esc) and **Quit game**.
 
 Your characters, inventory and progress live on the server, so you can log in from any PC.
 
+Some servers have custom content (models, images, sounds, music). Joining one asks first
+(`Custom content · 84 MB`: **Download** or **Play without**; a server that needs it offers
+**Cancel** instead); Settings > **Custom content** changes this to Always or Never. OpenHL accepts
+only those four kinds, rebuilds every file into its own format before using it, and never runs
+anything from a server. **Clear downloaded content** in Settings deletes what was downloaded.
+
 Joining takes a moment: the server places you only once its collision around your spawn is
 loaded. On a server that has just started for the first time, this took about 20 s in testing
 (17 s on the server, then 2 s on the client). The loading screen stays up meanwhile; that is

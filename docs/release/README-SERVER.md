@@ -155,6 +155,55 @@ SDK is MIT/Apache-2.0, so a plugin can use any licence.
   minute disable that plugin. Memory is capped by `plugins.max_memory_mb`.
 - Writing plugins: `docs/plugins/QUICKSTART.md` and `docs/plugins/README.md` in the source.
 
+## Custom content
+
+A server can send its players a content pack: models (`.glb`), images (`.png`), sounds and music
+(`.ogg`, Vorbis). Players download it from your server when they join (they are asked first, unless
+they chose Always), and clients without it see plain boxes in place of its props and hear HL's music.
+Nothing else can be in a pack, and players' clients rebuild every file before using it.
+
+```
+packs\
+  fair\
+    pack.toml
+    models\props\carousel.glb     -> props/carousel
+    sounds\bell.ogg               -> bell
+    music\theme.ogg               -> theme
+    images\ticket.png             -> ticket
+```
+
+```toml
+[pack]
+id = "hogsmeade-fair"
+version = "1.0.0"
+
+[models."props/carousel"]
+collision = "box"              # box | none (default)
+
+[[place]]                      # props placed at start (no plugin needed)
+model = "props/carousel"
+pos = [12.0, 3.5, -40.0]       # world metres
+yaw = 90.0
+collide = true
+
+[[region_music]]               # replaces HL's music in a world region (world.json region key)
+region = "hw_greathall"
+track = "theme"
+```
+
+- `packs\` sits next to the exe (`--packs <dir>` points elsewhere). Serve a pack with
+  `packs.pack = "fair"` in `server.toml`; `packs.required = true` turns away players who decline it.
+- `openhl-server pack check packs\fair` runs the players' validator on every file: one line per file
+  with the reason for any rejection, exit 1 if anything is rejected (`--canonical <dir>` writes what
+  players get). At start, any rejected file disables the whole pack and the log says why.
+- Limits: images up to 2048 px a side (4 Mpx), sounds 30 s, music 10 min, models 250 000 triangles
+  (static props: no animation or skins), 1024 files, 2 GiB in total.
+- The pack is served on the account port (`GET /v1/pack`), with its own download limits so it never
+  holds up sign-ins. A changed file needs a restart. Plugins can play sounds and music, place props
+  and show pack images as item icons (`docs/plugins/content-packs.md`).
+- Ship only what you have the right to distribute, and nothing from any game
+  ([SERVER-HOSTS.md](../legal/SERVER-HOSTS.md#custom-content)).
+
 ## Reporting a server problem
 
 The server logs to its console. To keep a log file, start it with the output redirected, for

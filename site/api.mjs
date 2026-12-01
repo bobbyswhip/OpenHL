@@ -87,6 +87,8 @@ import { readProperties, readEventTable } from './api/md.mjs';
 
 const F = {
   wit: 'crates/plugin-api/wit/plugin.wit',
+  // The content-pack calls: `interface packs` of the sibling package `openhl:packs@0.1.0`.
+  witPacks: 'crates/plugin-api/wit-packs/packs.wit',
   sdk: 'plugins/openhl-plugin-sdk/src/lib.rs',
   sdkCargo: 'plugins/openhl-plugin-sdk/Cargo.toml',
   manifest: 'crates/plugin-host/src/manifest.rs',
@@ -139,7 +141,16 @@ export function buildApi(repoRoot) {
 
   // -------------------------------------------------------------------------------------------
   // WIT
-  const witSrc = read(F.wit);
+  // plugin.wit, plus the sibling package's `interface packs` read as one more interface of it: its
+  // cross-package `use openhl:plugin/<iface>@<ver>.{..}` become plain `use <iface>.{..}` (the same
+  // 0.1 interfaces). Its pages' sources point back into packs.wit (`srcOf`).
+  const witMain = read(F.wit);
+  const packsSrc = exists(F.witPacks) ? read(F.witPacks) : '';
+  const packsMatch = /(^|\n)(interface packs \{[\s\S]*?\n\})/.exec(packsSrc);
+  const witSrc = packsMatch ? `${witMain.replace(/\s*$/, '')}\n\n${packsMatch[2].replace(/openhl:plugin\/([a-z][a-z0-9-]*)@[0-9.]+\./g, '$1.')}\n` : witMain;
+  const packsAt = packsMatch ? witMain.replace(/\s*$/, '').split('\n').length + 2 : Infinity;
+  const packsFileLine = packsMatch ? packsSrc.slice(0, packsMatch.index + packsMatch[1].length).split('\n').length : 0;
+  const srcOf = (line, endLine) => (line >= packsAt ? { file: F.witPacks, line: line - packsAt + packsFileLine, endLine: (endLine ?? line) - packsAt + packsFileLine } : { file: F.wit, line, endLine: endLine ?? line });
   const wit = parseWit(witSrc, F.wit);
   const ifaces = wit.items.filter((x) => x.kind === 'interface');
   const worlds = wit.items.filter((x) => x.kind === 'world');
@@ -222,7 +233,7 @@ export function buildApi(repoRoot) {
     const t = resolveType(blk, m.type);
     return member({ name: m.name, type: t?.type ?? null, parts: t ? sliceParts(t.start, t.end).parts : null, refs: t?.refs ?? [], doc: m.doc, line: m.line, ...extra });
   };
-  const witSource = (it) => ({ file: F.wit, line: it.line, endLine: it.endLine ?? it.line });
+  const witSource = (it) => srcOf(it.line, it.endLine ?? it.line);
 
   // Pass 1: resolve every type (fills refsAt) before signatures are cut.
   const resolved = new Map();
@@ -264,7 +275,7 @@ export function buildApi(repoRoot) {
       uses: usesOf(blk),
       ...(isWorld ? { imports: blk.items.filter((x) => x.kind === 'import').map((x) => ({ name: x.name, refs: [x.name], line: x.line })) } : {}),
       rust: isWorld ? null : blk.name,
-      source: { file: F.wit, line: blk.line, endLine: blk.endLine },
+      source: srcOf(blk.line, blk.endLine),
     });
     for (const it of blk.items) {
       if (it.kind === 'use' || it.kind === 'import') continue;
@@ -396,7 +407,8 @@ export function buildApi(repoRoot) {
     let segs = p.split('::').filter((s) => s && s !== '$crate');
     if (segs[0] === 'crate' || segs[0] === crateName.replace(/-/g, '_')) segs = segs.slice(1);
     const bi = segs.indexOf('bindings');
-    if (bi === 0) { const k = segs.indexOf('plugin'); segs = k > 0 ? segs.slice(k + 1) : []; }
+    // `bindings::openhl::<package>::<iface>` (packages `plugin` and `packs`) -> `<iface>`.
+    if (bi === 0) { const k = segs.indexOf('openhl'); segs = k > 0 ? segs.slice(k + 2) : []; }
     if (!segs.length) return null;
     if (ifaceNames.has(segs[0])) {
       if (segs.length === 1) return segs[0];

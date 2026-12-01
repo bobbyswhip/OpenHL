@@ -121,6 +121,8 @@ pub struct Settings {
     pub realms_url: Option<String>,
     /// RC66: Quality "Auto": the hardware detector's recommendation (v3 Settings).
     pub quality_auto: bool,
+    /// Server content packs: Ask (default), Always (no prompt up to 1 GiB) or Never.
+    pub custom_content: crate::packs::CustomContent,
 }
 
 impl Default for Settings {
@@ -148,6 +150,7 @@ impl Default for Settings {
             bindings: Default::default(),
             realms_url: None,
             quality_auto: false,
+            custom_content: Default::default(),
         }
     }
 }

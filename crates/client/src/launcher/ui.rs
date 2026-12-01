@@ -229,6 +229,9 @@ pub(super) struct LauncherState {
     pub retry_prep: bool,
     /// Settings changed that the running game applies live (`frontend::apply_settings`).
     pub settings_dirty: bool,
+    /// Server content packs: the step between Play and the loading screen, and its prompt.
+    pub pack_gate: crate::packs::Gate,
+    pub pack_prompt: Option<crate::packs::Prompt>,
     pub test: Option<TestMode>,
     /// M8: the account form (password never persisted; cleared after each attempt).
     pub account_mode: bool,
@@ -407,6 +410,8 @@ impl LauncherState {
             prep_error: None,
             retry_prep: false,
             settings_dirty: false,
+            pack_gate: Default::default(),
+            pack_prompt: None,
             test,
         }
     }
@@ -1297,6 +1302,12 @@ pub(super) enum Act {
     ToggleOnline,
     FocusServer,
     QualityCycle,
+    /// Settings: Custom content Ask -> Always -> Never; and "Clear downloaded content".
+    CustomContentCycle,
+    ClearCustomContent,
+    /// The custom-content prompt's two buttons.
+    PackDownload,
+    PackDecline,
     WindowModeCycle,
     ResolutionCycle,
     TexturePoolStep(f32),
@@ -1787,6 +1798,23 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         Act::WindowModeCycle => {
             state.settings.window_mode = state.settings.window_mode.next();
             state.settings_dirty = true;
+        }
+        Act::CustomContentCycle => {
+            state.settings.custom_content = state.settings.custom_content.next();
+            let _ = state.settings.save();
+        }
+        Act::ClearCustomContent => {
+            state.status = match crate::packs::clear_cache() {
+                Ok(()) => "Downloaded content cleared.".into(),
+                Err(e) => format!("Couldn't clear downloaded content: {e}"),
+            };
+        }
+        Act::PackDownload | Act::PackDecline => {
+            let download = matches!(act, Act::PackDownload);
+            state.pack_prompt = None;
+            if state.pack_gate.answer(download) {
+                state.request = Some(Request::Play);
+            }
         }
         Act::ResolutionCycle => {
             let cur = (state.settings.window_w, state.settings.window_h);
@@ -2827,6 +2855,10 @@ pub(super) fn redraw(
         }
     }
     state.hl_waiting = false;
+    // Server content: one line, one choice (docs/design/content-packs.md §4.3).
+    if let Some(p) = &state.pack_prompt {
+        super::menu::modal(&mut commands, &theme, &p.title, None, &p.body, &[("Download", Act::PackDownload, true), (p.decline_label(), Act::PackDecline, false)], s);
+    }
     match screen {
         Screen::Folder => folder_screen(&mut commands, panel, &state, &theme, s),
         Screen::Main => {

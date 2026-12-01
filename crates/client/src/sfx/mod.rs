@@ -624,6 +624,36 @@ pub fn underwater_lpf_enabled() -> bool {
 pub const UNDERWATER_CUTOFF_HZ: f64 = 500.0;
 
 impl SfxInner {
+    /// A content-pack sound (docs/design/content-packs.md §5.4): client-decoded PCM on its own
+    /// spatial track under the SFX bus (so the Sound Effects slider and mute apply), never the UI
+    /// bus. `pos: None` plays it for the player (no panning, no distance fade). The caller keeps
+    /// the track alive and moves it.
+    pub fn play_pack(&self, data: kira::sound::static_sound::StaticSoundData, pos: Option<Vec3>, volume_db: f32, max_distance: f32) -> Option<(SpatialTrackHandle, kira::sound::static_sound::StaticSoundHandle)> {
+        let mut backend = self.backend.lock().ok()?;
+        let b = backend.as_mut()?;
+        let at = pos.unwrap_or(b.listener_pos);
+        let tb = SpatialTrackBuilder::new()
+            .volume(Decibels(volume_db))
+            .distances((1.0, max_distance.max(1.5)))
+            .attenuation_function(pos.map(|_| Easing::Linear))
+            .spatialization_strength(if pos.is_some() { 0.8 } else { 0.0 });
+        let listener = b.listener_id;
+        let made = if bus_enabled() { b.main.add_spatial_sub_track(listener, to_mint(at), tb) } else { b.manager.add_spatial_sub_track(listener, to_mint(at), tb) };
+        let mut track = made.ok()?;
+        let handle = track.play(data).ok()?;
+        Some((track, handle))
+    }
+
+    /// Where the listener is (pack sounds played for the player follow it).
+    pub fn listener_pos(&self) -> Option<Vec3> {
+        self.backend.lock().ok()?.as_ref().map(|b| b.listener_pos)
+    }
+
+    /// Moves a pack sound's track.
+    pub fn move_pack(track: &mut SpatialTrackHandle, pos: Vec3) {
+        track.set_position(to_mint(pos), Tween { duration: Duration::from_millis(30), ..Default::default() });
+    }
+
     /// A bank for main-thread code that must not block (rc93): the cached bank, or `None` while
     /// the background loader reads and parses it (asked for on the first call). Without the loader
     /// (`OPENHL_SFX_BANK_ASYNC=0`) it loads here, as before.

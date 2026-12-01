@@ -304,6 +304,10 @@ impl Readiness {
     /// The loading screens' stage line: the first pending gate's, with the pipelines still
     /// compiling while that is the wait ("Preparing shaders (412 left)").
     pub fn stage_line(&self) -> String {
+        // While server content is the slowest thing: `Server content 41%`.
+        if let Some(l) = crate::packs::stage_line(self.pending().is_none()) {
+            return l;
+        }
         match self.pending() {
             None => "Ready".to_owned(),
             Some(Gate::Pipelines) if self.pipelines_waiting > 0 => format!("{} ({} left)", Gate::Pipelines.stage(), self.pipelines_waiting),
@@ -646,8 +650,11 @@ fn track(
     r.note_work(textures_pending, waiting);
 
     let all = Gate::ALL.iter().all(|g| r.holds(*g));
+    // Server content (docs/design/content-packs.md §4.3): a required pack holds the screen until it
+    // is ready, an optional one at most `packs::OPTIONAL_WAIT_S` once everything else is.
+    let pack_hold = crate::packs::loading_hold(all);
     // The hard timeout ends gates 1-8; the screen then still waits for the drawn gate (its own cap).
-    if all || (now > HARD_TIMEOUT_S && r.holds(Gate::Drawn)) {
+    if (all || (now > HARD_TIMEOUT_S && r.holds(Gate::Drawn))) && !pack_hold {
         r.playable_at = Some(now);
         if !all {
             warn!("loading: still waiting for {:?} after {HARD_TIMEOUT_S:.0} s; starting anyway", r.pending().map(Gate::name));

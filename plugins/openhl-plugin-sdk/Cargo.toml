@@ -11,3 +11,8 @@ publish.workspace = true
 wit-bindgen = "0.57"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
+
+[features]
+# The content-pack calls (`openhl:packs/packs`, world `plugin-packs`): sounds, music, props and
+# cell icons from the server's content pack (docs/design/content-packs.md §5.2).
+packs = []

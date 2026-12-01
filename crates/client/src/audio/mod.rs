@@ -244,6 +244,13 @@ pub struct Music {
     last_logged: Option<(String, Activity, bool, u32)>,
 }
 
+impl Music {
+    /// The engine (content-pack music takes it over: `packs::world`).
+    pub fn engine(&self) -> std::sync::MutexGuard<'_, Engine> {
+        self.engine.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
 /// The music cache being built from the install on a worker thread (a cache with no `music`
 /// folder yet, e.g. a fresh player's): [`poll_music_export`] starts the music when it is done.
 #[derive(Resource)]

@@ -365,6 +365,8 @@ pub struct AuthContext {
     pub attests: attest::Attests,
     /// OpenHL accounts (`--auth openhl`); `None`: the server's own accounts.
     pub openhl: Option<Arc<Central>>,
+    /// The content pack served at `/v1/pack` (docs/design/content-packs.md §3.2); `None`: no pack.
+    pub pack: Option<Arc<crate::packs::Serve>>,
 }
 
 impl AuthContext {

@@ -78,6 +78,7 @@ fn server_with(status: ServerStatus) -> (SocketAddr, [u8; 32], IssuedTokens, cra
         status,
         attests: Default::default(),
         openhl: None,
+        pack: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     (addr, tls.fingerprint, issued, thread)
@@ -109,7 +110,7 @@ fn health_and_tokens_wait_for_the_netcode_server() {
     // Registering works (no token for the game); login and connect wait.
     let (t, _) = c.register(&creds("ada", "correct horse")).unwrap();
     assert!(matches!(c.login(&creds("ada", "correct horse")), Err(AccountError::Http { status: 503, .. })));
-    let req = ConnectRequest { character: "Ada".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID };
+    let req = ConnectRequest { character: "Ada".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID, pack: None };
     assert!(matches!(c.connect_token(&t.session, &req), Err(AccountError::Http { status: 503, .. })));
     assert_eq!(issued.0.lock().map(|m| m.len()).unwrap_or(0), 0, "no connect token issued");
     // Listening: everything answers as before.
@@ -137,6 +138,7 @@ fn logins_wait_out_a_database_outage() {
         status: ServerStatus::new(),
         attests: Default::default(),
         openhl: None,
+        pack: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let c = AccountClient::new(&addr.to_string(), 0, Pin::FirstUse).unwrap();
@@ -153,7 +155,7 @@ fn logins_wait_out_a_database_outage() {
     let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
     assert_eq!((v["ok"].as_bool(), v["retry"].as_bool(), v["error"].as_str()), (Some(false), Some(true), Some(RECORDS_UNREACHABLE)));
     assert!(matches!(c.login(&creds("ada", "correct horse")), Err(AccountError::Http { status: 503, .. })));
-    let req = ConnectRequest { character: "Ada".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID };
+    let req = ConnectRequest { character: "Ada".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID, pack: None };
     assert!(matches!(c.connect_token(&t.session, &req), Err(AccountError::Http { status: 503, .. })));
     net.up();
     store.call_blocking(|_| ()).unwrap();
@@ -208,11 +210,11 @@ fn https_end_to_end() {
     let (tb, _) = c.register(&creds("bob", "bob's password")).unwrap();
     assert!(matches!(c.save_character(&tb.session, &CharacterEntry { name: "ada".into(), appearance: look.clone() }), Err(AccountError::Http { status: 409, .. })));
     assert!(matches!(
-        c.connect_token(&tb.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID }),
+        c.connect_token(&tb.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }),
         Err(AccountError::Http { status: 404, .. })
     ));
     // Connect token: a real netcode token, bound to (account, character), single use.
-    let bytes = c.connect_token(&t.session, &ConnectRequest { character: "ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID }).unwrap();
+    let bytes = c.connect_token(&t.session, &ConnectRequest { character: "ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
     assert_eq!(bytes.len(), 2048);
     assert!(lightyear::netcode::ConnectToken::try_from_bytes(&bytes).is_ok());
     let held = issued.0.lock().unwrap().values().map(|v| v.binding).collect::<Vec<_>>();
@@ -309,6 +311,7 @@ fn play_summary_and_attest() {
         status: ServerStatus::new(),
         attests: Default::default(),
         openhl: None,
+        pack: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let c = AccountClient::new(&addr.to_string(), 0, Pin::FirstUse).unwrap();
@@ -398,6 +401,7 @@ fn openhl_server(signer: &ticket::tests::Signer) -> (SocketAddr, [u8; 32], Issue
         status: ServerStatus::new(),
         attests: Default::default(),
         openhl: Some(Arc::new(central)),
+        pack: None,
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     (addr, tls.fingerprint, issued, store, thread)
@@ -442,7 +446,7 @@ fn openhl_tickets_end_to_end() {
     assert_eq!(c.characters(&tok.session).unwrap().characters.len(), 1);
     assert_eq!(c.summary(&tok.session).unwrap().characters[0].name, "Ada");
     assert!(c.attest(&tok.session).is_ok());
-    let bytes = c.connect_token(&tok.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID }).unwrap();
+    let bytes = c.connect_token(&tok.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
     assert_eq!(bytes.len(), 2048);
     let ips: Vec<Option<IpAddr>> = issued.0.lock().unwrap().values().map(|i| i.ip).collect();
     assert_eq!(ips, vec![Some(IpAddr::V4(Ipv4Addr::LOCALHOST))], "the connect token joins only from the session's address");
@@ -552,4 +556,83 @@ fn banned_tickets() {
     assert_eq!(tok.account, "Mallory");
     let id = store.call_blocking(|r| r.account_by_sub("acct_x").unwrap().unwrap().id).unwrap();
     assert_eq!(crate::moderation::network_ban(id).as_deref(), Some("malware"), "/status shows the flag");
+}
+
+/// Content packs over the real HTTPS endpoints (docs/design/content-packs.md §3.2, §4.2): health
+/// carries the summary, the manifest is served byte for byte, files stream by hash with resume
+/// through the client's `download`, hostile requests get nothing, and a required pack gates
+/// connect tokens.
+#[test]
+fn content_pack_routes_serve_by_hash_only() {
+    use crate::packs::{Serve, scan, tests::{temp_dir, write_sample}};
+    let root = temp_dir("http");
+    let pack = Arc::new(scan(&write_sample(&root, "fair"), None).pack.expect("sample pack"));
+    let (store, _thread) = Store::spawn(Box::new(SqliteRepo::memory().unwrap()));
+    let tls = tls::setup(&store, None, None).unwrap();
+    let ctx = AuthContext {
+        store: store.clone(),
+        session_key: Arc::new(vec![3u8; 32]),
+        netcode_key: [5u8; 32],
+        protocol_id: shared::net::PROTOCOL_ID,
+        game_addr: "127.0.0.1:5999".parse().unwrap(),
+        issued: IssuedTokens::default(),
+        limits: Arc::new(limit::Limits::new(200.0, 50.0)),
+        status: ServerStatus::new(),
+        attests: Default::default(),
+        openhl: None,
+        pack: Some(Arc::new(Serve::new(pack.clone(), true, 16))),
+    };
+    let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+    let c = AccountClient::new(&addr.to_string(), 0, Pin::Fingerprint(tls.fingerprint)).unwrap();
+    let info = c.health().unwrap().pack.expect("pack summary");
+    assert_eq!((info.id.as_str(), info.required, info.bytes), ("test-pack", true, pack.manifest.bytes));
+    assert_eq!(info.sha256, packs::hex(&pack.sha256));
+    let (json, _) = c.pack_manifest(256 * 1024).unwrap();
+    assert_eq!(json, pack.json, "byte for byte");
+    assert_eq!(packs::sha256(&json), pack.sha256);
+    // Every file by hash; one resumed from the middle.
+    let opts = shared::account::DownloadOpts::default();
+    for e in &pack.manifest.entries {
+        let path = format!("/v1/pack/{}", packs::hex(&e.sha256));
+        let mut whole = vec![];
+        assert_eq!(c.download(&path, 0, e.size, &mut whole, &opts).unwrap(), e.size);
+        assert_eq!(packs::sha256(&whole), e.sha256);
+        let half = e.size / 2;
+        let mut tail = whole[..half as usize].to_vec();
+        c.download(&path, half, e.size, &mut tail, &opts).unwrap();
+        assert_eq!(tail, whole, "resumed bytes");
+        // A size the client did not expect is refused before any byte is kept.
+        let mut short = vec![];
+        assert!(c.download(&path, 0, e.size - 1, &mut short, &opts).is_err());
+        assert!(short.is_empty());
+    }
+    // Hostile requests.
+    let get = |path: &str| c.request("GET", path, None, None).unwrap().status;
+    assert_eq!(get(&format!("/v1/pack/{}", "f".repeat(64))), 404);
+    assert_eq!(get("/v1/pack/../../server.toml"), 404);
+    assert_eq!(get("/v1/pack/%2e%2e%2fpack.toml"), 404);
+    assert_eq!(get("/v1/pack/pack.toml"), 404);
+    assert_eq!(c.request("POST", "/v1/pack", None, Some(b"{}")).unwrap().status, 405);
+    // Many parallel downloads from one address: at most 4 at once are served, sign-ins still answer.
+    let e = pack.manifest.entries.iter().max_by_key(|e| e.size).unwrap().clone();
+    let threads: Vec<_> = (0..12)
+        .map(|_| {
+            let c = c.clone();
+            let path = format!("/v1/pack/{}", packs::hex(&e.sha256));
+            std::thread::spawn(move || c.download(&path, 0, e.size, &mut Vec::new(), &shared::account::DownloadOpts::default()).is_ok())
+        })
+        .collect();
+    assert!(c.health().is_ok(), "health answers during a download burst");
+    let ok = threads.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count();
+    assert!(ok >= 1, "some downloads finish");
+    // A required pack: no connect token without its manifest hash.
+    let (t, _) = c.register(&creds("ada", "correct horse")).unwrap();
+    c.save_character(&t.session, &CharacterEntry { name: "Ada".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
+    let req = |pack: Option<String>| ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack };
+    match c.connect_token(&t.session, &req(None)) {
+        Err(AccountError::Http { status: 409, code, .. }) => assert_eq!(code, "pack_required"),
+        other => panic!("expected 409 pack_required, got {:?}", other.map(|b| b.len())),
+    }
+    assert!(matches!(c.connect_token(&t.session, &req(Some("0".repeat(64)))), Err(AccountError::Http { status: 409, .. })));
+    assert_eq!(c.connect_token(&t.session, &req(Some(info.sha256.clone()))).unwrap().len(), 2048);
 }

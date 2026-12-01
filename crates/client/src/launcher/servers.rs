@@ -40,7 +40,8 @@ pub struct ServerEntry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Checking,
-    Online { name: String, ping_ms: u32, players: u32, capacity: u32 },
+    /// `pack`: the server's content pack size in bytes (0: none), shown on its page.
+    Online { name: String, ping_ms: u32, players: u32, capacity: u32, pack: u64 },
     Offline(String),
     /// Reachable, but on another netcode protocol: the sentence to show (`shared::version::mismatch_message`).
     Incompatible(String),
@@ -595,7 +596,7 @@ fn check_one(addr: &str, listed: Option<&str>) -> (Status, Option<shared::accoun
     let st = match info {
         // protocol 0: a server older than the field; let the connect decide.
         Ok((i, _)) if i.protocol != 0 && i.protocol != shared::net::PROTOCOL_ID => Status::Incompatible(shared::version::mismatch_message(shared::net::PROTOCOL_ID, i.protocol, &i.version)),
-        Ok((i, ping_ms)) => Status::Online { name: i.name, ping_ms, players: i.players, capacity: i.capacity },
+        Ok((i, ping_ms)) => Status::Online { name: i.name, ping_ms, players: i.players, capacity: i.capacity, pack: i.pack.as_ref().map_or(0, |p| p.bytes) },
         Err(shared::account::AccountError::PinMismatch { got, .. }) => Status::CertChanged { got },
         Err(e) => Status::Offline(e.to_string()),
     };
@@ -1274,7 +1275,7 @@ impl ServersState {
                 };
                 let mut r = RowFacts { name: e.name.clone(), addr: e.addr.clone(), favourite, recent: self.meta.recent_rank(&e.addr), compatible: true, listed, community, ..Default::default() };
                 match self.status.get(&k) {
-                    Some(Status::Online { name, ping_ms, players, capacity }) => {
+                    Some(Status::Online { name, ping_ms, players, capacity, .. }) => {
                         if e.name == e.addr {
                             r.name = name.clone();
                         } else if key(&e.addr) == key(&this_pc().addr) && !name.is_empty() {
@@ -1493,7 +1494,7 @@ mod tests {
         let shown = |s: &ServersState| s.rows().iter().filter(|r| r.listed).map(|r| r.addr.clone()).collect::<Vec<_>>();
         assert_eq!(shown(&s), vec!["mine.example:5000", "fav.example:5000"]);
         assert_eq!(visible(&s.rows(), &Browse { view: View::Recent, ..Default::default() }).len(), 1, "friend.example in Recent");
-        s.status.insert(key("127.0.0.1:5000"), Status::Online { name: "Ada's server".into(), ping_ms: 1, players: 0, capacity: 32 });
+        s.status.insert(key("127.0.0.1:5000"), Status::Online { name: "Ada's server".into(), ping_ms: 1, players: 0, capacity: 32, pack: 0 });
         assert_eq!(shown(&s).last().map(String::as_str), Some("127.0.0.1:5000"));
         // Join by address lists that server for the session.
         let i = s.direct_entry("192.168.1.20").unwrap();
@@ -1610,7 +1611,7 @@ mod tests {
         // In the list they form their own section, after the rest, whatever the sort.
         let mut s = ServersState { realms_url: None, ..Default::default() };
         (s.entries, s.community_rows) = (entries, rows);
-        s.status.insert(key("rp.example:5000"), Status::Online { name: "RP".into(), ping_ms: 5, players: 30, capacity: 64 });
+        s.status.insert(key("rp.example:5000"), Status::Online { name: "RP".into(), ping_ms: 5, players: 30, capacity: 64, pack: 0 });
         let r = s.rows();
         assert!(r[2].community && r[2].listed && !r[1].community && !r[0].community);
         for sort in [SortCol::Default, SortCol::Players, SortCol::Name, SortCol::Ping] {

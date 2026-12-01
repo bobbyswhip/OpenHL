@@ -33,6 +33,7 @@
 //! parsing and small helpers.
 
 #[doc(hidden)]
+#[cfg(not(feature = "packs"))]
 pub mod bindings {
     wit_bindgen::generate!({
         path: "../../crates/plugin-api/wit",
@@ -43,7 +44,27 @@ pub mod bindings {
     });
 }
 
+/// Feature `packs`: the same plugin world plus `openhl:packs/packs` (the server's content pack:
+/// sounds, music, props, cell icons; docs/design/content-packs.md §5.2). Needs a server with
+/// content-pack support; the plugin still declares `api = "0.1"`.
+#[doc(hidden)]
+#[cfg(feature = "packs")]
+pub mod bindings {
+    wit_bindgen::generate!({
+        path: ["../../crates/plugin-api/wit", "../../crates/plugin-api/wit-packs"],
+        world: "openhl:packs/plugin-packs",
+        // The 0.1 interfaces come from the other package: generated here too (same paths).
+        generate_all,
+        pub_export_macro: true,
+        export_macro_name: "__export_world_plugin",
+        default_bindings_module: "openhl_plugin_sdk::bindings",
+    });
+}
+
 pub use bindings::openhl::plugin::{events, host, types};
+/// The content-pack calls (feature `packs`).
+#[cfg(feature = "packs")]
+pub use bindings::openhl::packs::packs;
 
 pub mod prelude {
     pub use crate::events::{Delivery, Event, EventKind, EventMut, Filter, Outcome};

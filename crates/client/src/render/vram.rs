@@ -841,6 +841,23 @@ pub fn pool_cap(total_mib: f32, base_pool: f32) -> f32 {
     base_pool.min(total_mib * POOL_FRACTION).max(POOL_FLOOR_MIB)
 }
 
+/// Content-pack textures on the GPU (bytes, mips included; `packs::world` keeps it), beside
+/// [`GpuImageStats`].
+pub static PACK_TEXTURE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Content-pack mesh memory (bytes).
+pub static PACK_MESH_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The content-pack texture budget (docs/design/content-packs.md §6): min(512 MiB, 15 % of the
+/// card-sized pool cap); under driver pressure (usage past [`PAGING_FRACTION`] of its budget) it
+/// halves, down to 64 MiB, so pack content degrades before the HL texture pool is cut.
+pub fn pack_texture_budget_mib(base_pool_mib: f32) -> f32 {
+    let budget = DRIVER_BUDGET_MIB.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    let used = DRIVER_USED_MIB.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    let cap = if budget > 0.0 { pool_cap(budget, base_pool_mib) } else { base_pool_mib.max(POOL_FLOOR_MIB) };
+    let full = (cap * 0.15).min(512.0);
+    if budget > 0.0 && used > budget * PAGING_FRACTION { (full * 0.5).max(64.0) } else { full }
+}
+
 /// The driver's view at the last guard poll (MiB, 0 = unknown), for the watchdogs on other
 /// threads (`transit::watchdog`'s stall lines, `safety`'s stall verdict): a frame that stops while
 /// the driver has us over its budget is the OS paging VRAM, not a hang.

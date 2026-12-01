@@ -654,10 +654,14 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
     }
     let facts = rowbox(commands, d, 14.0 * s);
     match st.servers.status.get(&k) {
-        Some(Status::Online { players, capacity, ping_ms, .. }) => {
+        Some(Status::Online { players, capacity, ping_ms, pack, .. }) => {
             dot(commands, facts, green(), 9.0 * s);
             text(commands, facts, theme, format!("{players} / {capacity} players"), 14.0 * s, theme.text);
             text(commands, facts, theme, format!("{ping_ms} ms"), 14.0 * s, theme.text);
+            // The server's custom content (docs/design/content-packs.md §4.3): its size, nothing fetched.
+            if *pack > 0 {
+                text(commands, facts, theme, crate::packs::size_text(*pack), 14.0 * s, theme.text);
+            }
             if !st.v3 {
                 text(commands, facts, theme, "Same version as you", 13.0 * s, green());
             }
@@ -1013,6 +1017,9 @@ pub(super) fn settings(commands: &mut Commands, panel: Entity, st: &LauncherStat
             let r = setting_row(commands, body, theme, "Texture memory", format!("{:.0} MiB", set.texture_pool_mib), rw, s);
             small(commands, r, theme, "-250", Act::TexturePoolStep(-250.0), s);
             small(commands, r, theme, "+250", Act::TexturePoolStep(250.0), s);
+            let r = setting_row(commands, body, theme, "Custom content", set.custom_content.label().into(), rw, s);
+            small(commands, r, theme, "Change", Act::CustomContentCycle, s);
+            small(commands, r, theme, "Clear downloaded content", Act::ClearCustomContent, s);
         }
         SettingsTab::Audio => {
             for (label, v, act_dn, act_up) in [
@@ -1147,6 +1154,9 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
             // RC83: where Hogwarts Legacy is (click to pick another folder; applies on restart).
             let folder = st.game_root.as_ref().map_or("Not found".to_owned(), |p| short_path(p, 34));
             vrow(commands, body, theme, "Game folder", folder, Some(Act::BrowseGameFolder), rw, s);
+            // Server content packs (docs/design/content-packs.md §4.1).
+            let r = vrow(commands, body, theme, "Custom content", set.custom_content.label().into(), Some(Act::CustomContentCycle), rw, s);
+            small(commands, r, theme, "Clear downloaded content", Act::ClearCustomContent, s);
             if st.restart_needed {
                 let r = rowbox(commands, body, 6.0 * s);
                 commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), ..default() });

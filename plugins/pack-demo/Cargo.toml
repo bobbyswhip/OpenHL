@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# The content-pack sample plugin (docs/plugins/content-packs.md). Its own workspace on purpose:
+# it turns on the SDK's `packs` feature, which must not reach the other plugins through cargo's
+# feature unification. Build:
+#   cargo build --manifest-path plugins/pack-demo/Cargo.toml --target wasm32-wasip2 --release
+[package]
+name = "pack-demo"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+openhl-plugin-sdk = { path = "../openhl-plugin-sdk", features = ["packs"] }
+
+[workspace]
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

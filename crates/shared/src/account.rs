@@ -227,6 +227,39 @@ pub struct ServerInfo {
     /// password) or `"local"` (the server's own accounts; also what older servers mean by nothing).
     #[serde(default)]
     pub auth: String,
+    /// The server's content pack (docs/design/content-packs.md §3.2); `None` without one (and from
+    /// older servers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<PackInfo>,
+}
+
+/// `ServerInfo.pack`: what the launcher shows and decides on before any download.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackInfo {
+    pub id: String,
+    pub version: String,
+    /// Sum of every file's size (what a first download costs at most).
+    pub bytes: u64,
+    /// Players must load the pack to join (`packs.required`).
+    #[serde(default)]
+    pub required: bool,
+    /// Lowercase hex SHA-256 of the manifest bytes `GET /v1/pack` serves.
+    pub sha256: String,
+}
+
+/// The largest pack a server may announce (the validator's hard ceiling, 2 GiB).
+pub const MAX_PACK_BYTES: u64 = 2048 * 1024 * 1024;
+
+impl PackInfo {
+    /// The summary if every field is well formed (id grammar, 64 lowercase hex, size in range).
+    pub fn cleaned(self) -> Option<PackInfo> {
+        let id_ok = {
+            let b = self.id.as_bytes();
+            b.first().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) && b.len() <= 48 && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        };
+        let hash_ok = self.sha256.len() == 64 && self.sha256.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c));
+        (id_ok && hash_ok && self.bytes <= MAX_PACK_BYTES).then(|| PackInfo { version: crate::untrusted::display_text(&self.version, 32), ..self })
+    }
 }
 
 impl ServerInfo {
@@ -254,6 +287,7 @@ impl ServerInfo {
         self.plugins = display_list(&self.plugins, MAX_INFO_PLUGINS, 64);
         self.country = display_text(&self.country, 2);
         self.auth = display_text(&self.auth, 16);
+        self.pack = self.pack.and_then(PackInfo::cleaned);
         self
     }
 }
@@ -411,6 +445,11 @@ pub struct ConnectRequest {
     /// silently time out. 0 (older clients) skips the check.
     #[serde(default)]
     pub protocol: u64,
+    /// Lowercase hex SHA-256 of the content-pack manifest this client loaded (docs/design/
+    /// content-packs.md §4.2). A server whose pack is required answers a missing or different
+    /// hash with 409 `pack_required`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -575,7 +614,9 @@ impl AccountClient {
 
     /// [`Self::request`], and how long the TCP connect took (one network round trip: the server
     /// list's ping, since every request is a fresh connection).
-    pub fn request_timed(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<&[u8]>) -> Result<(Response, Duration), AccountError> {
+    /// A pinned TLS stream to the server (connect timeout 6 s, idle read 20 s, write 10 s), its
+    /// verifier (which saw the certificate) and how long the TCP connect took.
+    fn tls_stream(&self) -> Result<(rustls::StreamOwned<rustls::ClientConnection, TcpStream>, Arc<PinVerifier>, Duration), AccountError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(PinVerifier { pin: self.pin, seen: Mutex::new(None), provider: provider.clone() });
         let config = rustls::ClientConfig::builder_with_provider(provider)
@@ -591,7 +632,21 @@ impl AccountClient {
         let connect = t0.elapsed();
         let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
-        let mut tls = rustls::StreamOwned::new(conn, tcp);
+        Ok((rustls::StreamOwned::new(conn, tcp), verifier, connect))
+    }
+
+    /// The error for an I/O failure on a pinned stream: a pin mismatch when the certificate seen
+    /// differs from the pin, else TLS.
+    fn pin_error(&self, verifier: &PinVerifier, e: std::io::Error) -> AccountError {
+        let seen = *verifier.seen.lock().unwrap_or_else(|e| e.into_inner());
+        match (self.pin, seen) {
+            (Pin::Fingerprint(want), Some(got)) if want != got => AccountError::PinMismatch { expected: fingerprint_hex(&want), got: fingerprint_hex(&got) },
+            _ => AccountError::Tls(e.to_string()),
+        }
+    }
+
+    pub fn request_timed(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<&[u8]>) -> Result<(Response, Duration), AccountError> {
+        let (mut tls, verifier, connect) = self.tls_stream()?;
         let body = body.unwrap_or_default();
         let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: openhl/{}\r\nAccept: application/json\r\nConnection: close\r\nContent-Length: {}\r\n",
@@ -608,13 +663,7 @@ impl AccountClient {
         req.push_str("\r\n");
         let mut wire = req.into_bytes();
         wire.extend_from_slice(body);
-        let pin_err = |e: std::io::Error| -> AccountError {
-            let seen = *verifier.seen.lock().unwrap_or_else(|e| e.into_inner());
-            match (self.pin, seen) {
-                (Pin::Fingerprint(want), Some(got)) if want != got => AccountError::PinMismatch { expected: fingerprint_hex(&want), got: fingerprint_hex(&got) },
-                _ => AccountError::Tls(e.to_string()),
-            }
-        };
+        let pin_err = |e: std::io::Error| -> AccountError { self.pin_error(&verifier, e) };
         tls.write_all(&wire).map_err(pin_err)?;
         tls.flush().map_err(pin_err)?;
         let mut raw = Vec::new();
@@ -774,6 +823,139 @@ impl AccountClient {
         let (r, _): (ConnectResponse, _) = self.call("POST", &format!("{API}/connect"), Some(session), Some(req))?;
         base64::engine::general_purpose::STANDARD.decode(r.token.as_bytes()).map_err(|e| AccountError::Protocol(e.to_string()))
     }
+
+    /// `GET /v1/pack`: the content-pack manifest's exact bytes (at most `max` bytes; the caller
+    /// parses and checks them, `packs::manifest::parse`).
+    pub fn pack_manifest(&self, max: usize) -> Result<(Vec<u8>, [u8; 32]), AccountError> {
+        let r = self.request("GET", &format!("{API}/pack"), None, None)?;
+        if r.status != 200 {
+            return Err(AccountError::Http { status: r.status, message: format!("HTTP {}", r.status), code: String::new() });
+        }
+        if r.body.len() > max {
+            return Err(AccountError::Protocol("manifest too large".into()));
+        }
+        Ok((r.body, r.fingerprint))
+    }
+
+    /// Streams `GET <path>` from byte `offset` into `sink` (docs/design/content-packs.md §3.2). The
+    /// answer must be 200 (offset 0) or 206 with a matching `Content-Range` (resume), and carry a
+    /// `Content-Length` equal to `expected_len - offset`; anything else (a redirect included) is
+    /// an error. Nothing past `expected_len` is ever written; `cancel` and the rate floor
+    /// (`min_rate` bytes/s after `grace`) abort mid-stream. Returns the bytes written.
+    pub fn download(&self, path: &str, offset: u64, expected_len: u64, sink: &mut dyn Write, opts: &DownloadOpts) -> Result<u64, AccountError> {
+        if offset >= expected_len {
+            return Err(AccountError::Protocol("nothing left to download".into()));
+        }
+        let (mut tls, verifier, _) = self.tls_stream()?;
+        let _ = tls.sock.set_read_timeout(Some(opts.idle));
+        let mut req = format!("GET {path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: openhl/{}\r\nAccept: application/octet-stream\r\nConnection: close\r\nContent-Length: 0\r\n", self.host, env!("CARGO_PKG_VERSION"));
+        if offset > 0 {
+            req.push_str(&format!("Range: bytes={offset}-\r\n"));
+        }
+        req.push_str("\r\n");
+        tls.write_all(req.as_bytes()).map_err(|e| self.pin_error(&verifier, e))?;
+        tls.flush().map_err(|e| self.pin_error(&verifier, e))?;
+        // Head (bounded), then the body streamed through.
+        let mut head: Vec<u8> = Vec::with_capacity(1024);
+        let mut buf = vec![0u8; 64 * 1024];
+        let started = std::time::Instant::now();
+        let (end, rest) = loop {
+            if let Some(p) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                let rest = head.split_off(p + 4);
+                break (p, rest);
+            }
+            if head.len() > 8 * 1024 {
+                return Err(AccountError::Protocol("response head too large".into()));
+            }
+            if opts.cancelled() {
+                return Err(AccountError::Network("cancelled".into()));
+            }
+            let n = tls.read(&mut buf[..4096]).map_err(|e| self.pin_error(&verifier, e))?;
+            if n == 0 {
+                return Err(AccountError::Protocol("connection closed before the answer".into()));
+            }
+            head.extend_from_slice(&buf[..n]);
+        };
+        let text = std::str::from_utf8(&head[..end]).map_err(|_| AccountError::Protocol("response head is not text".into()))?;
+        let mut lines = text.split("\r\n");
+        let status: u16 = lines.next().and_then(|l| l.split(' ').nth(1)).and_then(|s| s.parse().ok()).ok_or_else(|| AccountError::Protocol("no status".into()))?;
+        let want_status = if offset > 0 { 206 } else { 200 };
+        if status != want_status {
+            return Err(AccountError::Http { status, message: format!("HTTP {status}"), code: String::new() });
+        }
+        let (mut len, mut range) = (None::<u64>, None::<String>);
+        for l in lines {
+            let Some((k, v)) = l.split_once(':') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            if k.eq_ignore_ascii_case("content-length") {
+                let n: u64 = v.parse().map_err(|_| AccountError::Protocol("bad content-length".into()))?;
+                if len.is_some_and(|l| l != n) {
+                    return Err(AccountError::Protocol("conflicting content-length".into()));
+                }
+                len = Some(n);
+            } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(AccountError::Protocol("transfer-encoding is not accepted".into()));
+            } else if k.eq_ignore_ascii_case("content-range") {
+                range = Some(v.to_owned());
+            }
+        }
+        let want_len = expected_len - offset;
+        if len != Some(want_len) {
+            return Err(AccountError::Protocol(format!("content-length {len:?}, expected {want_len}")));
+        }
+        if offset > 0 && range.as_deref() != Some(format!("bytes {offset}-{}/{expected_len}", expected_len - 1).as_str()) {
+            return Err(AccountError::Protocol("content-range does not match the request".into()));
+        }
+        let mut written = 0u64;
+        let mut put = |chunk: &[u8], written: &mut u64| -> Result<(), AccountError> {
+            if *written + chunk.len() as u64 > want_len {
+                return Err(AccountError::Protocol("more bytes than announced".into()));
+            }
+            sink.write_all(chunk).map_err(|e| AccountError::Network(format!("writing: {e}")))?;
+            *written += chunk.len() as u64;
+            Ok(())
+        };
+        put(&rest, &mut written)?;
+        while written < want_len {
+            if opts.cancelled() {
+                return Err(AccountError::Network("cancelled".into()));
+            }
+            let t = started.elapsed();
+            if t > opts.grace && (written as f64) < opts.min_rate as f64 * t.as_secs_f64() {
+                return Err(AccountError::Network("download too slow".into()));
+            }
+            let n = tls.read(&mut buf).map_err(|e| self.pin_error(&verifier, e))?;
+            if n == 0 {
+                return Err(AccountError::Network(format!("connection closed after {written} of {want_len} bytes")));
+            }
+            put(&buf[..n], &mut written)?;
+        }
+        Ok(written)
+    }
+}
+
+/// [`AccountClient::download`]'s limits.
+#[derive(Clone, Debug)]
+pub struct DownloadOpts {
+    /// Longest wait for any read.
+    pub idle: Duration,
+    /// After `grace`, the average rate must stay at or above this many bytes per second.
+    pub min_rate: u64,
+    pub grace: Duration,
+    pub cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Default for DownloadOpts {
+    /// Idle 20 s; at least 16 KiB/s after the first 30 s (docs/design/content-packs.md §3.2).
+    fn default() -> Self {
+        DownloadOpts { idle: Duration::from_secs(20), min_rate: 16 * 1024, grace: Duration::from_secs(30), cancel: None }
+    }
+}
+
+impl DownloadOpts {
+    fn cancelled(&self) -> bool {
+        self.cancel.as_ref().is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+    }
 }
 
 /// `HTTP/1.1 <status> ...` + headers + a `Content-Length` (or to-EOF) body.
@@ -878,6 +1060,28 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), AccountError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ServerInfo.pack` from a hostile server: a bad id, hash or size drops the summary; the
+    /// version is display text.
+    #[test]
+    fn pack_summaries_are_checked_on_arrival() {
+        let good = PackInfo { id: "fair".into(), version: "1.0\u{202e}x".into(), bytes: 10, required: true, sha256: "a".repeat(64) };
+        let c = good.clone().cleaned().unwrap();
+        assert_eq!(c.version, "1.0x");
+        for bad in [
+            PackInfo { id: "../x".into(), ..good.clone() },
+            PackInfo { id: "".into(), ..good.clone() },
+            PackInfo { sha256: "A".repeat(64), ..good.clone() },
+            PackInfo { sha256: "a".repeat(63), ..good.clone() },
+            PackInfo { bytes: MAX_PACK_BYTES + 1, ..good.clone() },
+        ] {
+            assert!(bad.cleaned().is_none());
+        }
+        let info: ServerInfo = serde_json::from_str(r#"{"name":"x","pack":{"id":"BAD","version":"1","bytes":1,"sha256":"00"}}"#).unwrap();
+        assert!(info.clean().pack.is_none());
+        let old: ServerInfo = serde_json::from_str(r#"{"name":"x"}"#).unwrap();
+        assert!(old.pack.is_none(), "older servers: no pack");
+    }
 
     #[test]
     fn rfc3339_dates() {

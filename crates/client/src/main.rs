@@ -279,6 +279,9 @@ mod skin_compact;
 // M3 multiplayer client + bots (lightyear/UDP): native only.
 #[cfg(not(target_arch = "wasm32"))]
 mod net;
+// Server content packs (docs/design/content-packs.md): consent, download, disarm, cache, use.
+#[cfg(not(target_arch = "wasm32"))]
+mod packs;
 // Floo fast travel + map screen (docs/design/floo-map.md): needs hlassets' gamedb (native only),
 // and is networked-only (server-authoritative), so it lives next to `net`.
 #[cfg(not(target_arch = "wasm32"))]

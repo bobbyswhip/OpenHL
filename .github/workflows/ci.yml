@@ -47,6 +47,8 @@ jobs:
         run: cargo test --locked --profile ci --no-fail-fast -p shared -p hlassets -p server -p plugin-host -p oodle_loader -p installer -p client -p packs --features packs/host
       - name: Build plugins
         run: cargo build --release --locked --manifest-path plugins/Cargo.toml --target wasm32-wasip2
+      - name: Build content pack sample plugin
+        run: cargo build --release --locked --manifest-path plugins/pack-demo/Cargo.toml --target wasm32-wasip2
       - name: Shipped client has no memtrace
         shell: bash
         run: |

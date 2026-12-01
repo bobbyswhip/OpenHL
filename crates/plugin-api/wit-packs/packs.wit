@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 OpenHL contributors
+//
+// Content packs for plugins (docs/design/content-packs.md §5.2): play the server's pack sounds and
+// music, place its models as props, and show its images as item-cell icons. A sibling package of
+// the frozen `openhl:plugin@0.1.0` (which is unchanged): a plugin that uses packs targets
+// `world plugin-packs` and still declares `api = "0.1"`; 0.1 plugins instantiate as before.
+//
+// Assets are named by their logical name in the pack (`fair/theme`). Players who declined or
+// failed to load the pack see fallbacks (silence, HL's music, a grey box with the same collision,
+// the item's own icon); there is deliberately no call telling a plugin who has the pack.
+
+package openhl:packs@0.1.0;
+
+interface packs {
+    use openhl:plugin/types@0.1.0.{vec3, entity-id, error};
+    use openhl:plugin/host@0.1.0.{target};
+
+    /// A logical name from the pack (`fair/theme`); the host resolves it to the pack index.
+    type asset = string;
+    record quat { x: f32, y: f32, z: f32, w: f32 }
+
+    /// volume-db -60..=6, pitch 0.25..=4, max-distance 1..=500 m (clamped).
+    record sound-opts { volume-db: f32, pitch: f32, max-distance: f32, looped: bool }
+    /// Positional when `at` or `follow` (a player) is set, else 2D. Returns a handle for
+    /// stop-sound. At most 20 sound starts per player per second. cap: packs.audio
+    /// (target all/zone: also ui.broadcast)
+    play-sound: func(to: target, sound: asset, at: option<vec3>, follow: option<entity-id>, opts: sound-opts) -> result<u32, error>;
+    stop-sound: func(to: target, handle: u32, fade-ms: u32);
+    /// Replaces HL's music for the target until stop-music. cap: packs.audio
+    play-music: func(to: target, track: asset, fade-ms: u32, looped: bool) -> result<_, error>;
+    stop-music: func(to: target, fade-ms: u32);
+
+    /// A static prop, replicated by distance. `texture` replaces every material's base colour
+    /// texture. `collide` uses the model's manifest collision (box or none). Scale 0.01..=100.
+    /// At most 4096 props per server and 200 prop calls per second per plugin; a plugin's props
+    /// are removed when it is disabled. cap: packs.props
+    record prop { model: asset, texture: option<asset>, pos: vec3, rot: quat, scale: f32, collide: bool }
+    spawn-prop: func(p: prop) -> result<u64, error>;
+    move-prop: func(id: u64, pos: vec3, rot: quat, scale: f32) -> result<_, error>;
+    remove-prop: func(id: u64);
+
+    /// A pack image as an item cell's icon in this plugin's open window. cap: ui.send
+    cell-icon: func(to: entity-id, window: string, cell: string, image: asset) -> result<_, error>;
+}
+
+/// The plugin world plus content packs.
+world plugin-packs {
+    include openhl:plugin/plugin@0.1.0;
+    import packs;
+}

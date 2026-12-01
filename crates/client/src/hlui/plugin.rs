@@ -62,6 +62,8 @@ struct Win {
     disabled: HashSet<String>,
     /// Cell id → replacement text (`SetText` on a cell).
     labels: HashMap<String, Text>,
+    /// Cell id → content-pack image (pack index) shown in place of the item's icon (`SetIcon`).
+    icons: HashMap<String, u16>,
     selected: Option<String>,
     focused: bool,
     #[allow(dead_code)]
@@ -221,7 +223,7 @@ fn apply(mut m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &
         }
         PluginUi::Confirm { window, title, body, buttons, plugin } => {
             let buttons = buttons.into_iter().take(limits::CONFIRM_BUTTONS).map(|(id, t)| (id, t.clamped(limits::LABEL_CHARS))).collect();
-            open_win(st, Win { id: window, plugin, title: title.clamped(limits::TITLE_CHARS), body: Some(body.clamped(limits::BODY_CHARS)), cells: vec![], columns: 0, input: None, buttons, disabled: HashSet::new(), labels: HashMap::new(), selected: None, focused: false, frame: Frame::Popup });
+            open_win(st, Win { id: window, plugin, title: title.clamped(limits::TITLE_CHARS), body: Some(body.clamped(limits::BODY_CHARS)), cells: vec![], columns: 0, input: None, buttons, disabled: HashSet::new(), labels: HashMap::new(), icons: HashMap::new(), selected: None, focused: false, frame: Frame::Popup });
         }
         PluginUi::Open { window, title, frame, body, cells, columns, text_input, plugin } => {
             let cells = cells.into_iter().take(limits::WINDOW_CELLS).map(clamp_cell).collect();
@@ -239,6 +241,7 @@ fn apply(mut m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &
                     buttons: vec![],
                     disabled: HashSet::new(),
                     labels: HashMap::new(),
+                    icons: HashMap::new(),
                     selected: None,
                     focused: false,
                     frame,
@@ -264,7 +267,15 @@ fn apply(mut m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &
                             None => {}
                         }
                     }
+                    // A pack image for an existing cell (at most one per cell, so at most
+                    // WINDOW_CELLS per window); shown only if this client has it.
+                    PatchOp::SetIcon { cell, image } => {
+                        if w.cells.iter().any(|c| c.id == cell) {
+                            w.icons.insert(cell, image);
+                        }
+                    }
                     PatchOp::RemoveCell(id) => {
+                        w.icons.remove(&id);
                         w.cells.retain(|c| c.id != id);
                         if w.selected.as_ref() == Some(&id) {
                             w.selected = None;
@@ -442,7 +453,15 @@ fn render(
     mut blocked: ResMut<InputBlocked>,
     core: (Option<Res<super::fieldguide::HlFieldGuide>>, Option<Res<super::map::HlMapUi>>, Option<Res<super::inventory::HlInventoryUi>>, Option<Res<super::vendor::HlVendorUi>>, Option<Res<super::spellsel::HlSpellSel>>),
     mut vis: Query<&mut Visibility>,
+    (pack_images, mut pack_rev): (Option<Res<crate::packs::world::PackImages>>, Local<u64>),
 ) {
+    // A pack icon that finished loading redraws the window.
+    if let Some(p) = pack_images.as_deref()
+        && p.rev != *pack_rev
+    {
+        *pack_rev = p.rev;
+        st.dirty = true;
+    }
     // Input: held while a window is up; released (once) when the last one closes.
     if st.open() && !blocked.0 {
         blocked.0 = true;
@@ -520,6 +539,14 @@ fn render(
             let holder = Node { width: px(cell.x * k), height: px(cell.y * k), flex_shrink: 0.0, ..default() };
             let Some((h, cb)) = spawn_widget(&mut commands, &ui, &theme, ICON_BUTTON, Some(slot), Some(holder), k, sf) else { continue };
             bind_icon(&mut commands, &ui, &theme, &cb, &c.item, c.count, w.selected.as_ref() == Some(&c.id));
+            // A content-pack icon replaces the item's own once this client has it (§5.6 fallback:
+            // the HL icon above).
+            if let (Some(idx), Some(p), Some(e)) = (w.icons.get(&c.id), pack_images.as_deref(), cb.get("TheImage")) {
+                match p.get(*idx) {
+                    Some(img) => super::build::set_image(&mut commands, e, img),
+                    None => p.want(*idx),
+                }
+            }
             if let (Some(e), Some(r)) = (cb.get("Outline"), c.rarity) {
                 set_tint(&mut commands, e, rarity_color(&theme, r, "Outline"));
             }
@@ -613,7 +640,7 @@ mod tests {
     }
 
     fn win(id: &str) -> Win {
-        Win { id: id.into(), plugin: "p".into(), title: Text::lit("t"), body: None, cells: vec![], columns: 1, input: None, buttons: vec![], disabled: HashSet::new(), labels: HashMap::new(), selected: None, focused: false, frame: Frame::Popup }
+        Win { id: id.into(), plugin: "p".into(), title: Text::lit("t"), body: None, cells: vec![], columns: 1, input: None, buttons: vec![], disabled: HashSet::new(), labels: HashMap::new(), icons: HashMap::new(), selected: None, focused: false, frame: Frame::Popup }
     }
 
     /// At most `OPEN_WINDOWS`; a reopened id replaces its old window.

@@ -161,6 +161,8 @@ pub const CAPABILITIES: &[&str] = &[
     "commands.register",
     "permissions.manage",
     "services.provide",
+    "packs.audio",
+    "packs.props",
 ];
 
 fn valid_id(id: &str) -> bool {

@@ -8,6 +8,17 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+### Added
+
+- [servers] Custom content: a server can send its players a content pack of models, images, sounds and music (`packs.pack`, `packs.required`). Players are asked before it downloads (Settings > Custom content: Ask, Always or Never); clients without it see plain boxes and hear HL's music.
+- [security] Every pack file is checked and rebuilt by OpenHL before use (PNG, Ogg Vorbis and static `.glb` only, nothing that runs), cached only in that rebuilt form, and downloaded only from the server you join.
+- [servers] `openhl-server pack check <folder>` runs the players' validator on a pack and prints why any file is rejected.
+- [plugins] Plugins can play pack sounds and music, place pack props and show pack images as item icons (`openhl:packs`, capabilities `packs.audio` and `packs.props`).
+
+### Changed
+
+- [servers] Network protocol 003d: older clients and servers can't join each other.
+
 ## [1.0.0] - 2026-12-01
 
 #### The first release

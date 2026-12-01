@@ -16,7 +16,7 @@ A server entry:
 
 ```json
 {"id": "3f9c0a1b2c4d", "name": "Ada's server", "addr": "play.example.com:5000", "state": "up", "players": 3,
- "capacity": 64, "version": "1.0.0", "protocol": "0x4f484c5f4d33003c", "cert": "AA:BB:...", "country": "GB", "auth": "openhl",
+ "capacity": 64, "version": "1.0.0", "protocol": "0x4f484c5f4d33003d", "cert": "AA:BB:...", "country": "GB", "auth": "openhl",
  "description": "A friendly roleplay server.", "tags": ["roleplay"], "banner": "<sha256>",
  "added": "2026-12-01T12:00:00Z", "checked": "2026-12-01T12:05:00Z"}
 ```

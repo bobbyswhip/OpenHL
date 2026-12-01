@@ -177,6 +177,13 @@ pub struct Hub {
     pub fired_owner: HashMap<u32, String>,
     /// Last budget accounting (real s).
     pub budget_at: f64,
+    /// Content packs (`openhl:packs/packs`): the served pack and the game thread's op queue.
+    pub pack: Option<(std::sync::Arc<crate::packs::Pack>, crate::packs::PackQueue)>,
+    /// Props by id → the plugin that spawned them (move / remove only by their owner).
+    pub pack_props: HashMap<u64, String>,
+    /// Prop calls per plugin in the current second: (window start s, count).
+    pub pack_ops: HashMap<String, (f64, u32)>,
+    pub pack_handle: u32,
 }
 
 impl Hub {

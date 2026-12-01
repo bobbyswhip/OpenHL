@@ -41,9 +41,25 @@ pub mod bindings {
 
 pub use bindings::openhl::plugin::{events as wit_events, host as wit_host, types as wit_types};
 
+/// Generated from `crates/plugin-api/wit-packs/packs.wit`: content packs, a sibling package of
+/// the frozen `openhl:plugin@0.1.0` (docs/design/content-packs.md §5.2). Its 0.1 types are the
+/// ones above; only the `packs` interface is new. Every plugin's linker gets it, so a
+/// `plugin-packs` guest links and a 0.1 guest (which doesn't import it) instantiates as before.
+pub mod bindings_packs {
+    wasmtime::component::bindgen!({
+        path: ["../plugin-api/wit", "../plugin-api/wit-packs"],
+        world: "openhl:packs/plugin-packs",
+        with: {
+            "openhl:plugin": crate::bindings::openhl::plugin,
+        },
+    });
+}
+
+pub use bindings_packs::openhl::packs::packs as wit_packs;
+
 /// Everything the server must implement for a plugin's imports.
-pub trait Hosts: wit_host::Host + wit_events::Host + wit_types::Host + Send + 'static {}
-impl<T: wit_host::Host + wit_events::Host + wit_types::Host + Send + 'static> Hosts for T {}
+pub trait Hosts: wit_host::Host + wit_events::Host + wit_types::Host + wit_packs::Host + Send + 'static {}
+impl<T: wit_host::Host + wit_events::Host + wit_types::Host + wit_packs::Host + Send + 'static> Hosts for T {}
 
 /// Host-wide limits (the `plugins.*` properties feed these).
 #[derive(Clone, Debug)]
@@ -186,6 +202,8 @@ impl<T: Hosts> Loaded<T> {
         let mut linker: Linker<HostState<T>> = Linker::new(&rt.engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker).map_err(|e| format!("wasi: {e:#}"))?;
         bindings::Plugin::add_to_linker::<HostState<T>, HasSelf<T>>(&mut linker, |s| &mut s.user).map_err(|e| format!("linker: {e:#}"))?;
+        // Content packs (`openhl:packs/packs`): one more interface on the same linker.
+        wit_packs::add_to_linker::<HostState<T>, HasSelf<T>>(&mut linker, |s| &mut s.user).map_err(|e| format!("linker (packs): {e:#}"))?;
         let data = found.state_dir.join("data");
         let mut wasi = WasiCtxBuilder::new();
         wasi.allow_ip_name_lookup(false).allow_tcp(false).allow_udp(false);

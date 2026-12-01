@@ -62,6 +62,7 @@ keys = ["pvp.default"]
 | [npc](npc.md) | 51 |
 | [npclife](npclife.md) | 26 |
 | [owlpost](owlpost.md) | 15 |
+| [packs](packs.md) | 4 |
 | [persist](persist.md) | 9 |
 | [plots](plots.md) | 8 |
 | [plugins](plugins.md) | 5 |

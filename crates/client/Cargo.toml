@@ -54,6 +54,9 @@ half = { version = "2", default-features = false }
 # Server banners (safe_png.rs): PNG decoded with explicit limits, never `Image::from_buffer`. The
 # version Bevy's image decoder already links (no new crate).
 png = "0.18.1"
+# Server content packs (docs/design/content-packs.md): the shared validator / disarm (pure Rust,
+# decoders already in the lock: png, symphonia's Vorbis decoder kira plays with).
+packs = { path = "../packs" }
 bevy-tnua.workspace = true
 bevy-tnua-avian3d.workspace = true
 bevy_enhanced_input.workspace = true
@@ -147,4 +150,6 @@ naga = { version = "29", features = ["wgsl-in"] }
 naga_oil = { version = "0.22", default-features = false, features = ["test_shader"] }
 # RC66 launcher flow test: a local TLS server answering health 503 then 200 (both already in the lock via the server crate).
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+# Generated sample pack assets for the content-pack tests (never in the shipped client).
+packs = { path = "../packs", features = ["testkit"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

@@ -40,6 +40,9 @@ pub mod net;
 // Server plugins → clients (docs/design/plugins.md §13-14): plugin UI, chat, property sync.
 #[cfg(feature = "net")]
 pub mod plugin_ui;
+// Content packs on the wire (docs/design/content-packs.md §5.4): `PackSync`, `PackAudio`, `PackProp`.
+#[cfg(feature = "net")]
+pub mod packs;
 // The property registry (docs/design/plugins.md §12): documented, overridable tunables.
 pub mod props;
 // Quests, tasks, achievements, collections (docs/design/rp-loop.md): wire types.

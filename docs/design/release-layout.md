@@ -39,7 +39,7 @@ Flat names (GitHub assets have no folders):
   "version": "1.0.0",
   "tag": "v1.0.0",
   "build": "1.0.0+d27b359420cd",
-  "protocol": "0x4f484c5f4d33003c",
+  "protocol": "0x4f484c5f4d33003d",
   "launch": "openhl.exe",
   "archive": { "name": "OpenHL-1.0.0-windows-x64-player.zip", "size": 107156267, "sha256": "<64 hex>" },
   "setup": { "name": "OpenHL-Setup.exe", "size": 812032, "sha256": "<64 hex>" },

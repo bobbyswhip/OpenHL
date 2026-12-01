@@ -228,7 +228,7 @@ impl Plugin for FrontEndPlugin {
             .add_systems(Startup, (spawn_menu_camera, super::flush_early_logs))
             .add_systems(
                 Update,
-                (poll_prep, default_look, load_look, park_at_start, update_progress, launcher_root, show_progress, handle_requests, take_in_game_settings, apply_settings, sync_cameras, hide_game_ui, test_driver)
+                (poll_prep, default_look, load_look, park_at_start, update_progress, launcher_root, show_progress, poll_pack_gate, handle_requests, take_in_game_settings, apply_settings, sync_cameras, hide_game_ui, test_driver)
                     .chain(),
             )
             .add_systems(Update, (menu_budget.before(TierSystems), menu_frames, cursor_policy))
@@ -1409,6 +1409,26 @@ fn show_progress(
 // Requests from the screens
 // ---------------------------------------------------------------------------
 
+/// The custom-content check finished: prompt, press Play again, or stop with one line.
+fn poll_pack_gate(mut ls: ResMut<LauncherState>) {
+    if !matches!(ls.pack_gate, crate::packs::Gate::Checking { .. }) {
+        return;
+    }
+    let setting = ls.settings.custom_content;
+    let (prompt, press, stop) = ls.pack_gate.poll(setting);
+    if let Some(p) = prompt {
+        ls.pack_prompt = Some(p);
+        ls.dirty = true;
+    }
+    if press {
+        ls.request = Some(Request::Play);
+    }
+    if let Some(line) = stop {
+        ls.status = line;
+        ls.dirty = true;
+    }
+}
+
 fn handle_requests(
     mut commands: Commands,
     mut ls: ResMut<LauncherState>,
@@ -1435,6 +1455,22 @@ fn handle_requests(
                     (Some(a), Some(c)) => (a.session.server.clone(), c.clone(), Some(crate::net::AccountJoin { session: a.session.clone(), character: c })),
                     _ => (ls.settings.server_addr.clone(), ls.login_name.clone(), None),
                 };
+                // Server content (docs/design/content-packs.md §4): asked for over the server's
+                // pinned HTTPS, decided by the player's setting, maybe a prompt; Play is pressed
+                // again once that is settled (`poll_pack_gate`).
+                if account.is_some() {
+                    let client = shared::account::AccountClient::new(&addr, shared::net::DEFAULT_PORT, crate::net::account::pin_for(&addr)).ok();
+                    let shown = ls.servers.entries.iter().find(|e| crate::net::account::server_key(&e.addr) == crate::net::account::server_key(&addr)).map_or_else(|| addr.clone(), |e| e.name.clone());
+                    match ls.pack_gate.play(&addr, &shown, client) {
+                        crate::packs::Step::Proceed => {}
+                        crate::packs::Step::Wait => return,
+                        crate::packs::Step::Stop(line) => {
+                            ls.status = line;
+                            ls.dirty = true;
+                            return;
+                        }
+                    }
+                }
                 match crate::net::arm(&mut commands, &addr, &name, account) {
                     Ok(()) => {}
                     Err(e) => {
@@ -2525,7 +2561,7 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
             ls.screen = Screen::Servers;
             ui::run(&ui::Act::ServerView(super::servers::View::All), ls);
             let pc = super::servers::key(&super::servers::this_pc().addr);
-            ls.servers.status.insert(pc, super::servers::Status::Online { name: "Ada's server".into(), ping_ms: 1, players: 1, capacity: 32 });
+            ls.servers.status.insert(pc, super::servers::Status::Online { name: "Ada's server".into(), ping_ms: 1, players: 1, capacity: 32, pack: 0 });
         }
         "account-server" => {
             ls.screen = Screen::Login;

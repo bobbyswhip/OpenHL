@@ -46,6 +46,17 @@ OpenHL is AGPL-3.0-or-later. If you run a modified server for players over the n
 requires you to offer those players its source code ([LICENSE](../../LICENSE), section 13). Plugins
 that use only the plugin interface may use any licence ([LICENSE-PLUGINS.md](../../LICENSE-PLUGINS.md)).
 
+## Custom content
+
+A server can send players a content pack: models, images, sounds and music
+([README-SERVER.md](../release/README-SERVER.md#custom-content)).
+
+- Ship only what you have the right to distribute: made by you, licensed to you, or under a licence
+  that allows redistribution. Keep its licence and credits in your listing.
+- No Hogwarts Legacy assets, and no assets extracted or converted from any game. Shipping them is
+  distributing game files: such a server can be removed from the public server list or blocked.
+- Content must be legal where you and your players are; you answer for what you serve.
+
 ## Good faith
 
 Community servers run on good faith. The maintainers do not police community servers and do not

@@ -56,3 +56,10 @@ ring = "0.17"
 # Server plugins (docs/design/plugins.md): the wasmtime host runtime, and server.toml / plugin.toml.
 plugin-host = { path = "../plugin-host" }
 toml = "1"
+# Content packs (docs/design/content-packs.md): the same validator and disarm the client runs, plus
+# the `pack.toml` / folder rules (`host`).
+packs = { path = "../packs", features = ["host"] }
+
+[dev-dependencies]
+# Generated sample packs for the content-pack tests (`packs::testkit`; never in the shipped server).
+packs = { path = "../packs", features = ["host", "testkit"] }

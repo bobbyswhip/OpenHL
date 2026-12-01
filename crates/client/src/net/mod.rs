@@ -551,6 +551,8 @@ impl Plugin for NetClientPlugin {
             .add_plugins(crate::hlui::groups::GroupsNetPlugin)
             // Room of Requirement decorating and visits (bots too).
             .add_plugins(crate::ror::RorNetPlugin)
+            // Server content packs in the world: props (grey boxes without the pack), pack audio, icons.
+            .add_plugins(crate::packs::PacksWorldPlugin)
             // Client-only colliders (objects module) never touch the predicted player.
             .add_observer(tag_client_only_collider)
             .add_systems(

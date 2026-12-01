@@ -10,6 +10,13 @@ publish.workspace = true
 [features]
 # `pack.toml` parsing and the folder-to-name rule, for the server (`pack check`, server start).
 host = ["dep:toml"]
+# Generated sample inputs (`packs::testkit`) for the server's and client's tests and the
+# `make_test_pack` example. Never enabled by a shipped build.
+testkit = []
+
+[[example]]
+name = "make_test_pack"
+required-features = ["testkit"]
 
 [dependencies]
 # PNG only, decoded directly (never through `image`); also writes the canonical PNG.

@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn list_parses_dedupes_and_ignores_unknown_fields() {
         let body = br#"{"servers":[
-            {"id":"a1","name":"Ravenclaw RP","addr":"rp.example.com:5000","state":"up","players":3,"capacity":64,"version":"1.0.0","protocol":"0x4f484c5f4d33003c","cert":"AA:BB","added":"2026-11-30T10:00:00Z","checked":"2026-12-01T10:00:00Z","country":"GB","future":{"x":1}},
+            {"id":"a1","name":"Ravenclaw RP","addr":"rp.example.com:5000","state":"up","players":3,"capacity":64,"version":"1.0.0","protocol":"0x4f484c5f4d33003d","cert":"AA:BB","added":"2026-11-30T10:00:00Z","checked":"2026-12-01T10:00:00Z","country":"GB","future":{"x":1}},
             {"id":"a2","name":"Dup","addr":"RP.example.com:5000","state":"up"},
             {"id":"a3","name":"\u0007Bad\u202eName","addr":"bad.example:5001","state":"down","country":"../../x"},
             {"id":"a4","name":"No port","addr":"noport.example","state":"up"},

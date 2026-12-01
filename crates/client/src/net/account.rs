@@ -406,7 +406,7 @@ impl AccountSession {
 
     /// A fresh single-use netcode connect token for `character` (fetched right before connecting).
     pub fn connect_token(&self, character: &str) -> Result<Vec<u8>, AccountError> {
-        let req = ConnectRequest { character: character.to_owned(), server: self.server.clone(), protocol: shared::net::PROTOCOL_ID };
+        let req = ConnectRequest { character: character.to_owned(), server: self.server.clone(), protocol: shared::net::PROTOCOL_ID, pack: crate::packs::connect_hash(&self.server) };
         self.with_session(|s| self.client.connect_token(s, &req))
     }
 

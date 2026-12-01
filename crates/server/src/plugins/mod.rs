@@ -257,6 +257,10 @@ impl Plugin for PluginsPlugin {
     fn build(&self, app: &mut App) {
         let world = app.world().get_resource::<ServerSettings>().and_then(|s| s.world.clone());
         let hub = Arc::new(Mutex::new(Hub::default()));
+        // Content packs for plugins: the served pack and the props/audio queue (`packs::PacksPlugin`).
+        if let (Some(p), Some(q)) = (app.world().get_resource::<crate::packs::ServedPack>().and_then(|s| s.0.clone()), app.world().get_resource::<crate::packs::PackQueue>()) {
+            hub.lock().unwrap_or_else(|e| e.into_inner()).pack = Some((p, q.clone()));
+        }
         let peers: Peers = Arc::default();
         let config = HostConfig {
             cache_dir: Some(self.0.state.join(".cache")),
@@ -506,6 +510,11 @@ impl PluginHost {
         h.zones.retain(|_, z| z.plugin != id);
         h.services.retain(|_, p| p != id);
         h.effects.retain(|(p, _)| p != id);
+        // Its pack props go with it (docs/design/content-packs.md §5.2).
+        h.pack_props.retain(|_, p| p != id);
+        if let Some((_, q)) = &h.pack {
+            q.push(crate::packs::Op::RemoveOwned { owner: id.to_owned() });
+        }
         drop(h);
         crate::props_cfg::with_layers(|l| {
             l.clear_plugin(id, None);
@@ -1925,6 +1934,74 @@ pub fn default_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Content packs (docs/design/content-packs.md §5.2): one linker carries `openhl:plugin@0.1.0`
+    /// and `openhl:packs/packs`, so a `plugin-packs` component (the `pack-demo` sample) links, and
+    /// its calls reach the pack queue resolved to pack indices. Needs the built sample
+    /// (`OPENHL_TEST_PACK_DEMO_WASM`, default `plugins/pack-demo/target/wasm32-wasip2/release/pack_demo.wasm`);
+    /// skips without it.
+    #[test]
+    fn a_packs_plugin_links_both_packages() {
+        let wasm = std::env::var_os("OPENHL_TEST_PACK_DEMO_WASM").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/pack-demo/target/wasm32-wasip2/release/pack_demo.wasm"));
+        if !wasm.is_file() {
+            eprintln!("{} missing (cargo build --manifest-path plugins/pack-demo/Cargo.toml --target wasm32-wasip2 --release); skipping", wasm.display());
+            return;
+        }
+        let root = crate::packs::tests::temp_dir("plugin");
+        let pack = Arc::new(crate::packs::scan(&crate::packs::tests::write_sample(&root, "test"), None).pack.expect("sample pack"));
+        let dir = root.join("pack-demo");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&wasm, dir.join("plugin.wasm")).unwrap();
+        let manifest_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins/pack-demo/plugin.toml");
+        let found = manifest::Found::new(dir, manifest::Manifest::parse(&std::fs::read_to_string(manifest_src).unwrap()).unwrap());
+        let rt = Runtime::new(HostConfig { call_deadline_ms: 2000, ..default() }).unwrap();
+        let hub = Arc::new(Mutex::new(Hub::default()));
+        let queue = crate::packs::PackQueue::default();
+        {
+            let mut h = hub.lock().unwrap();
+            h.pack = Some((pack.clone(), queue.clone()));
+            h.snap.players.push(hub::PlayerSnap {
+                id: 7,
+                entity: Entity::PLACEHOLDER,
+                link: Entity::PLACEHOLDER,
+                name: "Ada".into(),
+                character_id: 1,
+                pos: Vec3::new(1.0, 2.0, 3.0),
+                region: None,
+                dungeon: None,
+                health: 100.0,
+                max_health: 100.0,
+                house: None,
+                bot: false,
+                gold: None,
+                group: 0,
+            });
+        }
+        let ctx = Ctx::new("pack-demo".into(), found.manifest.permissions.capabilities.clone(), Grant::AllRequested, hub.clone(), Arc::default(), None, None);
+        let mut p = Loaded::instantiate(&rt, &found, ctx).expect("a plugin-packs component links against both packages");
+        p.on_load().unwrap();
+        hub.lock().unwrap().running = true;
+        p.on_enable().unwrap();
+        let reply = p.on_command(Some(7), "packdemo", &[]).unwrap();
+        assert!(reply.is_ok(), "{reply:?}");
+        let ops = queue.ops.lock().unwrap().clone();
+        let bell = pack.index("bell", packs::Kind::Sound).unwrap();
+        let model = pack.index("props/crate", packs::Kind::Model).unwrap();
+        assert!(ops.iter().any(|o| matches!(o, crate::packs::Op::Audio { to, msg: shared::packs::PackAudio::Play { sound, .. } } if *to == vec![7] && *sound == bell)), "{ops:?}");
+        assert!(ops.iter().any(|o| matches!(o, crate::packs::Op::Spawn { spec, owner: Some(own), .. } if spec.model == model && own == "pack-demo")), "{ops:?}");
+        // Disabling the plugin removes its props.
+        host_forget_props(&hub, "pack-demo");
+        assert!(queue.ops.lock().unwrap().iter().any(|o| matches!(o, crate::packs::Op::RemoveOwned { owner } if owner == "pack-demo")));
+    }
+
+    /// What `Host::forget` does for packs (the host itself needs a Bevy app).
+    fn host_forget_props(hub: &Arc<Mutex<Hub>>, id: &str) {
+        let mut h = hub.lock().unwrap();
+        h.pack_props.retain(|_, p| p != id);
+        if let Some((_, q)) = &h.pack {
+            q.push(crate::packs::Op::RemoveOwned { owner: id.to_owned() });
+        }
+    }
 
     /// Whispers and study-group lines reach the log without their text or recipient; public lines keep both.
     #[test]

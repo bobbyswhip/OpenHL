@@ -91,6 +91,8 @@ mod perf;
 mod persist;
 mod population;
 mod prebuild;
+// Content packs (docs/design/content-packs.md): build, `pack check`, HTTPS serving, props and music.
+mod packs;
 // Server plugins + the property registry (docs/design/plugins.md).
 mod plugins;
 mod props_cfg;
@@ -193,7 +195,9 @@ const USAGE: &str = "usage: openhl-server [options]
                exe if present, else %LOCALAPPDATA%\\OpenHL\\server\\server.toml (written with documented defaults)
   --plugins <dir>  plugin folder (default: plugins\\ next to the exe if present, else %LOCALAPPDATA%\\OpenHL\\server\\plugins)
   --no-plugins     load no plugins
-  --version        print the version and protocol, then exit
+  --packs <dir>    content pack folder (default: packs\\ next to the exe if present, else %LOCALAPPDATA%\\OpenHL\\server\\packs);
+               packs.pack names the pack to serve
+  --version       print the version and protocol, then exit
  Saving (docs/design/M8-persistence-accounts.md):
   --db <file>  the server's SQLite store (default %LOCALAPPDATA%\\OpenHL\\server\\openhl.db; env OPENHL_SERVER_DB)
   --save-interval <secs>  position/vitals save period (default 30; inventory/progress save on every change)
@@ -223,6 +227,8 @@ const USAGE: &str = "usage: openhl-server [options]
   openhl-server db check [--db <file or postgres:// URL>] [--backup-dir <dir>]   read-only store health report (exit 0 ok, 1 problems, 2 unreadable)
   openhl-server db export [--db <file or postgres:// URL>] --out <file.db>   a portable SQLite copy of the store (holds its secrets)
   openhl-server plugin pack <folder> [--out <dir>]   package a plugin folder as <id>-<version>.ohlp (drop it in the plugins folder)
+  openhl-server pack check [<pack folder>] [--canonical <out>] [--config <file>] [--packs <dir>]   validate a content pack exactly as
+               players' clients will (exit 0 ok, 1 any rejection); default: the pack packs.pack names
   openhl-server --prebuild-world [--jobs <n>]   build every world tier this server can load into its cache, then exit
                (skips current ones; exit 0 when all are current; default: one tier per core)
  Developer / testing only:
@@ -295,6 +301,8 @@ struct Args {
     // Plugins & properties (docs/design/plugins.md).
     config: Option<PathBuf>,
     plugins_dir: Option<PathBuf>,
+    /// `--packs <dir>`: the content pack folder (`packs::default_root` otherwise).
+    packs_dir: Option<PathBuf>,
     no_plugins: bool,
     /// Server hardening: `--public` (bind 0.0.0.0, accounts, 32 players, the hosting checklist at start).
     public: bool,
@@ -345,6 +353,7 @@ fn parse_args() -> Result<Args, String> {
         weather: None,
         config: None,
         plugins_dir: None,
+        packs_dir: None,
         no_plugins: false,
         public: false,
         bind_set: false,
@@ -434,6 +443,7 @@ fn parse_args() -> Result<Args, String> {
             "--weather" => a.weather = Some(shared::weather::WeatherKind::parse(&val("--weather")?).ok_or_else(|| "--weather: clear|overcast|overcastwindy|overcastheavy|lightrain|misty|storm|snow".to_owned())?),
             "--config" => a.config = Some(val("--config")?.into()),
             "--plugins" => a.plugins_dir = Some(val("--plugins")?.into()),
+            "--packs" => a.packs_dir = Some(val("--packs")?.into()),
             "--no-plugins" => a.no_plugins = true,
             // main() answers --help before parsing (exit 0); kept for a --help after other flags.
             "-h" | "--help" => return Err(String::new()),
@@ -731,6 +741,32 @@ fn main() {
             }
         }
     }
+    // `openhl-server pack check [<dir>] [--canonical <out>]`: the client's validator over a pack folder.
+    if argv.first().map(String::as_str) == Some("pack") {
+        if argv.get(1).map(String::as_str) != Some("check") {
+            eprintln!("usage: openhl-server pack check [<pack folder>] [--canonical <out dir>] [--config <file>] [--packs <dir>]");
+            std::process::exit(2);
+        }
+        let mut rest: Vec<String> = vec![];
+        let (mut config, mut root) = (None::<PathBuf>, None::<PathBuf>);
+        let mut it = argv[2..].iter();
+        while let Some(a) = it.next() {
+            match a.as_str() {
+                "--config" => config = it.next().map(PathBuf::from),
+                "--packs" => root = it.next().map(PathBuf::from),
+                _ => rest.push(a.clone()),
+            }
+        }
+        // `packs.pack` from server.toml when no folder is named (never writes a default file).
+        props_cfg::register_all();
+        let config = config.unwrap_or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("server.toml"))).filter(|p| p.is_file()).or_else(|| shared::paths::openhl_home().map(|h| h.join("server").join("server.toml"))).unwrap_or_else(|| PathBuf::from("server.toml")));
+        if config.is_file()
+            && let Ok(t) = props_cfg::load_server_toml(&config)
+        {
+            let _ = props_cfg::apply_server_toml(&t);
+        }
+        std::process::exit(packs::check_cli(&rest, &root.unwrap_or_else(packs::default_root)));
+    }
     if argv.first().map(String::as_str) == Some("--prebuild-world") {
         std::process::exit(prebuild::cli(&argv[1..]));
     }
@@ -957,6 +993,10 @@ fn main() {
     status.capacity = server_tuning::MAX_PLAYERS.get() as usize;
     // RC64 cold start: /v1/health, login and connect wait for the netcode server (`mark_ready`).
     status.starting();
+    // Content packs (docs/design/content-packs.md §7.3): built and validated before anything is served.
+    let served_pack = packs::load_configured(&args.packs_dir.clone().unwrap_or_else(packs::default_root));
+    let pack_serve = served_pack.clone().map(|p| Arc::new(packs::Serve::new(p, packs::tuning::REQUIRED.get(), packs::tuning::MAX_DOWNLOADS.get() as usize)));
+    app.insert_resource(packs::ServedPack(served_pack)).add_plugins(packs::PacksPlugin);
     if let Some((s, _)) = &store
         && !args.no_auth_http
     {
@@ -980,6 +1020,7 @@ fn main() {
                 status: status.clone(),
                 attests: Default::default(),
                 openhl,
+                pack: pack_serve.clone(),
             };
             Ok((auth::http::start(ctx, tls.config.clone(), auth_addr)?, tls))
         })();

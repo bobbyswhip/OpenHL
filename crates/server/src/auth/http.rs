@@ -24,6 +24,8 @@
 //! | GET | /v1/attest/<code> | - | -> `AttestCheck` (`played`, `played_s`; the code is spent; 404 unknown or expired) |
 //! | POST | /v1/session/ticket | - | `TicketLogin` -> `Tokens` (`--auth openhl`: an OpenHL join ticket instead of a password) |
 //! | POST | /v1/session/claim | - | `ClaimRequest` -> `Tokens` (binds a local account to the ticket's OpenHL account, once) |
+//! | GET | /v1/pack | - | -> the content-pack manifest, byte for byte (404 without a pack; docs/design/content-packs.md) |
+//! | GET | /v1/pack/<sha256> | - | -> that pack file, streamed (`Range: bytes=N-` -> 206); its own connection and rate limits (`packs::Serve`) |
 //!
 //! With `--auth openhl`, `register`, `login`, `recover` and `password` answer 403 `central_accounts`. A
 //! session made from a ticket is bound to the address it was issued to: from any other its token and its
@@ -114,8 +116,10 @@ pub fn start(ctx: AuthContext, tls: Arc<rustls::ServerConfig>, bind: SocketAddr)
             active.fetch_add(1, Ordering::SeqCst);
             let (ctx, tls, active) = (ctx.clone(), tls.clone(), active.clone());
             let spawned = std::thread::Builder::new().name("auth-conn".into()).spawn(move || {
-                handle(&ctx, tls, stream);
-                active.fetch_sub(1, Ordering::SeqCst);
+                // A content download gives its sign-in slot back as soon as it is known to be one.
+                if !handle(&ctx, tls, stream, &active) {
+                    active.fetch_sub(1, Ordering::SeqCst);
+                }
             });
             if spawned.is_err() {
                 warn!("auth: couldn't spawn a connection thread");
@@ -129,24 +133,53 @@ struct Request {
     method: String,
     path: String,
     bearer: Option<String>,
+    /// `Range` (content-pack downloads only).
+    range: Option<String>,
     body: Vec<u8>,
 }
 
-fn handle(ctx: &AuthContext, tls: Arc<rustls::ServerConfig>, tcp: TcpStream) {
-    let Ok(peer) = tcp.peer_addr() else { return };
+/// Serves one connection. True if it released its slot in `active` itself (a content download,
+/// which takes the pack's own limits instead of a sign-in slot).
+fn handle(ctx: &AuthContext, tls: Arc<rustls::ServerConfig>, tcp: TcpStream, active: &AtomicUsize) -> bool {
+    let Ok(peer) = tcp.peer_addr() else { return false };
     let local = tcp.local_addr().ok();
     let _ = tcp.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = tcp.set_write_timeout(Some(Duration::from_secs(5)));
     let _ = tcp.set_nodelay(true);
-    let Ok(conn) = rustls::ServerConnection::new(tls) else { return };
+    let Ok(conn) = rustls::ServerConnection::new(tls) else { return false };
     let mut s = rustls::StreamOwned::new(conn, tcp);
     let started = Instant::now();
-    let reply = if !ctx.limits.allow_request(peer.ip()) {
-        Err(err(429, "too many requests; slow down"))
-    } else {
-        match read_request(&mut s, started) {
-            Ok(req) => route(ctx, peer.ip(), local, &req),
-            Err(e) => Err(e),
+    // The rate limit is decided once the request line is read: content downloads (`/v1/pack/<hash>`)
+    // spend the pack's own per-IP bucket (`packs::Serve`), never the sign-in bucket.
+    let (mut blob, mut gated) = (false, false);
+    let gate = |path: &str| {
+        gated = true;
+        if ctx.pack.is_some() && crate::packs::is_blob_path(path) {
+            blob = true;
+            Ok(())
+        } else if ctx.limits.allow_request(peer.ip()) {
+            Ok(())
+        } else {
+            Err(err(429, "too many requests; slow down"))
+        }
+    };
+    let read = read_request(&mut s, started, gate);
+    if let (true, Ok(req), Some(pack)) = (blob, &read, ctx.pack.as_ref()) {
+        active.fetch_sub(1, Ordering::SeqCst);
+        let _ = s.sock.set_write_timeout(Some(Duration::from_secs(20)));
+        pack.serve_blob(&mut s, peer.ip(), &req.method, &req.path, req.range.as_deref());
+        s.conn.send_close_notify();
+        let _ = s.flush();
+        return true;
+    }
+    let reply = match read {
+        Ok(req) => route(ctx, peer.ip(), local, &req),
+        Err(e) => {
+            // A request that never got as far as its path still costs a token.
+            if !gated {
+                let _ = ctx.limits.allow_request(peer.ip());
+            }
+            Err(e)
         }
     };
     let (status, body) = match reply {
@@ -183,9 +216,12 @@ fn handle(ctx: &AuthContext, tls: Arc<rustls::ServerConfig>, tcp: TcpStream) {
     let _ = s.write_all(&body);
     s.conn.send_close_notify();
     let _ = s.flush();
+    false
 }
 
-fn read_request(s: &mut impl Read, started: Instant) -> Result<Request, (u16, String)> {
+/// Reads one request. `gate` sees the path once the head is parsed, before any body is read (the
+/// rate limit), and may refuse the request.
+fn read_request(s: &mut impl Read, started: Instant, gate: impl FnOnce(&str) -> Result<(), (u16, String)>) -> Result<Request, (u16, String)> {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -211,8 +247,10 @@ fn read_request(s: &mut impl Read, started: Instant) -> Result<Request, (u16, St
     if !matches!(version, "HTTP/1.1" | "HTTP/1.0") || method.is_empty() || !path.starts_with('/') {
         return Err(err(400, "malformed request"));
     }
+    gate(path)?;
     let mut len: Option<usize> = None;
     let mut bearer = None;
+    let mut range = None;
     for l in lines {
         let Some((k, v)) = l.split_once(':') else { return Err(err(400, "malformed header")) };
         let (k, v) = (k.trim(), v.trim());
@@ -226,6 +264,11 @@ fn read_request(s: &mut impl Read, started: Instant) -> Result<Request, (u16, St
             return Err(err(411, "send a Content-Length"));
         } else if k.eq_ignore_ascii_case("authorization") {
             bearer = v.strip_prefix("Bearer ").map(|t| t.trim().to_owned());
+        } else if k.eq_ignore_ascii_case("range") {
+            if range.is_some() {
+                return Err(err(400, "conflicting range"));
+            }
+            range = Some(v.to_owned());
         }
     }
     let len = len.unwrap_or(0);
@@ -243,7 +286,7 @@ fn read_request(s: &mut impl Read, started: Instant) -> Result<Request, (u16, St
         }
     }
     body.truncate(len);
-    Ok(Request { method: method.to_owned(), path: path.to_owned(), bearer, body })
+    Ok(Request { method: method.to_owned(), path: path.to_owned(), bearer, range, body })
 }
 
 fn route(ctx: &AuthContext, ip: IpAddr, local: Option<SocketAddr>, req: &Request) -> Reply {
@@ -290,8 +333,19 @@ fn route(ctx: &AuthContext, ip: IpAddr, local: Option<SocketAddr>, req: &Request
             if let Some(cc) = country(&crate::server_tuning::COUNTRY.get()) {
                 v["country"] = cc.into();
             }
+            if let Some(p) = &ctx.pack {
+                v["pack"] = serde_json::to_value(p.pack.info(p.required)).unwrap_or_default();
+            }
             json(&v)
         }
+        // Content pack (docs/design/content-packs.md §3.2): the manifest's exact bytes. Files are
+        // `/v1/pack/<sha256>`, answered before routing (`packs::Serve::serve_blob`).
+        ("GET", "/v1/pack") => match &ctx.pack {
+            Some(p) => Ok(p.pack.json.clone()),
+            None => Err(err(404, "this server has no custom content")),
+        },
+        (_, "/v1/pack") => Err(err(405, "method not allowed")),
+        (_, p) if p.starts_with("/v1/pack/") => Err(err(404, "this server has no custom content")),
         ("GET", "/v1/players") => json(&shared::account::OnlinePlayers { names: ctx.status.online_names.lock().map(|n| n.clone()).unwrap_or_default() }),
         ("GET", "/v1/banner") => match listing::banner_reply(&ctx.status.listing) {
             Some(b) => json(&b),
@@ -791,6 +845,13 @@ fn connect(ctx: &AuthContext, c: &Claims, bind: Option<IpAddr>, local: Option<So
     if req.protocol != 0 && req.protocol != ctx.protocol_id {
         info!("auth: refused a protocol {:#x} client for \"{}\" (server protocol {:#x})", req.protocol, c.u, ctx.protocol_id);
         return Err(err(409, shared::version::mismatch_message(req.protocol, ctx.protocol_id, shared::version::VERSION)));
+    }
+    // A required content pack gates the join (a UX gate, not a security boundary: §4.2).
+    if let Some(p) = ctx.pack.as_ref().filter(|p| p.required)
+        && req.pack.as_deref() != Some(packs::hex(&p.pack.sha256).as_str())
+    {
+        info!("auth: no connect token for \"{}\": the required content pack is not loaded", c.u);
+        return Err(err_code(409, "pack_required", "This server needs its custom content."));
     }
     let a = c.a;
     let want = req.character.trim().to_lowercase();

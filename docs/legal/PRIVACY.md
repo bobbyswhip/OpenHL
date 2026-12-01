@@ -85,6 +85,9 @@ such as house points, detentions and duel results. It keeps a record of item and
 protect the in-game economy. Other players see your character's name, appearance, position and
 actions.
 
+If a server has custom content and you choose to download it, the download comes only from that
+server; nothing goes to OpenHL or anyone else. The server sees which of its files your PC asks for.
+
 ### Text chat
 
 Chat goes to the server, which delivers it to the players it is for: those nearby, your house, a
@@ -130,8 +133,9 @@ plugins run.
 Everything OpenHL writes goes to `%LOCALAPPDATA%\OpenHL`: settings, voice settings, your server and
 friends lists, remembered server certificates, sign-in tokens that keep you signed in to OpenHL and
 to servers (never your password; on Windows they are encrypted so only your Windows account can read
-them), offline characters, the game-file cache, logs (the newest 10) and crash files. None of it
-is uploaded.
+them), offline characters, the game-file cache, servers' custom content you downloaded (rebuilt by
+OpenHL into its own formats, with a note of which servers sent it; **Clear downloaded content** in
+Settings deletes it), logs (the newest 10) and crash files. None of it is uploaded.
 
 ### Bug reports
 

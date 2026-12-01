@@ -1,0 +1,17 @@
+[plugin]
+id = "pack-demo"
+name = "Content pack demo"
+version = "0.1.0"
+api = "0.1"
+authors = ["OpenHL contributors"]
+license = "MIT OR Apache-2.0"
+description = "Plays the content pack's bell sound and places its crate in front of the player: /packdemo."
+entry = "plugin.wasm"
+
+[permissions]
+capabilities = ["commands.register", "packs.audio", "packs.props"]
+
+[[commands]]
+name = "packdemo"
+usage = "/packdemo"
+description = "Ring the pack's bell and place its crate in front of you."

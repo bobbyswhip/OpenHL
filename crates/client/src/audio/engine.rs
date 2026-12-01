@@ -176,6 +176,9 @@ pub struct Engine {
     stingers: HashMap<u32, f64>,
     /// Human-readable events since the last drain.
     pub log: Vec<String>,
+    /// A content-pack track playing in place of HL's music ([`Engine::play_pack`]).
+    pack: Option<Handle>,
+    pack_active: bool,
 }
 
 impl Engine {
@@ -223,6 +226,8 @@ impl Engine {
             hold_until: 0.0,
             stingers: HashMap::new(),
             log: vec![],
+            pack: None,
+            pack_active: false,
         }
     }
 
@@ -279,9 +284,60 @@ impl Engine {
         }
     }
 
+    /// A server content-pack track (docs/design/content-packs.md §5.4) replaces HL's music until
+    /// [`Engine::stop_pack`]: HL's music fades out over `fade_s`, then the client-written Ogg
+    /// stream (`packs::audio::MusicStream::ogg`, decoded by the same symphonia Vorbis decoder as HL's
+    /// music) starts on this engine's main track, under the music volume and mute. False when the
+    /// stream is refused (it then stays HL's music).
+    pub fn play_pack(&mut self, ogg: Vec<u8>, fade_s: f64, looped: bool) -> bool {
+        let data = match StreamingSoundData::from_cursor(std::io::Cursor::new(ogg)) {
+            Ok(d) => d,
+            Err(e) => {
+                self.log.push(format!("pack music refused: {e}"));
+                return false;
+            }
+        };
+        self.stop_pack(0.05);
+        self.cut(fade_s);
+        let fade = Tween { duration: Duration::from_secs_f64(fade_s.max(0.05)), ..Default::default() };
+        let mut data = data.fade_in_tween(fade);
+        if looped {
+            data = data.loop_region(..);
+        }
+        let start = self.clock_time(self.hold_until);
+        self.pack_active = true;
+        if let Some(b) = &mut self.backend {
+            match b.manager.play(data.start_time(start)) {
+                Ok(h) => self.pack = Some(h),
+                Err(e) => self.log.push(format!("pack music not started: {e}")),
+            }
+        }
+        true
+    }
+
+    /// Gives the music back to HL (it restarts on the next [`Engine::update`]).
+    pub fn stop_pack(&mut self, fade_s: f64) {
+        if let Some(mut h) = self.pack.take() {
+            h.stop(Tween { duration: Duration::from_secs_f64(fade_s.max(0.01)), ..Default::default() });
+        }
+        if self.pack_active {
+            self.pack_active = false;
+            self.hold_until = self.now() + fade_s;
+        }
+    }
+
+    /// A pack track is playing in place of HL's music.
+    pub fn pack_active(&self) -> bool {
+        self.pack_active
+    }
+
     /// Requests the music for `states` under `root` (HL's decision trees pick the
     /// container); call every frame. Cheap when nothing changed.
     pub fn update(&mut self, root: u32, states: &States) {
+        if self.pack_active {
+            // A pack track owns the music; HL's director waits.
+            return;
+        }
         self.states = states.clone();
         let mut rng = self.rng.clone();
         let want = self.graph.resolve(root, states, &mut rng);
@@ -321,7 +377,7 @@ impl Engine {
     /// dont-repeat time. A stinger never changes what the director is playing.
     pub fn post_stinger(&mut self, root: u32, event: u32) -> bool {
         let now = self.now();
-        if now < self.hold_until {
+        if now < self.hold_until || self.pack_active {
             return false;
         }
         let mut rng = self.rng.clone();
@@ -768,6 +824,43 @@ mod tests {
             n += buf.len();
         }
         (10.0 * (sum / n as f64).max(1e-20).log10()) as f32
+    }
+
+    /// Content packs (docs/design/content-packs.md §2.1): the canonical music stream (written by
+    /// `packs`, the server's validated Vorbis packets re-paged) is accepted by kira's streaming
+    /// decoder (symphonia, as HL's music) and renders audio; and the canonical PCM of a sound
+    /// renders through `StaticSoundData`.
+    #[test]
+    fn canonical_pack_audio_plays_through_kira() {
+        let _g = SLOT.lock().unwrap().take();
+        let limits = packs::Limits::DEFAULT;
+        let ogg = packs::testkit::ogg(2.0, 9);
+        let c = packs::disarm(packs::Kind::Music, &ogg, &limits, &packs::Deadline::none()).unwrap();
+        let packs::Loaded::Music(music) = packs::load_canonical(packs::Kind::Music, &c.bytes, &limits).unwrap() else { panic!("music") };
+        let s = packs::disarm(packs::Kind::Sound, &ogg, &limits, &packs::Deadline::none()).unwrap();
+        let packs::Loaded::Sound(pcm) = packs::load_canonical(packs::Kind::Sound, &s.bytes, &limits).unwrap() else { panic!("sound") };
+        assert!(pcm.samples.iter().any(|v| *v != 0), "the sample decodes to sound");
+        let mut m = AudioManager::<Grab>::new(AudioManagerSettings::default()).unwrap();
+        let data = StreamingSoundData::from_cursor(std::io::Cursor::new(music.ogg.clone())).expect("kira opens the canonical stream");
+        let _h = m.play(data).unwrap();
+        let sound = crate::packs::world::static_sound(&pcm);
+        assert_eq!(sound.frames.len(), pcm.frames as usize);
+        let slot = SLOT.lock().unwrap().clone().unwrap();
+        let mut r = slot.lock().unwrap();
+        let r = r.as_mut().unwrap();
+        let mut buf = vec![0f32; 1024];
+        let mut peak = 0f32;
+        // The streaming decoder fills its buffer on its own thread.
+        for _ in 0..400 {
+            r.on_start_processing();
+            r.process(&mut buf, 2);
+            peak = buf.iter().fold(peak, |p, s| p.max(s.abs()));
+            if peak > 1e-4 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(peak > 1e-4, "the canonical music stream rendered silence");
     }
 
     /// rc86: kira applies `stop` to the playback state at once, so a clip-end stop sent with a

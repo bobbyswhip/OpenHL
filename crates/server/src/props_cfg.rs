@@ -110,6 +110,7 @@ pub fn register_all() {
     crate::store::realm::tuning::register();
     crate::server_tuning::register();
     crate::auth::tuning::register();
+    crate::packs::tuning::register();
 }
 
 /// `server.toml` (docs/design/plugins.md §8.3, §12.3), parsed.
