@@ -11,9 +11,11 @@ respective owners. OpenHL does not use their logos or branding.
 
 ## No game content
 
-The OpenHL repository, website and downloads contain only OpenHL's own code and data: no
-Hogwarts Legacy files and nothing converted from them. The game reads each player's own installed
-copy at runtime.
+The OpenHL repository and downloads contain only OpenHL's own code and data: no Hogwarts Legacy
+files and nothing converted from them. The game reads each player's own installed copy at runtime.
+
+The website may show a few screenshots of OpenHL running on a player's own copy of the game, to
+illustrate changes. They are not part of the repository or the downloads.
 
 ## OpenHL's code
 

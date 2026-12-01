@@ -1,5 +1,6 @@
 {
   "realms": "mock/realms.json",
   "releases": "releases",
-  "source": "https://github.com/bobbyswhip/OpenHL-rs"
+  "source": "https://github.com/bobbyswhip/OpenHL",
+  "ipfs": "https://ipfs.filebase.io"
 }

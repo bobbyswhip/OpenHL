@@ -49,6 +49,25 @@ jobs:
           $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           ./tools/release/release-layout.ps1 -Bundle "$env:RUNNER_TEMP\bundle\$v" -Out "$env:RUNNER_TEMP\assets"
 
+      # The release text is this version's section of CHANGELOG.md (no section: the build stops).
+      - name: Release notes
+        shell: pwsh
+        run: |
+          $v = $env:GITHUB_REF_NAME.TrimStart('v')
+          $notes = @(); $in = $false
+          foreach ($l in Get-Content CHANGELOG.md -Encoding utf8) {
+            if ($l -match '^## \[') { $in = $l.StartsWith("## [$v]"); continue }
+            if ($in) { $notes += $l }
+          }
+          if (-not ($notes -join '').Trim()) { throw "CHANGELOG.md has no section for $v" }
+          # Topic tags are for the website; pictures need absolute URLs in a release body.
+          $base = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$env:GITHUB_REF_NAME/"
+          $notes = $notes | ForEach-Object { ($_ -replace '^(\s*- )\[[a-z0-9:-]+\]\s+', '$1') -replace '\]\((docs/changes/img/)', "]($base`$1" }
+          # ipfs:// screenshots: through the site's gateway (site/config.json "ipfs").
+          $gw = ((Get-Content site/config.json -Raw | ConvertFrom-Json).ipfs -replace '/+$', '')
+          if ($gw) { $notes = $notes | ForEach-Object { $_ -replace '\]\(ipfs://', "]($gw/ipfs/" } }
+          $notes | Set-Content "$env:RUNNER_TEMP\notes.md" -Encoding utf8
+
       # Expected assets: OpenHL-Setup.exe, OpenHL-windows-x64.json, OpenHL-<version>-windows-x64-player.zip,
       # OpenHL-<version>-windows-x64-server.zip, SHA256SUMS.txt (+ OpenHL-windows-x64.json.sig, signed
       # offline: the private key never enters CI).
@@ -58,4 +77,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $assets = (Get-ChildItem -File "$env:RUNNER_TEMP\assets").FullName
-          gh release create $env:GITHUB_REF_NAME --draft --title "OpenHL $($env:GITHUB_REF_NAME.TrimStart('v'))" --generate-notes @assets
+          gh release create $env:GITHUB_REF_NAME --draft --title "OpenHL $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file "$env:RUNNER_TEMP\notes.md" @assets

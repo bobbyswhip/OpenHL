@@ -2,7 +2,9 @@
 // No dependencies. Run: node site/build.mjs
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { renderReference } from './reference.mjs';
+import { parseChangelog, renderChangelog, imageSize, pictureSource, IMAGE_DIR } from './changelog.mjs';
 
 const SITE = path.dirname(fileURLToPath(import.meta.url));
 const REPO = path.dirname(SITE);
@@ -11,18 +13,170 @@ const SRC = path.join(SITE, 'src');
 
 // Repo docs that are pages on the site; any other repo link goes to the source, if it is set.
 const PAGES = {
-  'docs/release/RELEASE-NOTES.md': 'changes/',
+  'docs/release/README-PLAYER.md': 'play/',
   'docs/release/README-SERVER.md': 'host/',
 };
+
+// OpenHL's own art, copied from assets/branding/ (one source for the game and the site).
+const BRANDING = { 'mark.svg': 'openhl-mark.svg', 'wordmark.svg': 'openhl-wordmark.svg' };
+
+// The home page is the player's page: short labels and values, drawn rather than written. Every
+// line is a fact from README.md, docs/release/RELEASE-NOTES.md ("What's in it") or
+// docs/release/README-PLAYER.md; keep them in step. The full guide stays at play/.
+const HOME = {
+  can: [
+    ['world', 'One shared world', 'The castle, the grounds, Hogsmeade and the open world, with other players.'],
+    ['school', 'School life', 'Classes that teach spells, house points, detention and curfew.'],
+    ['duel', 'Duels', 'Duel other players anywhere. Hosts can add safe zones.'],
+    ['server', 'Your own server', 'Anyone can host one and change its rules with plugins.'],
+  ],
+  // The headline and the line under it (README.md's opening and "Play").
+  title: 'Multiplayer for Hogwarts Legacy',
+  what: 'Free and open source. It uses the copy you already own.',
+  // Under the button, and in full below (README-PLAYER "What you need").
+  line: ['Windows 10 or 11', 'Hogwarts Legacy installed', '32 GB RAM recommended'],
+  needs: [
+    ['windows', 'Windows', '10 or 11, 64-bit'],
+    ['world', 'Hogwarts Legacy', 'Installed and updated'],
+    ['gpu', 'Graphics', 'DirectX 12 or Vulkan'],
+    ['ram', 'Memory', '32 GB recommended'],
+    ['disk', 'Disk', '5 GB free to start'],
+  ],
+  // README.md "Play" and README-PLAYER "Finding Hogwarts Legacy" / "First launch".
+  start: [
+    ['download', 'Get OpenHL', 'Run the installer.'],
+    ['find', 'It finds your game', 'Steam, Epic or a folder you pick. The first start takes a few minutes.'],
+    ['servers', 'Join a server', 'Pick one and play.'],
+  ],
+  // README-PLAYER "Chat and voice": only keys the guide names.
+  keys: [
+    [['Enter'], 'Chat'],
+    [['V'], 'Hold to talk'],
+    [['Tab'], 'Complete a command'],
+    [['Esc'], 'Cancel'],
+    [['F1'], 'Voice settings'],
+  ],
+  commands: [
+    ['/w', 'name', 'Whisper'],
+    ['/r', '', 'Reply'],
+    ['/h', '', 'Your house'],
+    ['/g', '', 'Everyone'],
+  ],
+  // README-PLAYER "Disk use", "Playing on a server" and "Install".
+  where: [
+    ['folder', 'On your PC', '%LOCALAPPDATA%\\OpenHL', 'Settings, cache, logs'],
+    ['server', 'On the server', '', 'Characters, inventory, progress'],
+    ['uninstall', 'Uninstall', '', 'Windows installed apps. Your folder stays until you delete it.'],
+  ],
+};
+
+// Small line icons, drawn for this site (24 px grid, the current colour).
+const icon = (d) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICONS = {
+  world: icon('<path d="M3 21V10l2-2 2 2v3h2V7l3-3 3 3v6h2v-3l2-2 2 2v11Z"/><path d="M10 21v-4a2 2 0 0 1 4 0v4"/>'),
+  school: icon('<path d="M12 6.5C10 5 7 4.5 4 5v13.5c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5Z"/><path d="M12 6.5V20"/>'),
+  duel: icon('<path d="M4.5 19.5 14 10M19.5 19.5 10 10"/><path d="M12 3l.9 2.1L15 6l-2.1.9L12 9l-.9-2.1L9 6l2.1-.9Z"/>'),
+  server: icon('<rect x="4" y="4" width="16" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="16" height="6.5" rx="1.5"/><path d="M8 7.25h.01M8 16.75h.01"/>'),
+  windows: icon('<path d="M4 5.5 11 4.5v7H4ZM13 4.2l7-1v8.3h-7ZM4 13h7v6.5l-7-1ZM13 13h7v8l-7-1Z"/>'),
+  gpu: icon('<rect x="3" y="7" width="18" height="10" rx="1.5"/><circle cx="9" cy="12" r="2.5"/><path d="M14.5 10h3M14.5 12h3M14.5 14h3M6 17v2M10 17v2M14 17v2M18 17v2"/>'),
+  ram: icon('<rect x="3" y="7" width="18" height="8" rx="1"/><path d="M6.5 10v2M9.5 10v2M12.5 10v2M15.5 10v2M5 15v2.5M19 15v2.5M11 15v2.5"/>'),
+  disk: icon('<rect x="4" y="5" width="16" height="14" rx="2"/><path d="M4 14h16"/><path d="M16.5 16.5h.01"/>'),
+  folder: icon('<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v8A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5Z"/>'),
+  uninstall: icon('<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 10.5v5M13.5 10.5v5"/>'),
+};
+
+// The three start steps as drawings (200 x 110): the download, the game being found with the
+// launcher's progress bar, a server list.
+const scene = (d) => `<svg class="scene" viewBox="0 0 200 110" aria-hidden="true" focusable="false" fill="none" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const SCENES = {
+  download: scene(`<rect x="50" y="14" width="100" height="74" rx="6" class="s-line"/><path d="M50 28h100" class="s-dim"/><circle cx="58" cy="21" r="1.6" class="s-fill"/><circle cx="64" cy="21" r="1.6" class="s-fill"/>
+<path d="M100 38v26M89 54l11 11 11-11" class="s-gold"/><path d="M80 74h40" class="s-gold"/>`),
+  find: scene(`<path d="M44 30a4 4 0 0 1 4-4h22l7 7h38a4 4 0 0 1 4 4v30a4 4 0 0 1-4 4H48a4 4 0 0 1-4-4Z" class="s-line"/>
+<circle cx="132" cy="56" r="13" class="s-gold"/><path d="M141.5 65.5 154 78" class="s-gold"/>
+<rect x="40" y="88" width="120" height="8" rx="4" class="s-track"/><rect x="42" y="90" width="74" height="4" rx="2" class="s-bar"/>`),
+  servers: scene(`<rect x="34" y="16" width="132" height="22" rx="4" class="s-row-on"/><circle cx="46" cy="27" r="3.2" class="s-dot"/><path d="M56 27h52" class="s-text"/><path d="M134 27h20" class="s-dim"/>
+<rect x="34" y="44" width="132" height="22" rx="4" class="s-line"/><circle cx="46" cy="55" r="3.2" class="s-ring"/><path d="M56 55h40" class="s-dim"/><path d="M138 55h16" class="s-dim"/>
+<rect x="34" y="72" width="132" height="22" rx="4" class="s-line"/><circle cx="46" cy="83" r="3.2" class="s-ring"/><path d="M56 83h46" class="s-dim"/><path d="M136 83h18" class="s-dim"/>`),
+};
+
+// The doorway: OpenHL's emblem redrawn large for the home page. Open doors, the light behind them.
+const DOOR = `<svg viewBox="0 0 520 660" aria-hidden="true" focusable="false">
+<defs>
+<linearGradient id="d-light" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe9b8"/><stop offset=".5" stop-color="#eeb65c"/><stop offset="1" stop-color="#b47a26"/></linearGradient>
+<linearGradient id="d-floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd98f" stop-opacity=".75"/><stop offset="1" stop-color="#ffd98f" stop-opacity="0"/></linearGradient>
+<linearGradient id="d-leaf" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0d1211"/><stop offset="1" stop-color="#27302d"/></linearGradient>
+<radialGradient id="d-halo" cx=".5" cy=".55" r=".5"><stop offset="0" stop-color="#ffd075" stop-opacity=".32"/><stop offset="1" stop-color="#ffd075" stop-opacity="0"/></radialGradient>
+</defs>
+<ellipse cx="260" cy="380" rx="330" ry="360" fill="url(#d-halo)"/>
+<path d="M100 600V292Q100 92 260 34Q420 92 420 292V600" fill="#0b0f0e" stroke="rgba(255,208,117,.3)" stroke-width="1.5"/>
+<path d="M128 600V294Q128 122 260 70Q392 122 392 294V600" fill="none" stroke="#ffd075" stroke-width="2.5"/>
+<path class="d-open" d="M162 600V300Q162 160 260 112Q358 160 358 300V600Z" fill="url(#d-light)"/>
+<g fill="#fff" opacity=".16"><path d="M260 112 196 600h34ZM260 112 324 600h-34ZM260 112 252 600h16Z"/></g>
+<path d="M162 600 78 636V268Q84 196 128 150L162 232Z" fill="url(#d-leaf)" stroke="rgba(255,208,117,.55)" stroke-width="1.5"/>
+<path d="M358 600 442 636V268Q436 196 392 150L358 232Z" fill="url(#d-leaf)" stroke="rgba(255,208,117,.55)" stroke-width="1.5"/>
+<path d="M98 300v290M142 290v296M422 300v290M378 290v296" stroke="rgba(255,208,117,.22)" stroke-width="1.5"/>
+<path d="M162 600H358L470 660H50Z" fill="url(#d-floor)"/>
+<path class="d-star" d="M260 300q6 44 50 50-44 6-50 50-6-44-50-50 44-6 50-50Z" fill="#fff"/>
+<path d="M214 250q2 13 15 15-13 2-15 15-2-13-15-15 13-2 15-15ZM312 430q2 11 13 13-11 2-13 13-2-11-13-13 11-2 13-13Z" fill="#fff" opacity=".85"/>
+<path d="M60 600H460" stroke="#ffd075" stroke-width="2.5"/>
+</svg>`;
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const slug = (s) => s.toLowerCase().replace(/<[^>]+>/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-export function build() {
+// `api`: the plugin API model (site/api.mjs's buildApi) to render instead of loading it.
+export async function build({ api } = {}) {
   const config = JSON.parse(fs.readFileSync(path.join(SITE, 'config.json'), 'utf8'));
   const source = config.source.replace(/\/+$/, '');
+  // The IPFS gateway for ipfs:// screenshots; '' turns them off. Its origin is the one image
+  // source the pages allow besides the site itself.
+  const gateway = String(config.ipfs || '').replace(/\/+$/, '');
+  const imgSrc = ["'self'", gateway && origin(gateway)].filter(Boolean).join(' ');
+  // A picture line in a doc page: only ipfs:// screenshots, framed, captioned by the alt text.
+  const docImage = (alt, src, hint) => {
+    if (!alt.trim()) throw new Error(`the picture ${src} needs alt text: ![what it shows](${src})`);
+    const p = pictureSource(src, hint, { gateway });
+    return `<figure class="shot"><a class="shot-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><img class="figure${p.w ? '' : ' nohint'}" src="${esc(p.url)}" alt="${esc(alt.trim())}"${p.w ? ` width="${p.w}" height="${p.h}"` : ''} loading="lazy" decoding="async" referrerpolicy="no-referrer"></a><figcaption>${esc(alt.trim())}</figcaption></figure>`;
+  };
   const releases = config.releases.replace(/\/+$/, ''); // <base> in docs/design/release-layout.md
   const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8');
+  // The plugin API reference, once site/api.mjs exists.
+  const apiModule = path.join(SITE, 'api.mjs');
+  if (!api && fs.existsSync(apiModule)) api = await (await import(pathToFileURL(apiModule).href)).buildApi(REPO);
+
+  // Every docs/legal/*.md that exists is a page under legal/ (Privacy and Terms first), titled by its H1.
+  const legalDir = path.join(REPO, 'docs/legal');
+  const order = (f) => ['PRIVACY.MD', 'TERMS.MD'].indexOf(f.toUpperCase()) + 1 || 9;
+  const legalDocs = (fs.existsSync(legalDir) ? fs.readdirSync(legalDir) : [])
+    .filter((f) => /\.md$/i.test(f) && fs.statSync(path.join(legalDir, f)).isFile())
+    .sort((a, b) => order(a) - order(b) || a.localeCompare(b))
+    .map((f) => {
+      const from = `docs/legal/${f}`, md = read(from);
+      return { from, md, href: `legal/${slug(f.replace(/\.md$/i, ''))}/`, title: (/^#\s+(.+)$/m.exec(md)?.[1] || f.replace(/\.md$/i, '')).trim() };
+    });
+  // The game guide: every docs/guide/*.md, in file-name order (`00-start.md`, `10-progression.md`, ...),
+  // at guide/<name without the number>/, titled by its H1.
+  const guideDir = path.join(REPO, 'docs/guide');
+  const guideDocs = (fs.existsSync(guideDir) ? fs.readdirSync(guideDir) : [])
+    .filter((f) => /\.md$/i.test(f) && fs.statSync(path.join(guideDir, f)).isFile())
+    .sort()
+    .map((f) => {
+      const from = `docs/guide/${f}`, md = read(from);
+      return { from, md, href: `guide/${slug(f.replace(/\.md$/i, '').replace(/^\d+[-_]/, ''))}/`, title: (/^#\s+(.+)$/m.exec(md)?.[1] || f.replace(/\.md$/i, '')).trim() };
+    });
+
+  // The release's long-form notes: docs/release/RELEASE-NOTES.md, at changes/<the version in its H1>/.
+  const notesFile = 'docs/release/RELEASE-NOTES.md';
+  const notesMd = fs.existsSync(path.join(REPO, notesFile)) ? read(notesFile) : null;
+  const notesVersion = notesMd && /^#\s+.*?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/m.exec(notesMd)?.[1];
+
+  const pages = {
+    ...PAGES,
+    ...Object.fromEntries(legalDocs.map((d) => [d.from, d.href])),
+    ...Object.fromEntries(guideDocs.map((d) => [d.from, d.href])),
+    ...(notesVersion && { [notesFile]: `changes/${notesVersion}/notes/` }),
+    'CHANGELOG.md': 'changes/',
+  };
 
   // A link in a repo doc at `from`, as seen from a page `depth` folders deep.
   const linker = (from, depth) => (href) => {
@@ -30,87 +184,275 @@ export function build() {
     const [file, hash = ''] = href.split('#');
     const target = path.posix.normalize(path.posix.join(path.posix.dirname(from), file));
     const up = '../'.repeat(depth);
-    if (PAGES[target]) return up + PAGES[target] + (hash && '#' + hash);
+    if (pages[target]) return up + pages[target] + (hash && '#' + hash);
     return source ? `${source}/blob/main/${target}${hash && '#' + hash}` : null;
   };
 
-  const page = ({ title, depth, current, main, body = '', script = '' }) => {
+  // The README: its licence and affiliation sections (Legal, the footer) and its Play steps (home).
+  const readme = read('README.md');
+  const section = (md, name) => (md.split(/^## /m).find((s) => s.startsWith(name + '\n')) || '').slice(name.length + 1);
+  const notice = section(readme, 'Not affiliated').trim().replace(/\s+/g, ' '); // every page's footer
+
+  const footerLegal = legalDocs.filter((d) => /^(privacy|terms)\.md$/i.test(path.basename(d.from)))
+    .map((d) => ({ href: d.href, label: /^privacy/i.test(path.basename(d.from)) ? 'Privacy' : 'Terms' }));
+
+  const page = ({ title, depth, current, main, body = '', script = '', rail = '' }) => {
     const up = '../'.repeat(depth);
-    const nav = [['changes/', 'Changes'], ['host/', 'Host a server'], source && [source, 'Source'], ['legal/', 'Legal']]
+    const nav = [['', 'Home'], guideDocs.length && ['guide/', 'Guide'], ['host/', 'Host'], api && ['api/', 'Docs'], ['changes/', 'Changes'], source && [source, 'Source'], ['legal/', 'Legal']]
       .filter(Boolean)
       .map(([href, label]) => {
-        const url = /^https?:/.test(href) ? href : up + href;
-        return `<a href="${esc(url)}"${current === href ? ' aria-current="page"' : ''}>${label}</a>`;
+        const url = /^https?:/.test(href) ? href : up + href || './';
+        return `<a class="menu" href="${esc(url)}"${current === href ? ' aria-current="page"' : ''}>${label}</a>`;
       })
-      .join('');
+      .join('\n');
     const connect = ["'self'", ...[config.realms, releases].map(origin).filter(Boolean)];
     return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src ${[...new Set(connect)].join(' ')}; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src ${imgSrc}; font-src 'self'; connect-src ${[...new Set(connect)].join(' ')}; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#171e1d">
 <title>${esc(title)}</title>
 <link rel="icon" href="${up}favicon.svg" type="image/svg+xml">
+<link rel="preload" href="${up}fonts/outfit-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${up}style.css">
 ${script && `<script type="module" src="${up}${script}"></script>\n`}</head>
 <body${body}>
+<div class="sky" aria-hidden="true"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i><i class="glow"></i><span class="motes">${'<i></i>'.repeat(12)}</span></div>
+<a class="skip" href="#main">Skip to content</a>
+<header class="rail">
+<a class="brand" href="${up || './'}"${current ? '' : ' aria-current="page"'}><img src="${up}mark.svg" alt="" width="40" height="40"><span>OpenHL</span></a>
+<nav aria-label="Site">
+${nav}
+</nav>
+${rail && `${rail}\n`}</header>
 ${main}
-<footer><nav aria-label="Site">${nav}</nav></footer>
+<footer>
+<p>${esc(notice)}</p>
+<nav aria-label="Legal"><a href="${up}legal/">Legal</a>${footerLegal.map((d) => `<a href="${up}${d.href}">${esc(d.label)}</a>`).join('')}</nav>
+</footer>
 </body>
 </html>
 `;
   };
 
-  const doc = (file, depth, current, title) => {
-    const article = markdown(read(file), linker(file, depth));
-    const up = '../'.repeat(depth);
+  // A page rendered from a markdown doc: the article, and its sections down the side.
+  // `side(toc)`: another side column (Legal's list of documents) instead of the sections.
+  const doc = (md, from, depth, current, title, side, cls = '') => {
+    const article = markdown(md, linker(from, depth), { file: from, image: docImage });
+    const toc = [...article.matchAll(/<h2 id="([^"]*)">(.*?)<\/h2>/g)]
+      .map(([, id, html]) => `<a href="#${id}">${html.replace(/<(?!\/?(code|strong|em)\b)[^>]+>/g, '')}</a>`)
+      .join('\n');
+    const aside = side ? side(toc) : toc && `<nav class="toc" aria-label="On this page">\n${toc}\n</nav>\n`;
     return page({
       title, depth, current,
-      main: `<header class="bar"><a class="home" href="${up || './'}">${mark('mark')}OpenHL</a></header>\n<main class="doc">\n${article}</main>`,
+      main: `<main id="main" class="page">
+<article class="doc${cls && ` ${cls}`}">
+${article}</article>
+${aside}</main>`,
     });
   };
 
-  // Legal: the README's own licence and affiliation sections, word for word.
-  const readme = read('README.md');
-  const section = (name) => readme.split(/^## /m).find((s) => s.startsWith(name + '\n'));
-  const legalMd = `# Legal\n\n## ${section('Licences')}\n## ${section('Not affiliated')}`;
-  const legal = page({
-    title: 'OpenHL legal', depth: 1, current: 'legal/',
-    main: `<header class="bar"><a class="home" href="../">${mark('mark')}OpenHL</a></header>\n<main class="doc">\n${markdown(legalMd, linker('README.md', 1))}</main>`,
-  });
+  // Legal's side column: its documents, the open one with its sections under it.
+  const legalSide = (here, depth) => (toc) => `<nav class="toc legal-docs" aria-label="Legal documents">
+${[{ href: 'legal/', title: 'Legal' }, ...legalDocs].map((d) => (d.href === here
+    ? `<a href="${'../'.repeat(depth)}${d.href}" aria-current="page">${esc(d.title)}</a>${toc && `<div class="sub">\n${toc}\n</div>`}`
+    : `<a href="${'../'.repeat(depth)}${d.href}">${esc(d.title)}</a>`)).join('\n')}
+</nav>
+`;
 
+  // Home: the download first, then everything a player needs, drawn. The full guide is at play/.
+  const player = read('docs/release/README-PLAYER.md');
+  const playerLink = linker('docs/release/README-PLAYER.md', 0);
+  // The guide's opening line; under the wordmark it starts "A multiplayer game ...".
+  const intro = firstSentence(player.replace(/\r/g, '').split('\n\n')[1]).replace(/^OpenHL is a /, 'A ');
+  // "When something goes wrong": each `**Question:** answer` item, word for word, folded.
+  const help = section(player, 'When something goes wrong').split(/\n(?=- \*\*)/).map((item) => /^- \*\*(.+?):?\*\*:?\s*([\s\S]*)$/.exec(item.trim()))
+    .filter(Boolean)
+    .map(([, q, a]) => `<details><summary>${inline(q.replace(/:$/, ''), playerLink)}</summary><div class="answer">${markdown(a.replace(/\n\s+/g, ' '), playerLink)}</div></details>`)
+    .join('\n');
+  const get = `<div class="get">
+<a class="btn primary download" href="${esc(releases)}/latest/download/OpenHL-Setup.exe"><span class="label">Download for Windows</span><span class="version"></span></a>
+${source ? `<a class="audit" href="${esc(source)}">View on GitHub →</a>\n` : ''}</div>`;
+  const cap = (k) => `<kbd>${esc(k)}</kbd>`;
   const home = page({
-    title: 'OpenHL', depth: 0, script: 'home.js',
+    title: 'OpenHL', depth: 0, current: '', script: 'home.js',
     body: ` class="home-page" data-realms="${esc(config.realms)}" data-releases="${esc(releases)}"`,
-    main: `<main class="hero">
-${mark('door')}
-<div class="lead">
-<h1>OpenHL</h1>
-<div class="get">
-<a class="download" id="download" href="${esc(releases)}/latest/download/OpenHL-Setup.exe">Download for Windows</a>
-<span class="version" id="version"></span>
+    main: `<main id="main" class="home">
+<section class="hero">
+<div class="pitch">
+<h1>${esc(HOME.title)}</h1>
+<p class="what">${esc(HOME.what)}</p>
+${get}
+<p class="needs-line">${HOME.line.map((n) => `<span>${esc(n)}</span>`).join('')}<a href="#requirements">Requirements</a></p>
 </div>
-<p class="needs">Requires Hogwarts Legacy</p>
-<section class="realms" id="realms" aria-labelledby="realms-h" hidden>
-<h2 id="realms-h">Realms</h2>
-<ul id="realm-list"></ul>
+<div class="door">
+${DOOR}
+<ul class="realms" id="realm-list" aria-label="Servers" hidden></ul>
+</div>
 </section>
+<section class="start" aria-labelledby="start-h">
+<h2 id="start-h">Three steps to play</h2>
+<ol>
+${HOME.start.map(([s, t, d]) => `<li>${SCENES[s]}<h3>${esc(t)}</h3><p>${esc(d)}</p></li>`).join('\n')}
+</ol>
+</section>
+<section class="can" aria-labelledby="can-h">
+<h2 id="can-h">What you can do</h2>
+<ul>
+${HOME.can.map(([i, t, d]) => `<li>${ICONS[i]}<h3>${esc(t)}</h3><p>${esc(d)}</p></li>`).join('\n')}
+</ul>
+</section>
+<section class="reqs" id="requirements" aria-labelledby="req-h">
+<h2 id="req-h">What you need</h2>
+<ul>
+${HOME.needs.map(([i, l, v]) => `<li>${ICONS[i]}<span class="l">${esc(l)}</span><span class="v">${esc(v)}</span></li>`).join('\n')}
+</ul>
+</section>
+<section class="keys" aria-labelledby="keys-h">
+<h2 id="keys-h">Keys</h2>
+<ul class="caps-row">
+${HOME.keys.map(([ks, l]) => `<li>${ks.map(cap).join('')}<span>${esc(l)}</span></li>`).join('\n')}
+</ul>
+<ul class="cmds" aria-label="Chat commands">
+${HOME.commands.map(([c, arg, l]) => `<li><code>${esc(c)}${arg ? ` <i>${esc(arg)}</i>` : ''}</code><span>${esc(l)}</span></li>`).join('\n')}
+</ul>
+</section>
+<section class="help" aria-labelledby="help-h">
+<h2 id="help-h">Something wrong?</h2>
+<div class="faq">
+${help}
 </div>
+${guideDocs.length ? '<a class="guide" href="guide/">Game guide</a>' : '<a class="guide" href="play/">Full player guide</a>'}
+</section>
+<section class="again" aria-label="Download">
+${get}
+</section>
 </main>`,
   });
 
+  // The guide's side column: every page, the open one with its sections; install help last.
+  const guideSide = (here, depth) => (toc) => `<nav class="toc legal-docs" aria-label="Guide pages">
+${[{ href: 'guide/', title: 'Game guide' }, ...guideDocs].map((d) => (d.href === here
+    ? `<a href="${'../'.repeat(depth)}${d.href}" aria-current="page">${esc(d.title)}</a>${toc && `<div class="sub">\n${toc}\n</div>`}`
+    : `<a href="${'../'.repeat(depth)}${d.href}">${esc(d.title)}</a>`)).join('\n')}
+<a href="${'../'.repeat(depth)}play/">Install and troubleshooting</a>
+</nav>
+`;
+  // A guide page's "In short": the lines under its `## In short` heading, else its first paragraph.
+  const inShort = (d) => {
+    const body = d.md.replace(/\r/g, '');
+    const s = /^## In short\s*\n([\s\S]*?)(?=\n#{1,3} |$)/m.exec(body)?.[1] ?? body.replace(/^#.*\n/m, '');
+    const lines = s.split('\n').map((l) => l.trim()).filter((l) => l && !/^(#|\||```)/.test(l));
+    return lines.slice(0, 2).map((l) => l.replace(/^[-*]\s+|^\d+\.\s+/, '')).join(' ');
+  };
+  const guideIndex = () => page({
+    title: 'OpenHL game guide', depth: 1, current: 'guide/',
+    main: `<main id="main" class="page">
+<article class="doc guide-index">
+<h1>Game guide</h1>
+<ol class="guide-cards">
+${guideDocs.map((d, n) => `<li><a href="../${d.href}"><span class="n">${String(n + 1).padStart(2, '0')}</span><h2>${esc(d.title)}</h2><p>${inline(inShort(d), linker(d.from, 1)).replace(/<a [^>]*>|<\/a>/g, '')}</p></a></li>`).join('\n')}
+<li class="aside"><a href="../play/"><h2>Install and troubleshooting</h2></a></li>
+</ol>
+</article>
+${guideSide('guide/', 1)('')}</main>`,
+  });
+
+  // Changes: CHANGELOG.md as illustrated posts (all of them at changes/, each at changes/<version>/,
+  // the long-form notes at changes/<version>/notes/). Pictures come from docs/changes/img/; a topic
+  // tag is a symbol in docs/changes/img/topics/ (`[world]`), a spell type (`[spells:force]`) or a
+  // spell, whose type crates/shared/src/combat.rs gives (`[spell:incendio]`).
+  const topicDir = `${IMAGE_DIR}topics/`;
+  const symbol = (name) => {
+    const rel = `${topicDir}${name}.svg`;
+    if (!fs.existsSync(path.join(REPO, rel))) return null;
+    return { icon: rel, label: (/<title>([^<]*)<\/title>/.exec(read(rel))?.[1] || name).trim() };
+  };
+  const topics = (fs.existsSync(path.join(REPO, topicDir)) ? fs.readdirSync(path.join(REPO, topicDir)) : [])
+    .filter((f) => f.endsWith('.svg') && !f.startsWith('spells-')).map((f) => f.slice(0, -4));
+  let spellTypes = null; // spell (kebab-case) -> its SpellCategory, read on first use
+  const spellType = (name) => {
+    if (!spellTypes) {
+      spellTypes = new Map();
+      const rs = read('crates/shared/src/combat.rs');
+      const body = /pub fn category\(s: Spell\)[\s\S]*?\n\}/.exec(rs)?.[0] || '';
+      for (const [, names, cat] of body.matchAll(/^\s*([A-Z][A-Za-z| ]*?)\s*=>\s*SpellCategory::(\w+)/gm)) {
+        for (const n of names.split('|')) {
+          const k = n.trim().replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
+          if (!spellTypes.has(k)) spellTypes.set(k, cat.toLowerCase());
+        }
+      }
+    }
+    return spellTypes.get(name);
+  };
+  const topic = (tag) => {
+    const [kind, sub] = tag.split(':');
+    if (!sub) {
+      const s = topics.includes(kind) && symbol(kind);
+      if (!s) throw new Error(`unknown topic [${tag}] (topics: ${topics.join(', ')})`);
+      return s;
+    }
+    if (kind === 'spells' || kind === 'spell') {
+      const type = kind === 'spells' ? sub : spellType(sub);
+      if (!type) throw new Error(`[${tag}]: no spell "${sub}" in crates/shared/src/combat.rs category()`);
+      const s = symbol(`spells-${type}`);
+      if (!s) throw new Error(`[${tag}]: no symbol ${topicDir}spells-${type}.svg`);
+      return s;
+    }
+    throw new Error(`unknown topic [${tag}]: use [topic], [spells:<type>] or [spell:<name>]`);
+  };
+  const image = (rel) => {
+    const p = path.join(REPO, rel);
+    if (!fs.existsSync(p)) throw new Error(`no picture ${rel}`);
+    const size = imageSize(fs.readFileSync(p), path.extname(rel));
+    if (!size) throw new Error(`can't read the size of ${rel}`);
+    return size;
+  };
+  const log = parseChangelog(read('CHANGELOG.md'), { image, topic, gateway });
+  const changesAt = (depth) => renderChangelog(log, {
+    inline: (t) => inline(t, linker('CHANGELOG.md', depth)),
+    esc,
+    asset: (src) => `${'../'.repeat(depth)}changes/img/${src.slice(IMAGE_DIR.length)}`,
+    post: (v) => `${'../'.repeat(depth)}changes/${v ? `${v}/` : ''}`,
+    notes: notesVersion ? { [notesVersion]: `${'../'.repeat(depth)}changes/${notesVersion}/notes/` } : {},
+    release: (v) => (source ? `${source}/releases/tag/v${v}` : null),
+  });
+  const changes = changesAt(1), changePosts = changesAt(2);
+
+  const legalMd = ['Licences', 'Not affiliated', 'Code signing policy'].map((h) => `## ${h}\n${section(readme, h)}`).join('\n');
   const files = {
     'index.html': home,
-    'changes/index.html': doc('docs/release/RELEASE-NOTES.md', 1, 'changes/', 'OpenHL changes'),
-    'host/index.html': doc('docs/release/README-SERVER.md', 1, 'host/', 'Host an OpenHL server'),
-    'legal/index.html': legal,
+    'play/index.html': doc(player, 'docs/release/README-PLAYER.md', 1, guideDocs.length ? 'guide/' : api ? 'api/' : null, 'OpenHL player guide'),
+    'host/index.html': doc(read('docs/release/README-SERVER.md'), 'docs/release/README-SERVER.md', 1, 'host/', 'Host an OpenHL server'),
+    'changes/index.html': page({
+      title: 'OpenHL changes', depth: 1, current: 'changes/',
+      main: `<main id="main" class="page changes-page">\n<div class="doc changelog">\n${changes.index}</div>\n${changes.side(null)}</main>`,
+    }),
+    ...Object.fromEntries(changePosts.posts.map((p) => [`changes/${p.version}/index.html`, page({
+      title: `OpenHL ${p.version}: ${p.title}`, depth: 2, current: 'changes/',
+      main: `<main id="main" class="page changes-page">\n<div class="doc changelog single">\n<p class="crumbs-back"><a href="../">All changes</a></p>\n${p.html}\n</div>\n${changePosts.side(p.version)}</main>`,
+    })])),
+    ...(notesVersion && { [`changes/${notesVersion}/notes/index.html`]: doc(notesMd, notesFile, 3, 'changes/', `OpenHL ${notesVersion} release notes`) }),
+    ...(guideDocs.length && { 'guide/index.html': guideIndex() }),
+    ...Object.fromEntries(guideDocs.map((d) => [`${d.href}index.html`, doc(d.md, d.from, 2, 'guide/', `OpenHL guide: ${d.title}`, guideSide(d.href, 2), 'guide-doc')])),
+    'legal/index.html': doc(`# Legal\n\n${legalMd}`, 'README.md', 1, 'legal/', 'OpenHL legal', legalDocs.length ? legalSide('legal/', 1) : undefined),
+    ...Object.fromEntries(legalDocs.map((d) => [`${d.href}index.html`, doc(d.md, d.from, 2, 'legal/', `OpenHL: ${d.title}`, legalSide(d.href, 2))])),
   };
+  if (api) Object.assign(files, renderReference(api, { page, source, markdown, inline, esc, guides: [...(guideDocs.length ? [['guide/', 'Game guide']] : []), ['play/', 'Install and troubleshooting'], ['host/', 'Host a server']] }));
   for (const [rel, text] of Object.entries(files)) write(rel, text);
   copyDir(SRC, OUT);
+  if (fs.existsSync(path.join(REPO, IMAGE_DIR))) { fs.mkdirSync(path.join(OUT, 'changes/img'), { recursive: true }); copyDir(path.join(REPO, IMAGE_DIR), path.join(OUT, 'changes/img')); }
+  for (const [to, from] of Object.entries(BRANDING)) fs.copyFileSync(path.join(REPO, 'assets/branding', from), path.join(OUT, to));
   return Object.keys(files);
+}
+
+// A paragraph's first sentence, without its full stop.
+function firstSentence(s) {
+  return s.replace(/\s+/g, ' ').trim().split(/(?<=\.) (?=[A-Z])/)[0].replace(/\.$/, '');
 }
 
 function origin(u) {
@@ -131,18 +473,10 @@ function copyDir(from, to) {
   }
 }
 
-// The doorway: an original drawing, the site's one picture. `door` is the large one on the home page.
-function mark(kind) {
-  const id = kind;
-  const big = kind === 'door';
-  return `<svg class="${kind}" viewBox="0 ${big ? '0 240 440' : '0 240 360'}" aria-hidden="true" focusable="false">
-<defs><radialGradient id="${id}-light" cx="120" cy="330" r="300" gradientUnits="userSpaceOnUse"><stop offset="0" class="l0"/><stop offset=".45" class="l1"/><stop offset="1" class="l2"/></radialGradient>${big ? `<linearGradient id="${id}-spill" x1="0" y1="360" x2="0" y2="440" gradientUnits="userSpaceOnUse"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient>` : ''}</defs>
-${big ? `<path class="spill" d="M24 360H216L300 440H-60Z" fill="url(#${id}-spill)"/>` : ''}<path class="opening" d="M24 360V150A190 190 0 0 1 120 12A190 190 0 0 1 216 150V360Z" fill="url(#${id}-light)"/>
-${big ? '<path class="star" d="M120 146Q123.5 166.5 144 170Q123.5 173.5 120 194Q116.5 173.5 96 170Q116.5 166.5 120 146Z"/>\n' : ''}</svg>`;
-}
-
 // Markdown, the subset the repo docs use: headings, paragraphs, nested lists, tables, code.
-export function markdown(src, link) {
+// `opts.image(alt, src, hint)` renders a picture that stands on its own line (or throws why not);
+// `opts.file` names the source in errors. A picture anywhere else stops the build.
+export function markdown(src, link, opts = {}) {
   const lines = src.replace(/<!--[\s\S]*?-->/g, '').replace(/\r/g, '').split('\n');
   const out = [];
   const isItem = (l) => /^\s*([-*]|\d+\.)\s+/.test(l);
@@ -167,7 +501,9 @@ export function markdown(src, link) {
       const rows = [];
       for (i += 2; i < lines.length && lines[i].startsWith('|'); i++) rows.push(cells(lines[i]));
       const th = head.some(Boolean) ? `<thead><tr>${head.map((c) => `<th>${c}</th>`).join('')}</tr></thead>` : '';
-      out.push(`<div class="table"><table>${th}<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      // Each cell carries its column's name, so a narrow screen can stack a row as label: value.
+      const label = (k) => (head[k] ? ` data-label="${esc(head[k].replace(/<[^>]+>/g, ''))}"` : '');
+      out.push(`<div class="table"><table>${th}<tbody>${rows.map((r) => `<tr>${r.map((c, k) => `<td${label(k)}>${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
     } else if (isItem(l)) {
       const items = [];
       for (; i < lines.length && lines[i].trim() && (isItem(lines[i]) || /^\s+/.test(lines[i])); i++) {
@@ -177,8 +513,18 @@ export function markdown(src, link) {
       }
       out.push(list(items, link));
     } else {
+      const at = i;
       const para = [l.trim()];
       for (i++; i < lines.length && lines[i].trim() && !isBlock(lines[i]); i++) para.push(lines[i].trim());
+      const where = (n) => `${opts.file || 'markdown'}:${n + 1}`;
+      const img = para.length === 1 && /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$/.exec(para[0]);
+      if (img) {
+        if (!opts.image) throw new Error(`${where(at)}: pictures are not allowed in this page`);
+        try { out.push(opts.image(img[1], img[2], img[3])); } catch (e) { throw new Error(`${where(at)}: ${e.message}`); }
+        continue;
+      }
+      const stray = para.findIndex((p) => p.includes('!['));
+      if (stray >= 0) throw new Error(`${where(at + stray)}: a picture goes on a line of its own, with a blank line around it`);
       out.push(`<p>${inline(para.join(' '), link)}</p>`);
     }
   }
@@ -206,6 +552,7 @@ function inline(text, link) {
   let s = text.replace(/`([^`]+)`/g, (_, c) => `\u0000${code.push(c) - 1}\u0000`);
   s = esc(s)
     .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,:;]|$)/g, '$1<em>$2</em>')
     .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, href) => {
       const to = link(href.replace(/&amp;/g, '&'));
       return to ? `<a href="${esc(to)}">${t}</a>` : t;
@@ -214,5 +561,6 @@ function inline(text, link) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  console.log(`built ${build().join(', ')} into ${path.relative(process.cwd(), OUT) || '.'}`);
+  const built = await build();
+  console.log(`built ${built.length} pages into ${path.relative(process.cwd(), OUT) || '.'}`);
 }

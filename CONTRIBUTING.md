@@ -48,6 +48,13 @@ API, the plugin SDK and the template are under MIT OR Apache-2.0.
   4. Commit the regenerated docs with the code. The release build runs `props dump --check`
      and stops when the docs are stale.
 - Each module's doc comment names its design doc in `docs/design/`.
+- Add a line to `CHANGELOG.md` under Unreleased for anything a player, host or plugin author would
+  notice, starting with a topic tag, for example `- [spells] Lumos lasts longer.` The website's
+  Changes page and the GitHub release text are made from it. The format (topics, pictures and the
+  required alt text) is in `site/README.md`. Drawn art (your own work) lives in
+  `docs/changes/img/`; screenshots are pinned to IPFS with `tools/release/ipfs-pin.mjs` and
+  referenced as `ipfs://<cid>`, never committed. No game screenshots or game art as files in this
+  repository.
 
 ## Style and tests
 

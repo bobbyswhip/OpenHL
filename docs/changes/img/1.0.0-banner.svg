@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 500" width="1600" height="500">
+<title>A doorway of light opening onto a row of arches under the stars</title>
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a0e0d"/><stop offset=".62" stop-color="#162120"/><stop offset="1" stop-color="#0c1110"/></linearGradient>
+<radialGradient id="halo" cx=".5" cy=".62" r=".5"><stop offset="0" stop-color="#ffd075" stop-opacity=".45"/><stop offset=".45" stop-color="#ffd075" stop-opacity=".1"/><stop offset="1" stop-color="#ffd075" stop-opacity="0"/></radialGradient>
+<linearGradient id="light" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1c9"/><stop offset=".55" stop-color="#f1bd62"/><stop offset="1" stop-color="#b47a26"/></linearGradient>
+<linearGradient id="arch" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2826"/><stop offset="1" stop-color="#101615"/></linearGradient>
+</defs>
+<rect width="1600" height="500" fill="url(#sky)"/>
+<g fill="#fff">
+<circle cx="120" cy="60" r="1.6" opacity=".7"/><circle cx="260" cy="120" r="1.2" opacity=".5"/><circle cx="380" cy="48" r="1.8" opacity=".8"/><circle cx="520" cy="96" r="1.1" opacity=".5"/><circle cx="640" cy="40" r="1.4" opacity=".6"/>
+<circle cx="980" cy="52" r="1.5" opacity=".7"/><circle cx="1090" cy="110" r="1.1" opacity=".5"/><circle cx="1210" cy="44" r="1.9" opacity=".8"/><circle cx="1340" cy="92" r="1.2" opacity=".55"/><circle cx="1480" cy="58" r="1.6" opacity=".7"/>
+<circle cx="200" cy="190" r="1" opacity=".4"/><circle cx="1420" cy="180" r="1" opacity=".4"/><circle cx="760" cy="80" r="1" opacity=".45"/><circle cx="860" cy="130" r="1.2" opacity=".5"/>
+<path d="M300 150q3 18 21 21-18 3-21 21-3-18-21-21 18-3 21-21Z" opacity=".75"/><path d="M1300 136q2.5 15 17.5 17.5-15 2.5-17.5 17.5-2.5-15-17.5-17.5 15-2.5 17.5-17.5Z" opacity=".7"/>
+</g>
+<ellipse cx="800" cy="330" rx="620" ry="300" fill="url(#halo)"/>
+<g fill="url(#arch)" stroke="#ffd075" stroke-opacity=".22" stroke-width="1.5">
+<path d="M0 500V300a70 70 0 0 1 140 0v200h40V300a70 70 0 0 1 140 0v200h40V300a70 70 0 0 1 140 0v200h40V310a60 60 0 0 1 120 0V500Z"/>
+<path d="M1600 500V300a70 70 0 0 0-140 0v200h-40V300a70 70 0 0 0-140 0v200h-40V300a70 70 0 0 0-140 0v200h-40V310a60 60 0 0 0-120 0V500Z"/>
+</g>
+<g fill="#ffd075" opacity=".08"><path d="M20 500V300a50 50 0 0 1 100 0v200ZM200 500V300a50 50 0 0 1 100 0v200ZM380 500V300a50 50 0 0 1 100 0v200ZM1580 500V300a50 50 0 0 0-100 0v200ZM1400 500V300a50 50 0 0 0-100 0v200ZM1220 500V300a50 50 0 0 0-100 0v200Z"/></g>
+<path d="M690 500V250q0-120 110-160 110 40 110 160v250" fill="#0b0f0e" stroke="#ffd075" stroke-opacity=".35" stroke-width="2"/>
+<path d="M712 500V254q0-100 88-134 88 34 88 134v246" fill="none" stroke="#ffd075" stroke-width="3"/>
+<path d="M735 500V258q0-82 65-110 65 28 65 110v242Z" fill="url(#light)"/>
+<g fill="#fff" opacity=".14"><path d="M800 148 760 500h26ZM800 148 840 500h-26Z"/></g>
+<path d="M735 500 668 470V250q6-55 44-90l23 70Z" fill="#141c1b" stroke="#ffd075" stroke-opacity=".55" stroke-width="1.5"/>
+<path d="M865 500 932 470V250q-6-55-44-90l-23 70Z" fill="#141c1b" stroke="#ffd075" stroke-opacity=".55" stroke-width="1.5"/>
+<path d="M800 290q5 36 41 41-36 5-41 41-5-36-41-41 36-5 41-41Z" fill="#fff"/>
+<path d="M0 499H1600" stroke="#ffd075" stroke-opacity=".5" stroke-width="2"/>
+</svg>

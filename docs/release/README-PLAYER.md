@@ -1,5 +1,7 @@
 # OpenHL: player guide
 
+How to play: see the [game guide](../guide/00-start.md).
+
 OpenHL is a multiplayer game built on your own copy of Hogwarts Legacy. The package holds only
 OpenHL's code and data. Everything you see and hear is read from your Hogwarts Legacy install
 while you play, so you need the game installed. OpenHL does not change your install.
@@ -12,19 +14,26 @@ while you play, so you need the game installed. OpenHL does not change your inst
 | Hogwarts Legacy | Installed from Steam or Epic, or copied to any folder. It must be fully installed and updated. |
 | GPU | DirectX 12 or Vulkan. On laptops, set OpenHL to the high-performance GPU. |
 | RAM | 32 GB recommended. The client uses about 8–11 GB in the castle and grounds, and closes itself if the PC drops under 4 GB of free RAM (see Known issues). 16 GB has not been tested. |
-| Disk | About 200 MB for OpenHL itself, plus a cache on the drive that holds `%LOCALAPPDATA%`: about 3 GB after the first launch (most of it HL's music), growing as you explore. In testing, the whole cache was 8.4 GB after a long tour of the castle, Hogsmeade and the overland, music included (see Disk use below). OpenHL needs at least 5 GB free to start preparing. |
+| Disk | About 200 MB, plus a cache of about 3 GB after the first launch. The cache is on the drive that holds `%LOCALAPPDATA%`; most of it is HL's music, and it grows as you explore. In testing, the whole cache was 8.4 GB after a long tour of the castle, Hogsmeade and the overland, music included (see Disk use below). OpenHL needs at least 5 GB free to start preparing. |
 
 Nothing else needs installing: no runtimes, no .NET, no VC++ redistributable, and nothing is
 downloaded.
 
 ## Install
 
-1. Unzip `OpenHL-<version>-windows-x64-player.zip` anywhere, for example `Documents\OpenHL`.
-   Keep the files together: `openhl.exe` needs the `assets` folder next to it, and moving
-   paintings need `tools\binkhelper`.
-2. Double-click `openhl.exe`. There is no installer.
+1. Download `OpenHL-Setup.exe` and run it. The 1.0.0 downloads are not signed yet, so Windows
+   may warn about an unknown publisher: *More info* > *Run anyway* starts it.
+2. It installs OpenHL in `%LOCALAPPDATA%\Programs\OpenHL` (no admin needed), adds a Start-menu
+   shortcut and starts the game.
 
-To uninstall, delete the folder and `%LOCALAPPDATA%\OpenHL`.
+Running `OpenHL-Setup.exe` again updates OpenHL, and so does **Update OpenHL** when the game offers it. To
+uninstall, use Windows' installed apps list; your settings, characters and cache in
+`%LOCALAPPDATA%\OpenHL` stay until you delete that folder.
+
+Without the installer: unzip `OpenHL-<version>-windows-x64-player.zip` anywhere and double-click
+`openhl.exe`. Keep the files together: `openhl.exe` needs the `assets` folder next to it, and
+moving paintings need `tools\binkhelper`. To uninstall, delete the folder and
+`%LOCALAPPDATA%\OpenHL`.
 
 ## Finding Hogwarts Legacy
 

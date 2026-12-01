@@ -1,0 +1,49 @@
+# Changelog
+
+Every notable change to OpenHL, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/). Add a line under Unreleased with your change; a
+release renames that section to its version and date. The entry format (titles, pictures and
+topic tags) is described in `site/README.md`.
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-01
+
+#### The first release
+
+![A doorway of light opening onto a row of arches under the stars](docs/changes/img/1.0.0-banner.svg)
+
+The first public release: a multiplayer game that loads every model, texture, sound and piece
+of music from your own Hogwarts Legacy install while you play. The download contains no
+Hogwarts Legacy content.
+
+### Added
+
+- [world] One shared world: the castle, the grounds, Hogsmeade and the open world, streamed from your install, with the dungeons loaded when you enter them.
+- [school] School life: HL's timetable and NPCs, classes that teach spells, house points, detention and curfew.
+- [combat] PvP everywhere: unrestricted duelling by default; hosts can add sanctuaries with the `openhl-pvp-rules` plugin.
+- [servers] Persistent characters on the server: accounts, inventory, gear, gold and progress, with nightly backups.
+- [gear] Character creator, inventory, map and minimap, spell loadouts, and graphics, audio and control settings.
+- [plugins] Server plugins: sandboxed WebAssembly plugins and more than 300 documented properties you can change live with `/prop`.
+- [plugins] Plugin packages: drop an `.ohlp` file into the server's `plugins\` folder; `openhl-server plugin pack` builds one.
+- [audio] HL's interactive music, rebuilt from your install, and moving paintings (Windows).
+- [chat] Text chat (Enter to type, `/` for commands, Tab to complete) and proximity voice chat (hold V to talk).
+- [installer] `OpenHL-Setup.exe`, which downloads, installs and updates the player package.
+- [combat] Experimental client-side enemy collision (`enemy.client_proxies`), off by default.
+
+### Changed
+
+- [dungeons] Azkaban is sealed: its entrance refuses players, and clients hide the beacon and map icon of every sealed entrance.
+- [dungeons] Dungeon beacons work as in HL: shown only for the waypoint selected on the map or within 40 m (`dungeons.beacon_mode`, `dungeons.beacon_near_m`).
+- [performance] The client uses the mimalloc memory allocator instead of the Windows heap.
+
+### Fixed
+
+- [performance] The client no longer runs slower after a long teleport or a mass area unload.
+- [graphics] Texture quality recovers once graphics memory frees up.
+- [graphics] A crash on a graphics validation error while lighting data was still uploading.
+- [graphics] Night lighting, indoors and out, and the night sky.
+- [spell:incendio] Incendio's smoke no longer draws as dark blocks.
+- [graphics] Waterfall foam and spray, and lake reflections.
+- [graphics] Dark hair no longer shows an over-bright highlight in sunlight.

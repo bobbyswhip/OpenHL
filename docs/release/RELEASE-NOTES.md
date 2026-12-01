@@ -121,9 +121,12 @@ protocol id. Clients and servers must share the protocol id.
   safe: characters are saved on the server.
 - **Moving paintings** need the bundled Bink helper, which is Windows only. If it fails, or
   before an atlas has been converted, paintings show HL's still poster.
-- **Not in this release:** quests and story missions, ambient NPC conversations, parties,
-  friends, player trading, guilds, the Room of Requirement, the Vivarium, the Loom, talents,
-  photo mode and the standalone minigames.
+- **Not in this release:** the main story and relationship quests, companions, talents, guilds,
+  friend requests (the launcher keeps a local list), Quidditch and the standalone minigames,
+  broom races and photo mode.
+- **Built but off by default:** the Room of Requirement and what needs it (the Loom, enchanting,
+  plots, breeding), world bosses, Ancient Magic hotspots and the jail. Hosts turn them on with
+  server properties.
 - **Build reproducibility:** the exes are reproducible from the same source hash and toolchain
   with `--locked`, but not bit-for-bit across machines, because they embed the build PC's
   source paths in fallback lookups and panic messages.
