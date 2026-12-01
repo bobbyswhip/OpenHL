@@ -3500,3 +3500,11 @@ Notes: `scratch/notes/rc185-load-protocol.md`. Owner 1.0 ask: "optimise loading 
 | `OPENHL_AREAS_LEAD_HOLD` | client | on | `0`: the area streamer's lead point (`player + velocity x 1.5`) follows the velocity estimate under the launcher's menus and loading screen too (rc184). There the body only moves by being placed: PLAY's placement at an indoor logout spot read as a ~15 m/s heading and put the lead point 24 m away in the next rooms (the owner's rc184 session at the Great Hall flame and run I1on: `hwi_quadsouthhall_int`, `hwi_sealeddoor_int`, the Deathday dungeon, the Grand Staircase airlock), which the near-tiers gate then waited for. On: no velocity while `Readiness` is held or not playable, so the lead point stays on the body. Test `lead_point_holds_while_nobody_can_move`. | `crates/client/src/world/areas.rs` (`lead_held`, `update`) |
 
 Server console (no variable): `/floo discover <name> <point|all>` makes a Floo flame (or all of them) known to a player as if visited (load-time tests seed bot characters, which the server never persists). Test `console_discover_names_one_point_or_all`. `crates/server/src/floo.rs` (`console`, `push_command`), `main.rs`.
+
+## Community servers, server pages and openhl:// links (2026-12-01, client + server HTTPS API, protocol unchanged, no store migration, one property)
+
+| Variable / property | Side | Default | Effect when changed | Code |
+|---|---|---|---|---|
+| `OPENHL_COMMUNITY` | client (launcher) | on | `0`: no community servers in the server list (the realms, saved servers and direct connect are unchanged). Off too whenever the realms service is (`OPENHL_REALMS=0` or an empty URL). | `crates/client/src/launcher/directory.rs` `enabled` |
+| `OPENHL_LINK_HANDOFF` | client (launcher) | `<OpenHL home>/join-link.txt` | (not a 0/1 switch) the file a second `openhl.exe` started with an `openhl://` link writes for the open launcher (tests). | `crates/client/src/launcher/link.rs` `handoff_path` |
+| `server.country` (property) | server | `""` | Two capital letters (ISO 3166-1 alpha-2): `/v1/health` reports it as `country` and the launcher shows its flag. Empty or anything else: not reported. | `crates/server/src/main.rs` `server_tuning::COUNTRY`, `auth/http.rs` `country` |

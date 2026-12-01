@@ -29,6 +29,7 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
 pub mod account;
+pub mod protect;
 pub mod avatar;
 pub mod bot;
 pub mod bot_headless;
@@ -586,6 +587,30 @@ impl Plugin for NetClientPlugin {
                 pin_transforms.in_set(PhysicsSystems::Prepare).before(PhysicsTransformSystems::Propagate).in_set(NetSet),
             )
             .add_systems(FixedPostUpdate, mark_transform_synced.in_set(PhysicsSystems::Prepare).after(PhysicsTransformSystems::TransformToPosition))
+            // docs/design/security.md "Floats": every replicated float is checked the frame it
+            // arrives, before prediction, interpolation or physics read it.
+            .add_systems(
+                PreUpdate,
+                (
+                    sanitize_replicated::<Position>,
+                    sanitize_replicated::<Rotation>,
+                    sanitize_replicated::<LinearVelocity>,
+                    sanitize_replicated::<AngularVelocity>,
+                    sanitize_replicated::<shared::flight::Flight>,
+                    sanitize_replicated::<shared::combat::Vitals>,
+                    sanitize_replicated::<shared::combat::Projectile>,
+                    sanitize_replicated::<shared::net::Transit>,
+                    // Server text on replicated components (docs/design/security.md "Server text").
+                    sanitize_replicated::<PlayerName>,
+                    sanitize_replicated::<shared::net::Npc>,
+                    sanitize_replicated::<shared::net::NpcSpeech>,
+                )
+                    .after(ReplicationSystems::Receive)
+                    .before(PredictionSystems::Rollback)
+                    .before(apply_net_state)
+                    .before(capture_snapshots)
+                    .in_set(NetSet),
+            )
             .add_systems(
                 PreUpdate,
                 (
@@ -830,6 +855,19 @@ fn send_hello(
 }
 
 /// The server's game clock â†’ this client's (day/night, objects' clocks).
+/// A replicated component's floats made finite and in range ([`shared::untrusted::Sanitize`]);
+/// only a value that had to be fixed is marked changed again, with one log line per type.
+fn sanitize_replicated<T: Component<Mutability = bevy::ecs::component::Mutable> + shared::untrusted::Sanitize>(mut q: Query<(Entity, &mut T), Changed<T>>, mut warned: Local<bool>) {
+    for (e, mut c) in &mut q {
+        if c.bypass_change_detection().sanitize() {
+            c.set_changed();
+            if !std::mem::replace(&mut *warned, true) {
+                warn!("net: {e} had a non-finite or out-of-range {} from the server; replaced", std::any::type_name::<T>());
+            }
+        }
+    }
+}
+
 fn receive_time(time: Res<Time<Real>>, mut client: Query<&mut MessageReceiver<shared::net::TimeSync>, With<NetClient>>, game: Option<ResMut<crate::daynight::GameTime>>) {
     let Ok(mut rx) = client.single_mut() else { return };
     let Some(mut game) = game else {
@@ -837,8 +875,10 @@ fn receive_time(time: Res<Time<Real>>, mut client: Query<&mut MessageReceiver<sh
         return;
     };
     let now = time.elapsed_secs_f64();
-    for s in rx.receive() {
-        game.server_sync(s.days, s.weekday, s.minutes, s.scale, now);
+    for mut s in rx.receive() {
+        use shared::untrusted::Sanitize;
+        s.sanitize();
+        game.server_sync(s.days, s.weekday.min(6), s.minutes, s.scale, now);
     }
 }
 
@@ -887,12 +927,15 @@ fn receive_notices(
 ) {
     let Ok(mut rx) = client.single_mut() else { return };
     for n in rx.receive() {
+        // Server text: what is shown or logged is cleaned and capped (docs/design/security.md
+        // "Server text"); the raw text is only matched against our own fixed prefixes.
+        let shown = shared::untrusted::display_text(&n.text, 300);
         if n.kicked {
-            warn!("net: kicked by the server: {}", n.text);
+            warn!("net: kicked by the server: {shown}");
             // The launcher shows it on the Disconnected panel (Reconnect / Server list); a plain
             // `openhl play` exits as before.
             if deferred.is_some() {
-                commands.insert_resource(NetFailure(kick_sentence(&settings.args.server.to_string(), &n.text)));
+                commands.insert_resource(NetFailure(kick_sentence(&settings.args.server.to_string(), &shown)));
             } else {
                 exit.write(AppExit::Success);
             }
@@ -900,14 +943,15 @@ fn receive_notices(
             // /quit, /restart, Ctrl+C on the server: the link drops 0.5 s later. The launcher's
             // Disconnected panel says so (a restart reconnects by itself); `openhl play` reports
             // the drop as before.
-            warn!("net: {}", sd.player_text());
+            let text = shared::untrusted::display_text(&sd.player_text(), 300);
+            warn!("net: {text}");
             if deferred.is_some() {
-                commands.insert_resource(NetFailure(sd.player_text()));
+                commands.insert_resource(NetFailure(text));
             } else if shutdown_exit_enabled() {
                 commands.insert_resource(ServerShuttingDown { at: time.elapsed_secs() });
             }
         } else {
-            info!("net: server: {}", n.text);
+            info!("net: server: {shown}");
             // A refused or failed travel request: its destination prefetch is released.
             if let Some(kind) = shared::net::travel_refusal(&n.text) {
                 refused.write(crate::transit::TravelRefused(kind));

@@ -30,11 +30,28 @@ press **Update OpenHL**.
 
 ### The server list
 
-- The launcher asks the official realm list, hosted with a cloud provider, which realms exist.
-  Joining a sleeping realm asks it to wake that realm. These requests carry the realm's id and
-  the game version, nothing about you, but like any internet request they reveal your IP address.
+- The launcher asks the official realm list, hosted with a cloud provider, which realms exist,
+  and fetches the public list of community servers from the same service. Joining a sleeping
+  realm asks it to wake that realm. These requests carry the realm's id and the game version,
+  nothing about you, but like any internet request they reveal your IP address.
 - The launcher asks each server in your list, and the servers of friends you added, for its name,
-  player count and the names of players online. Those servers see your IP address.
+  player count and the names of players online. Those servers see your IP address. On a server's
+  page it asks that server, with the sign-in you already have there, for your own characters on it.
+- In the launcher, listing a server sends its address. A report sends the server, the reason and
+  the details you write, and a proof from that server that you played there (whether you played and
+  for how long), not your account name.
+- When you confirm linking from the website, the launcher sends, for the servers you have signed in
+  to, a play proof and your characters' names and stats there to the OpenHL service, which keeps
+  them for 30 minutes to show them to you on the website.
+- On this website, adding a server to the public server list sends its address. Reporting a server
+  is possible only after linking shows you played there; it sends the server, the reason, the
+  details you write and the link token. To limit abuse, the service keeps a salted hash of the
+  sender's IP address for a short time, not the address itself.
+- "Show my characters" on this website asks your launcher to send your characters to the OpenHL
+  service, which keeps them for 30 minutes. The website keeps only a link token, in this browser
+  tab's session storage, until you close the tab or press **Forget my characters**.
+- To show each server's ping, the Play pages make your browser contact every listed server it
+  shows. Those servers see your IP address, as when the launcher lists them.
 
 ### Your account
 
@@ -105,7 +122,7 @@ plugins run.
 
 Everything OpenHL writes goes to `%LOCALAPPDATA%\OpenHL`: settings, voice settings, your server and
 friends lists, remembered server certificates, a sign-in token that keeps you signed in (never your
-password), offline characters, the game-file cache, logs (the newest 10) and crash files. None of it
+password; on Windows it is encrypted so only your Windows account can read it), offline characters, the game-file cache, logs (the newest 10) and crash files. None of it
 is uploaded.
 
 ### Bug reports
@@ -154,9 +171,7 @@ think a child under 13 has an account on an official realm, tell us and we will 
 - Turn voice chat off, or play offline without an account.
 - Delete your characters in the launcher.
 - For an account on an official realm, you can ask for a copy of your data, a correction, or
-  deletion. Open an issue at
-  [github.com/bobbyswhip/OpenHL/issues](https://github.com/bobbyswhip/OpenHL/issues) with the
-  realm and account name. Never post your password or recovery code. We may ask you to show that
+  deletion. Email openhl@agentmail.to with the realm and account name. Never post your password or recovery code. We may ask you to show that
   the account is yours.
 - For a community server, ask its host.
 
@@ -175,5 +190,5 @@ update the effective date.
 
 ## Contact
 
-[GitHub issues](https://github.com/bobbyswhip/OpenHL/issues) for questions and requests.
+Email openhl@agentmail.to for privacy questions and requests. [GitHub issues](https://github.com/bobbyswhip/OpenHL/issues) are public.
 Security problems: [SECURITY.md](../../SECURITY.md).

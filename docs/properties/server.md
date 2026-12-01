@@ -4,6 +4,7 @@
 
 | Key | Type | Default | Unit | Range | Scope | Reload | Description | Source |
 |---|---|---|---|---|---|---|---|---|
+| `server.country` | string | `""` |  |  | server | live | Where this server is: an ISO 3166-1 alpha-2 country code in capitals (`GB`, `US`, `DE`). `/v1/health` reports it as `country` and the launcher's server list shows its flag. Empty (or anything but two capital letters): not reported. | `crates/server/src/main.rs` |
 | `server.idle_exit_s` | f32 | `0.0` | s | ≥ 0.0 | server | live | RC63 (cloud realms that sleep): with no player in the game, no parked body and no link connecting for this long, the server shuts down as `/quit` does (players saved, the shutdown backup) and exits with code 75 so its host can stop the machine. 0: never. | `crates/server/src/main.rs` |
 | `server.max_players` | u32 | `100` |  | 1.0 – 1000.0 | server | restart | Most players in the game at once (`--max-players`; parked bodies of dropped links don't count). A join over it is refused with "the server is full"; `/v1/health` reports it as the server's capacity. | `crates/server/src/main.rs` |
 | `server.panic_resume_max` | u32 | `3` |  | 1.0 – 100.0 | server | restart | Caught frame panics allowed within 60 s: the server reports each one, saves and keeps running; one more and it saves and stops instead (`OPENHL_SERVER_PANIC_RESUME=0`: stop at the first). | `crates/server/src/main.rs` |

@@ -17,6 +17,15 @@ cannot see or control it.
 - **Plugins:** they can read chat and gameplay data and store data about characters. Install only
   plugins you trust, and grant only the capabilities they need.
 
+## What your server answers for players
+
+- `GET /v1/me/summary`: a signed-in player's own characters (name, house, year, level, gold, time
+  played, last seen), to that player only. Their launcher shows it on your server's page.
+- `POST /v1/attest`, `GET /v1/attest/<code>`: a signed-in player can ask for a one-time code (5
+  minutes, kept in memory only) that tells whoever reads it once whether that account has played on
+  your server and for how long, with no name or id. The OpenHL directory reads it when that player
+  reports your server or shows their characters on the website.
+
 ## Tell your players
 
 Before people join, tell them in your server listing or rules:

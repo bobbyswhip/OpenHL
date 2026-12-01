@@ -2475,7 +2475,7 @@ pub fn run_headless(args: crate::play::PlayArgs) -> anyhow::Result<()> {
     // `--character`: a headless bot wears its saved look like a windowed client does (it used to
     // ignore the flag, so every bot was the server's default student; trailer f10 / d5).
     if let Some(name) = args.character.as_deref() {
-        let look = crate::appearance::load_character(name)?;
+        let look = crate::appearance::load_character_arg(name)?;
         app.insert_resource(crate::appearance::LocalAppearance(look)).add_systems(Update, crate::appearance::send_appearance);
     }
     app.insert_resource(HeadlessExit { after: args.exit_after }).add_systems(Update, headless_exit);

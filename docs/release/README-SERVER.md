@@ -80,7 +80,8 @@ the built-in default, then `server.toml` `[properties]`, then plugins, then the 
 ## Your server in the players' server browser
 
 The launcher's Play tab shows your server's name (`OPENHL_SERVER_NAME`), player count, ping and
-version. To add a description, tags, rules, the plugins you run and a banner, put a
+version. Set the property `server.country` to your country's two-letter code (`server.toml`:
+`[properties]` `server.country = "GB"`) and the list shows its flag. To add a description, tags, rules, the plugins you run and a banner, put a
 `listing.json` next to the database (`%LOCALAPPDATA%\OpenHL\server\listing.json`, or set
 `OPENHL_SERVER_LISTING` to its path). Every field is optional:
 
@@ -94,7 +95,8 @@ version. To add a description, tags, rules, the plugins you run and a banner, pu
 }
 ```
 
-The banner is a PNG or JPEG next to `listing.json`, at most 700 KB. Players see it at a 32:9
+The banner is a PNG next to `listing.json`, at most 700 KB and 2048 pixels per side (launchers
+show no other format). Players see it at a 32:9
 crop (1280 x 360 or larger works well); keep important art away from the edges. It is read when
 the server starts. The server also lists the names of players in the game (`GET /v1/players`),
 which the launcher's Friends tab uses to show who is playing where.

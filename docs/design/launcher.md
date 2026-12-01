@@ -40,7 +40,9 @@ player's flow:
 - **Main** (`menu::main_menu`): HL's own menu buttons (`menu_button`, one width, `spawn_sized`),
   floating on the backdrop (no panel). Nothing else: no news, balance, profile chip or tabs.
 - **Account** (`hl_screens::account`, themed stand-in `menu::account_themed`): title (Create
-  account / Sign in / Sign in to <server>), Username, Password, one primary button, the switch
+  account / Sign in / Sign in to <server address>: a community server is named by its address,
+  with its host-chosen name quoted on one line under it, "community server with its own
+  accounts"), Username, Password, one primary button, the switch
   (Sign in <-> Create account), Forgot password (sign-in only), Quit (first run) or Back. No server
   field: it signs in to the realm PLAY picks. Enter moves Username -> Password -> submit.
 - **Servers** (the v2 browser, `shell::play`): a header (title + Back), realms first, "This PC"
@@ -91,8 +93,9 @@ didn't wake up." [Try again]; "<realm>'s certificate changed." [Trust it] (one c
 fingerprint shown and presses PLAY again; `OPENHL_TRUST_CONFIRM=1` = RC66's confirm popup; a realm whose
 HTTPS directory entry lists the same `cert` is re-pinned without asking); sign-in errors show on the account screen ("Invalid username or password.").
 
-**Remembered sign-ins** (`net::account::Sessions`, `<home>/session.json`): one refresh token per
-server (never a password), written on sign-in, re-written on every rotation (the server rotates
+**Remembered sign-ins** (`net::account::Sessions`, `<home>/session.json`, sealed with Windows DPAPI
+for the current user by `net::protect`; an older plain file is sealed on first load, one that can't
+be opened is dropped): one refresh token per server (never a password), written on sign-in, re-written on every rotation (the server rotates
 refresh tokens and revokes every session when an old one is replayed), removed on Sign out or when
 the server refuses it (401 -> "Sign in again." on the account screen). `OPENHL_REMEMBER_SESSION=0`
 turns it off. Accounts are per server: each realm has its own store, so a second realm asks for a
@@ -141,6 +144,56 @@ PLAY always goes to the realm, and This PC / offline live only in Servers.
 - **Menu smoothness**: the GI bake under the menus gets 6 ms a frame in row waves (it ran 30 ms +
   a whole slice: ~18 s of 60-110 ms frames once the world's initial set was in), and its 106 MB
   cache is read and written off the main thread. Switches: docs/properties/env-escapes.md "rc83".
+
+### Community servers, server pages and links (2026-12-01)
+
+The realms service is also the community directory (docs/design/server-directory.md;
+`launcher/directory.rs`). Same off switches as the realms (`OPENHL_REALMS=0`, an empty URL);
+`OPENHL_COMMUNITY=0` hides only the community list.
+
+- **List.** `GET /v1/servers` is fetched with each Refresh. Its servers follow the realms and the
+  player's own (one row per address: a realm, a saved or a removed server wins), under a
+  COMMUNITY header, in their own section whatever the sort. Only `id`, `name`, `addr` and
+  `country` are used; names are cleaned again (control and bidi characters, 48 characters). Each
+  server is checked by this PC exactly like a saved one: its `/v1/health`, its certificate pinned
+  on first use (the listed `cert` is never trusted for a community server; a changed one shows
+  "Certificate changed"), another protocol shows "Different version". A failing directory leaves
+  the section empty; nothing else changes. At most 100 rows.
+- **Flags and ping.** Every row shows a flag (`launcher/flags.rs`, `assets/flags/<cc>.png`; the
+  directory's country, else the server's own `/v1/health` `country`, from its `server.country`;
+  unknown: a blank plate) and its ping: the TCP connect time of this PC's `/v1/health` request to
+  the server (one round trip; every request is a fresh connection, so there is no warm one to
+  time), refreshed with each check (every 8 s while the list is open); "-" until one answers.
+- **Server page.** A row opens the server's page (`shell::server_page`): Back, flag, name, country,
+  state and players, ping, version, address; Play first, Favourite, Forget certificate, Remove;
+  the host's description, tags, rules and plugins. "Your characters here" (name, house, year,
+  level, Galleons, time played, last seen) comes from the server's `GET /v1/me/summary` with a
+  session this PC already has for it (the signed-in one, else the remembered one in
+  `session.json`; `launcher/played.rs`); without one the block is simply absent: viewing never
+  asks for a password. One session job runs at a time (a remembered refresh token is never
+  restored twice at once; a Join waits for it).
+- **Report** is on the page only, and only once the summary shows 10 minutes of play (the
+  directory's bar). Reason (Malware, Steals accounts, Shares game files, Abuse, Other), optional
+  details (500 characters), Send / Cancel. Send gets a one-time play proof from the server
+  (`POST /v1/attest`) and posts `{"server","reason","details","attest"}` to `/v1/reports`: no
+  account name or token. The service's message is shown on a refusal (`not_played` and others).
+  One report per server per session.
+- **List publicly.** A checkbox next to the address field (v3: the button then reads List and
+  lists instead of joining; v2: Add to list also lists). The address goes to `POST /v1/servers`
+  only after this PC's own check of it answers on this version; the result is one line under the row.
+- **Links** (`launcher/link.rs`; the installer registers `openhl://` per user):
+  `openhl://join/<host>:<port>` opens the server's page with Play first;
+  `openhl://server/<host>:<port>` opens the page; `openhl://link/<code>` (8 to 16 of
+  `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, any case) asks "Send your characters and play time to
+  <directory host>?" listing the servers this PC has a session for, and "They will show on the
+  <directory host> account that made this link."; Send collects each one's summary and a play proof
+  and posts them once to `POST /v1/link/<code>`; nothing is sent before Send. A link must be the
+  only argument; anything else, or any other spelling, is "That link isn't a valid OpenHL server
+  link." on the usual first screen. A server link never joins, signs in, trusts a certificate or
+  sends a credential by itself. With OpenHL already open (the GPU lock is held) the second
+  `openhl.exe` writes the canonical link to `<OpenHL home>/join-link.txt` and exits; the open
+  launcher reads it within a second (dropped after 2 minutes; parsed again as untrusted) and comes
+  to the front.
 
 ## Launcher v2 (before RC66; `OPENHL_LAUNCHER_V2=1`)
 
@@ -317,6 +370,9 @@ leaves empty (a server-backed `FriendStore` can fill it later without UI changes
 servers and clients interoperate): `description`, `tags`, `rules`, `plugins`, `banner`
 (true when `GET /v1/banner` serves an image). The host sets them in `listing.json` next to the
 server's database (`OPENHL_SERVER_LISTING` overrides the path; server module `auth::listing`).
+The launcher cleans and caps them on arrival (`ServerInfo::clean`: tags ≤ 16, rules ≤ 32,
+plugins ≤ 64) and shows a banner only if it is a PNG within 700 KB and 2048 px per side, decoded
+with limits (`safe_png`). See [security.md](security.md).
 
 ### Look and motion (2026-10-11, owner: "make the UI alive, animated and magical")
 

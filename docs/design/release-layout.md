@@ -75,7 +75,12 @@ duplicate, or names the installer's own files (`.openhl-setup/`, `openhl-install
    are removed; files the installer never wrote are never touched.
 4. Writes `openhl-install.json` (the manifest it installed), puts the release's installer at
    `<install>/OpenHL-Setup.exe`, creates the Start-menu shortcut (and the desktop one on first
-   install; deleting it keeps it deleted), and registers the per-user uninstall entry.
+   install; deleting it keeps it deleted), registers the per-user uninstall entry, and registers
+   the `openhl://` URL protocol for the current user (website links open the game):
+   `HKCU\Software\Classes\openhl` with the default value `URL:OpenHL`, an empty `URL Protocol`
+   value, and `shell\open\command` = `"<install>\openhl.exe" "%1"` (exactly one quoted exe and one
+   quoted argument; an update re-points it at the current install; uninstall removes the key). The
+   game parses the link itself and strictly (docs/design/launcher.md "Links").
 5. Starts `launch`, unless Hogwarts Legacy wasn't found (it says so; the game asks for the folder).
 
 Install folder: `%LOCALAPPDATA%\Programs\OpenHL` (per-user, no admin). The player's data stays
@@ -88,11 +93,13 @@ Re-running `OpenHL-Setup.exe` is the update. The game's "Update OpenHL" button r
 ### Command line
 
 `OpenHL-Setup.exe [--update] [--uninstall] [--quiet] [--source <base>] [--dir <folder>] [--no-launch]
-[--no-shortcuts] [--start-menu <folder>] [--desktop <folder>] [--reg-key <HKCU subkey>]`
+[--no-shortcuts] [--start-menu <folder>] [--desktop <folder>] [--reg-key <HKCU subkey>] [--classes-key <HKCU subkey>]`
 
 - `--quiet`: no window; progress on stdout; exit code 0 = done.
 - `--source` or `OPENHL_RELEASE_URL`: the `<base>` (else the one built in, `release::DEFAULT_SOURCE`).
-- `--dir`, `--start-menu`, `--desktop`, `--reg-key`: test locations instead of the real ones.
+- `--dir`, `--start-menu`, `--desktop`, `--reg-key`, `--classes-key`: test locations instead of the
+  real ones. With `--reg-key` the `openhl` protocol goes under `<reg-key>\Classes` (never the real
+  `Software\Classes`) unless `--classes-key` names the key to use.
 - `--pack <bundle> --out <folder> [--setup <exe>]`: writes the release assets from a `build-release.ps1` bundle
   (used by `tools/release/release-layout.ps1`).
 

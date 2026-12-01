@@ -1,4 +1,4 @@
 {"realms":[
-  {"id":"1","name":"Hogwarts","addr":"realm1.play.example.app:5000","state":"up","players":12,"capacity":64},
-  {"id":"2","name":"Hogsmeade","addr":"realm2.play.example.app:5000","state":"asleep","players":0,"capacity":64}
+  {"id":"1","name":"Test realm 1 (fixture)","addr":"127.0.0.1:5443","country":"IE","state":"up","players":12,"capacity":64},
+  {"id":"2","name":"Test realm 2 (fixture)","addr":"127.0.0.1:5449","country":"NL","state":"asleep","players":0,"capacity":64}
 ]}

@@ -1,4 +1,4 @@
-//! The Windows side: folders, shortcuts, the per-user uninstall entry, finding Hogwarts Legacy,
+//! The Windows side: folders, shortcuts, the per-user uninstall entry and `openhl://` protocol, finding Hogwarts Legacy,
 //! the installer's own copy, starting the game. Other systems get stubs (only `--pack` runs there).
 
 use std::path::{Path, PathBuf};
@@ -120,6 +120,55 @@ pub fn unregister(key: &str) -> Result<()> {
 
 #[cfg(not(windows))]
 pub fn unregister(_key: &str) -> Result<()> {
+    Ok(())
+}
+
+// ---- The openhl:// URL protocol --------------------------------------------------------------------
+//
+// Per user, under HKCU: `<classes>\openhl` with the default value "URL:OpenHL", an empty
+// `URL Protocol`, and `shell\open\command` = `"<install>\openhl.exe" "%1"`. The game parses the
+// link strictly itself (crates/client/src/launcher/link.rs).
+
+/// Where per-user URL protocols live, under HKEY_CURRENT_USER.
+pub const CLASSES_KEY: &str = r"Software\Classes";
+/// The scheme's subkey.
+pub const SCHEME: &str = "openhl";
+
+/// The scheme's open command: exactly one quoted exe and one quoted `%1`. `None` if the path can't
+/// be quoted safely (a `"` in it; Windows paths can't hold one) or isn't absolute.
+pub fn scheme_command(exe: &Path) -> Option<String> {
+    let s = exe.to_str()?;
+    (exe.is_absolute() && !s.contains('"') && !s.chars().any(char::is_control)).then(|| format!("\"{s}\" \"%1\""))
+}
+
+#[cfg(windows)]
+pub fn register_scheme(classes: &str, exe: &Path) -> Result<()> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    let cmd = scheme_command(exe).with_context(|| format!("can't register {} as the openhl:// handler", exe.display()))?;
+    let key = format!(r"{classes}\{SCHEME}");
+    let hk = RegKey::predef(HKEY_CURRENT_USER);
+    let (k, _) = hk.create_subkey(&key).with_context(|| format!(r"HKCU\{key}"))?;
+    k.set_value("", &"URL:OpenHL")?;
+    k.set_value("URL Protocol", &"")?;
+    let cmd_key = format!(r"{key}\shell\open\command");
+    let (c, _) = hk.create_subkey(&cmd_key).with_context(|| format!(r"HKCU\{cmd_key}"))?;
+    c.set_value("", &cmd)?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn register_scheme(_classes: &str, _exe: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub fn unregister_scheme(classes: &str) -> Result<()> {
+    unregister(&format!(r"{classes}\{SCHEME}"))
+}
+
+#[cfg(not(windows))]
+pub fn unregister_scheme(_classes: &str) -> Result<()> {
     Ok(())
 }
 

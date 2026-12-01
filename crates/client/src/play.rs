@@ -385,7 +385,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
     };
     mat_dirs.extend(props);
     // M4: the avatar catalog builds `--character` and every remote player's replicated look.
-    let look = args.character.as_deref().map(crate::appearance::load_character).transpose()?;
+    let look = args.character.as_deref().map(crate::appearance::load_character_arg).transpose()?;
     let avatar = match crate::appearance::register_sources(app) {
         Ok((plugin, dir)) => {
             // Character textures load whole (never queued behind the world's streaming).

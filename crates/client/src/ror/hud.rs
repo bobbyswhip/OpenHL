@@ -428,7 +428,7 @@ fn refresh(
     let (name, need, recipe, cost) = match state.page {
         Page::Conjure => match kinds.get(state.sel) {
             Some(k) => {
-                let colour = if state.colour != 0 { format!(" · {}", COLOURS[usize::from(state.colour)]) } else { String::new() };
+                let colour = COLOURS.get(usize::from(state.colour)).filter(|_| state.colour != 0).map(|c| format!(" · {c}")).unwrap_or_default();
                 let style = if k.items.len() > 1 { format!(" · {}/{}", state.variant + 1, k.items.len()) } else { String::new() };
                 let recipe = (!sync.known.contains(&k.kind)).then(|| k.recipe.clone()).flatten();
                 (format!("{}{style}{colour}", super::label(&k.kind)), Some(k.moonstone()), recipe, k.budget)
@@ -439,7 +439,8 @@ fn refresh(
             let order = nearest_first(if sync.mine { &sync.items } else { &[] }, feet);
             match order.get(state.obj.min(order.len().saturating_sub(1))) {
                 Some(d) => {
-                    let colour = if d.colour != 0 { format!(" · {}", COLOURS[usize::from(d.colour)]) } else { String::new() };
+                    // A server value: checked access (an unknown colour shows none instead of a panic).
+                    let colour = COLOURS.get(usize::from(d.colour)).filter(|_| d.colour != 0).map(|c| format!(" · {c}")).unwrap_or_default();
                     (format!("{}{colour}", super::label(&d.kind)), None, None, 0)
                 }
                 None => (String::new(), None, None, 0),

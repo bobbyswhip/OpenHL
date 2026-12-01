@@ -51,6 +51,9 @@ bevy = { workspace = true, default-features = true, features = ["png", "jpeg", "
 avian3d.workspace = true
 # Half-precision UVs (vpack.rs, `VertexAttributeValues::Float16x2`). Same crate/version Bevy's mesh uses (no new crate).
 half = { version = "2", default-features = false }
+# Server banners (safe_png.rs): PNG decoded with explicit limits, never `Image::from_buffer`. The
+# version Bevy's image decoder already links (no new crate).
+png = "0.18.1"
 bevy-tnua.workspace = true
 bevy-tnua-avian3d.workspace = true
 bevy_enhanced_input.workspace = true
@@ -102,7 +105,8 @@ sysinfo = { version = "0.38", default-features = false, features = ["system", "d
 
 # Thread priority for the voice transcription thread (below normal; docs/design/M9-voice-chat.md).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader"] }
+# Win32_Security_Cryptography: DPAPI for remembered sign-in tokens (net/protect.rs).
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Security_Cryptography"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 

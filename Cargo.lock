@@ -2929,6 +2929,7 @@ dependencies = [
  "naga",
  "naga_oil",
  "nnnoiseless",
+ "png",
  "profiling",
  "raw-window-handle",
  "rayon",
@@ -6191,8 +6192,6 @@ dependencies = [
 [[package]]
 name = "lightyear_netcode"
 version = "0.30.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60aa8d7222f683e7f6f7a091863004eeea96039de2db868098d006e3bbd3395d"
 dependencies = [
  "aeronet_io",
  "bevy_app",
@@ -6325,8 +6324,6 @@ dependencies = [
 [[package]]
 name = "lightyear_serde"
 version = "0.30.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b9bbdce1b8a377c94eac583e29b02a8bca32ce2afdaa1cbd6ec50e0bd31a87c"
 dependencies = [
  "bevy_derive",
  "bevy_ecs",
@@ -6418,8 +6415,6 @@ dependencies = [
 [[package]]
 name = "lightyear_transport"
 version = "0.30.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40ee899913fd40b1d979286ca40aa3e1c1faff256809881b139f30c8eebcd8df"
 dependencies = [
  "bevy_app",
  "bevy_ecs",
@@ -7663,6 +7658,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
 dependencies = [
  "ttf-parser",
+]
+
+[[package]]
+name = "packs"
+version = "1.0.0"
+dependencies = [
+ "png",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "symphonia-codec-vorbis",
+ "symphonia-core",
+ "toml",
 ]
 
 [[package]]

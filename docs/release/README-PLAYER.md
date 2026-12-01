@@ -132,6 +132,11 @@ confirm, your next log-in trusts the new certificate. **Remove server** takes a 
 (add its address again to bring it back), including "This PC", the entry for a server you host on
 your own computer. **Play offline / host on this PC** on the sign-in screen plays without an account.
 
+Servers anyone has listed show under **Community**, each with its flag and ping; tick **List
+publicly** when you add yours. Click a server for its page: your characters there, and **Report**
+once you have played on it for 10 minutes. **Play** on the website opens OpenHL on that server's
+page; you still press Play and sign in yourself.
+
 If the connection drops, the Disconnected panel says why and offers **Reconnect** (joins the same
 server again), **Server list** (also Esc) and **Quit game**.
 

@@ -172,6 +172,11 @@ impl PropDecl {
         if !kind_ok {
             return Err(format!("{}: expected {}, got {v}", self.key, self.ty));
         }
+        // NaN and infinities pass every min/max comparison: refused outright (they would reach
+        // movement and physics: docs/design/security.md "Floats").
+        if v.as_f64().is_some_and(|x| !x.is_finite()) || matches!(&v, PropValue::ListF(l) if l.iter().any(|x| !x.is_finite())) {
+            return Err(format!("{}: not a finite number", self.key));
+        }
         if let Some(x) = v.as_f64() {
             if !self.meta.min.is_nan() && x < self.meta.min {
                 return Err(format!("{}: {x} is below the minimum {}", self.key, self.meta.min));
@@ -494,6 +499,9 @@ fn put(key: &str, v: Option<&PropValue>) -> Result<(), String> {
 
 /// Client side: applies a server's [`crate::plugin_ui::PropertySync`] entries (unknown keys and
 /// bad values are skipped and returned as messages).
+/// Most entries one [`apply_remote`] call reads (the registry has a few hundred keys).
+pub const MAX_REMOTE_ENTRIES: usize = 4096;
+
 pub fn apply_remote(entries: &[(String, PropValue)], full: bool) -> Vec<String> {
     let mut errs = vec![];
     if full {
@@ -505,8 +513,10 @@ pub fn apply_remote(entries: &[(String, PropValue)], full: bool) -> Vec<String> 
             }
         }
     }
-    for (k, v) in entries {
-        match decl(k).ok_or_else(|| format!("unknown property {k}")).and_then(|d| d.check(v)) {
+    for (k, v) in entries.iter().take(MAX_REMOTE_ENTRIES) {
+        // A server-scope property is never set from the network (it is the server's own).
+        let remote_ok = |d: &PropDecl| if d.meta.scope == Scope::Server { Err(format!("{k}: server-only property")) } else { d.check(v) };
+        match decl(k).ok_or_else(|| format!("unknown property {}", crate::untrusted::log_text(k))).and_then(|d| remote_ok(&d)) {
             Ok(v) => {
                 if let Err(e) = put(k, Some(&v)) {
                     errs.push(e);
@@ -798,6 +808,20 @@ mod tests {
         /// A list.
         #[prop()]
         pub static ANGLES: Vec<f32> = vec![0.0, 60.0];
+    }
+
+    /// F7: NaN / infinities never pass a property check (they slip through min/max), and a
+    /// server-scope key is never set from the network.
+    #[test]
+    fn non_finite_and_server_only_values_are_refused() {
+        register();
+        let d = decl("ztest.secs").unwrap();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(d.check(&PropValue::Float(bad)).is_err(), "{bad}");
+        }
+        assert!(decl("ztest.angles").unwrap().check(&PropValue::ListF(vec![1.0, f64::NAN])).is_err());
+        let errs = apply_remote(&[("ztest.secs".into(), PropValue::Float(3.0))], false);
+        assert!(errs.iter().any(|e| e.contains("server-only")), "{errs:?}");
     }
 
     #[test]

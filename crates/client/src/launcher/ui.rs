@@ -38,6 +38,9 @@ use crate::{
     ui_theme::{self, FontRole, UiTheme},
 };
 
+/// Most characters taken from a server's list (accounts have at most 5 slots).
+const MAX_LISTED_CHARACTERS: usize = 16;
+
 // ---------------------------------------------------------------------------
 // State
 // ---------------------------------------------------------------------------
@@ -62,6 +65,8 @@ pub(super) enum Focus {
     Search,
     Direct,
     AddFriend,
+    /// The Report dialog's details.
+    ReportDetails,
 }
 
 /// M11: which account form the login screen shows.
@@ -270,7 +275,7 @@ impl LauncherState {
 
     fn build(screen: Screen, settings: super::Settings, test: Option<TestMode>) -> Self {
         let characters = crate::appearance::list_characters();
-        let want = std::env::var(super::SELECT_CHAR_ENV).ok().or_else(|| settings.last_character.clone());
+        let want = std::env::var(super::SELECT_CHAR_ENV).ok().or_else(|| settings.last_character.clone()).and_then(|n| crate::appearance::checked_name(&n, "launcher: the remembered character"));
         let char_sel = want.and_then(|n| characters.iter().position(|c| *c == n)).unwrap_or(0);
         let account_mode = settings.account_login;
         LauncherState {
@@ -359,12 +364,20 @@ impl LauncherState {
     }
 
     /// Adopts the account's character list (keeping the selection by name).
+    /// Every name is checked on arrival ([`crate::appearance::checked_name`]): one the name rule
+    /// would not have produced is hidden with a log line, never repaired (a name is also a file
+    /// name: docs/design/security.md).
     fn set_account_characters(&mut self, list: CharacterList) {
         let keep = self.pending_select.take().or_else(|| self.selected_character()).or_else(|| self.settings.last_character.clone());
         let Some(acct) = self.account.as_mut() else { return };
         acct.slots = list.slots.max(shared::account::FREE_CHARACTER_SLOTS);
         acct.membership = list.membership_slots;
-        acct.looks = list.characters.into_iter().map(|c| (c.name, c.appearance)).collect();
+        acct.looks = list
+            .characters
+            .into_iter()
+            .take(MAX_LISTED_CHARACTERS)
+            .filter_map(|c| Some((crate::appearance::checked_name(&c.name, "launcher: the server's character list")?, c.appearance)))
+            .collect();
         let mut names: Vec<String> = acct.looks.keys().cloned().collect();
         names.sort();
         if !list.imported {
@@ -374,6 +387,25 @@ impl LauncherState {
         self.characters = names;
         self.look_dirty = !self.characters.is_empty();
         self.dirty = true;
+    }
+
+    /// Points the account screen at `t` (F4, docs/design/security.md). Nothing typed or
+    /// remembered for another server is offered: a new server clears the password, recovery
+    /// fields and a pending typed sign-in, and the username is the one remembered for THIS server
+    /// (its saved session; for a realm, the realms' remembered username), else empty. The
+    /// host-chosen name is cleaned on the way in.
+    pub(super) fn set_account_target(&mut self, mut t: AccountTarget) {
+        t.name = shared::untrusted::display_text(&t.name, super::directory::NAME_MAX);
+        let same = self.account_target.as_ref().is_some_and(|o| super::servers::key(&o.addr) == super::servers::key(&t.addr));
+        if !same {
+            self.password.clear();
+            self.recovery_typed.clear();
+            self.new_password.clear();
+            self.pending_cred = None;
+            let saved = crate::net::account::Sessions::load().get_in(&t.addr, self.directory_of(&t.addr).as_deref()).map(|s| s.account.clone());
+            self.login_name = saved.or_else(|| if t.realm { self.settings.account_user.clone() } else { None }).unwrap_or_default();
+        }
+        self.account_target = Some(t);
     }
 
     /// M8: the creator saved `name` locally; upload it to the account (create or re-dress).
@@ -405,6 +437,10 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
     }
     if state.screen == Screen::Servers {
         state.servers.recheck_if_due();
+        if state.servers.page.is_some() {
+            let current = state.account.as_ref().map(|a| a.session.clone());
+            state.servers.want_summary(current);
+        }
     }
     // RC63: a realm waking for a join (`launcher::realms`): the countdown, then the join or the give-up.
     let eta = state.servers.waking.as_ref().map(|w| w.addr.clone()).and_then(|a| state.servers.wake_eta(&a));
@@ -435,7 +471,11 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
             session.set_directory(state.directory_of(&session.server).as_deref());
             session.remember();
             state.login_name = session.account();
-            state.settings.account_user = Some(session.account());
+            // The remembered username pre-fills realm sign-ins only: a community server's
+            // username is never offered on another server's form (F4).
+            if state.directory_of(&session.server).is_some() {
+                state.settings.account_user = Some(session.account());
+            }
             state.settings.account_login = true;
             let _ = state.settings.save();
             state.account = Some(AccountState { session, looks: HashMap::new(), import_offer: vec![], slots: shared::account::FREE_CHARACTER_SLOTS, membership: 0 });
@@ -464,7 +504,7 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
                 run_flow(&mut state, todo);
             } else if let Some(addr) = state.join_after.take() {
                 let name = state.servers.entries.iter().find(|e| super::servers::key(&e.addr) == super::servers::key(&addr)).map_or(addr.clone(), |e| e.name.clone());
-                state.account_target = Some(AccountTarget { addr, name, realm: false });
+                state.set_account_target(AccountTarget { addr, name, realm: false });
                 state.screen = Screen::Login;
             }
             state.sign_in = true;
@@ -519,7 +559,10 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
             state.status = match (r.imported.len(), r.skipped.len()) {
                 (0, 0) => String::new(),
                 (n, 0) => format!("Imported {n} character(s)."),
-                (n, s) => format!("Imported {n}; skipped {s}: {}", r.skipped.iter().map(|(n, why)| format!("{n} ({why})")).collect::<Vec<_>>().join(", ")),
+                (n, s) => format!(
+                    "Imported {n}; skipped {s}: {}",
+                    r.skipped.iter().take(8).map(|(n, why)| format!("{} ({})", shared::untrusted::display_text(n, 24), shared::untrusted::display_text(why, 80))).collect::<Vec<_>>().join(", ")
+                ),
             };
         }
         JobDone::CertChanged(server, got, msg) => {
@@ -576,6 +619,54 @@ impl LauncherState {
     }
 }
 
+impl LauncherState {
+    /// An `openhl://` link (`super::link`): a server link opens that server's page (checked like
+    /// any other; nothing more until the player presses Play), a character link its confirmation
+    /// (nothing sent before Send). An invalid link: the launcher as usual, with one line.
+    pub fn open_link(&mut self, start: super::link::Start) {
+        match start {
+            super::link::Start::Join(ref addr) | super::link::Start::Server(ref addr) => {
+                let play = matches!(start, super::link::Start::Join(_));
+                info!("launcher: a link opened {addr}'s page");
+                clear_transient(self);
+                self.screen = Screen::Servers;
+                self.servers.refresh();
+                let i = self.servers.link_entry(addr);
+                self.servers.open_page(i, play);
+            }
+            super::link::Start::Link(code) => {
+                info!("launcher: a character link asks to be confirmed");
+                let current = self.account.as_ref().map(|a| a.session.server.clone());
+                self.servers.open_link_form(code, current.as_deref());
+            }
+            super::link::Start::Invalid => {
+                warn!("launcher: ignored an invalid join link");
+                self.status = super::link::INVALID.into();
+            }
+        }
+        self.dirty = true;
+    }
+}
+
+/// A join link a second `openhl.exe` handed over (`super::link::take_handoff`), looked for once a
+/// second: opened as if this launcher had been started with it, and the window brought forward.
+pub(super) fn link_handoff(mut state: ResMut<LauncherState>, mut windows: Query<&mut Window>, time: Res<Time<Real>>, mut next: Local<f32>) {
+    let now = time.elapsed_secs();
+    if now < *next {
+        return;
+    }
+    *next = now + 1.0;
+    if state.test.is_some() || state.job.is_some() || state.flow.machine.phase.busy() {
+        return;
+    }
+    let Some(start) = super::link::take_handoff() else { return };
+    state.open_link(start);
+    for mut w in &mut windows {
+        w.set_minimized(false);
+        w.focused = true;
+    }
+}
+
 /// PLAY's "Trust it" pins the realm's new certificate in one click (`OPENHL_TRUST_CONFIRM=1`: ask
 /// again in a confirmation first, as RC66 did).
 fn trust_in_one_step() -> bool {
@@ -598,7 +689,7 @@ fn flow_tick(state: &mut LauncherState) {
         match state.flow.machine.phase.clone() {
             Phase::NeedAccount { addr, name } => {
                 info!("launcher: {name} needs a sign-in");
-                state.account_target = Some(AccountTarget { addr, name, realm: true });
+                state.set_account_target(AccountTarget { addr, name, realm: true });
                 state.sign_in = state.settings.account_user.is_some();
                 state.focus = Focus::Login;
                 state.screen = Screen::Login;
@@ -807,12 +898,16 @@ pub(super) fn keyboard(mut chars: MessageReader<KeyboardInput>, keys: Res<Button
         state.dirty = true;
         return;
     }
-    const MAX_LEN: usize = 260;
+    let max_len = if focus == Focus::ReportDetails { super::directory::DETAILS_MAX } else { 260 };
     let mut changed = false;
     let mut submit = false;
     let mut tab = false;
     {
         let target: &mut String = match focus {
+            Focus::ReportDetails => match state.servers.report.as_mut() {
+                Some(r) => &mut r.details,
+                None => return,
+            },
             Focus::FolderPath => &mut state.folder_typed,
             Focus::Login => &mut state.login_name,
             Focus::Server => &mut state.settings.server_addr,
@@ -830,14 +925,14 @@ pub(super) fn keyboard(mut chars: MessageReader<KeyboardInput>, keys: Res<Button
             match k {
                 Key::Character(s) => {
                     for ch in s.chars().filter(|c| !c.is_control()) {
-                        if target.chars().count() < MAX_LEN {
+                        if target.chars().count() < max_len {
                             target.push(ch);
                             changed = true;
                         }
                     }
                 }
                 Key::Space => {
-                    if target.chars().count() < MAX_LEN {
+                    if target.chars().count() < max_len {
                         target.push(' ');
                         changed = true;
                     }
@@ -894,6 +989,7 @@ pub(super) fn keyboard(mut chars: MessageReader<KeyboardInput>, keys: Res<Button
             Focus::Search => state.focus = Focus::None,
             Focus::Direct => run(&Act::DirectConnect, &mut state),
             Focus::AddFriend => run(&Act::AddFriend, &mut state),
+            Focus::ReportDetails => run(&Act::SendReport, &mut state),
             Focus::Server | Focus::None => {
                 state.focus = Focus::None;
                 let _ = state.settings.save();
@@ -987,6 +1083,20 @@ pub(super) enum Act {
     FocusDirect,
     DirectConnect,
     AddDirect,
+    /// "List publicly" next to the address field.
+    TogglePublic,
+    /// The selected server's Report dialog: open, a reason, the details field, Send, close.
+    Report,
+    ReportReason(super::directory::Reason),
+    FocusReportDetails,
+    SendReport,
+    CloseReport,
+    /// A server list row: that server's page; its Back.
+    OpenServer(usize),
+    ClosePage,
+    /// The character link confirmation's Send and Cancel / Done.
+    SendLink,
+    CloseLink,
     ToggleFavourite,
     SelectFriend(usize),
     FocusAddFriend,
@@ -1188,11 +1298,11 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         }
         Act::EditCharacter => {
             state.confirm_delete = false;
-            if let Some(name) = state.selected_character() {
+            if let Some((name, valid)) = state.selected_character().and_then(|n| crate::appearance::CharName::parse(&n).ok().map(|v| (n, v))) {
                 // M8: the creator edits a local file; an account character without one gets
                 // its server copy written there first (the local folder is the creator's cache).
                 if state.account.is_some()
-                    && !crate::appearance::character_path(&name).is_file()
+                    && !crate::appearance::character_path(&valid).is_file()
                     && let Ok(look) = state.selected_look()
                 {
                     let _ = crate::appearance::save_character(&name, &look);
@@ -1348,6 +1458,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         }
         Act::Tab(screen) => {
             state.server_confirm = None;
+            state.servers.report = None;
             state.focus = Focus::None;
             state.capture = None;
             state.confirm_delete = false;
@@ -1397,6 +1508,21 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                         if let Ok(i) = state.servers.direct_entry(&typed) {
                             state.servers.selected = i;
                         }
+                        if state.servers.list_publicly {
+                            state.servers.request_listing(&typed);
+                        }
+                    }
+                    Err(e) => state.status = e,
+                }
+            } else if state.v3 && state.servers.list_publicly && state.servers.directory_on() {
+                // v3: with "List publicly" on, the address button lists the server (selected, not joined).
+                match state.servers.direct_entry(&typed) {
+                    Ok(_) => {
+                        state.servers.picked = true;
+                        state.servers.direct.clear();
+                        state.focus = Focus::None;
+                        state.status.clear();
+                        state.servers.request_listing(&typed);
                     }
                     Err(e) => state.status = e,
                 }
@@ -1409,6 +1535,51 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                     Err(e) => state.status = e,
                 }
             }
+        }
+        Act::TogglePublic => {
+            state.servers.list_publicly = !state.servers.list_publicly;
+            state.servers.listing_line = None;
+        }
+        Act::Report => {
+            let i = state.servers.selected;
+            state.focus = Focus::None;
+            state.status.clear();
+            state.servers.open_report(i);
+        }
+        Act::ReportReason(r) => {
+            if let Some(f) = state.servers.report.as_mut().filter(|f| f.stage != super::directory::ReportStage::Sending) {
+                f.reason = Some(*r);
+                if matches!(f.stage, super::directory::ReportStage::Failed(_)) {
+                    f.stage = super::directory::ReportStage::Editing;
+                }
+            }
+        }
+        Act::FocusReportDetails => state.focus = Focus::ReportDetails,
+        Act::SendReport => {
+            state.focus = Focus::None;
+            let current = state.account.as_ref().map(|a| a.session.clone());
+            state.servers.send_report(current);
+        }
+        Act::OpenServer(i) => {
+            state.status.clear();
+            state.servers.open_page(*i, false);
+        }
+        Act::ClosePage => {
+            state.status.clear();
+            state.servers.close_page();
+        }
+        Act::SendLink => {
+            let current = state.account.as_ref().map(|a| a.session.clone());
+            state.servers.send_link(current);
+        }
+        Act::CloseLink => {
+            if !state.servers.link_form.as_ref().is_some_and(|f| f.stage == super::directory::ReportStage::Sending) {
+                state.servers.link_form = None;
+            }
+        }
+        Act::CloseReport => {
+            state.focus = Focus::None;
+            state.servers.report = None;
         }
         Act::ToggleFavourite => {
             if let Some(e) = state.servers.entries.get(state.servers.selected) {
@@ -1543,6 +1714,10 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 state.flow.cancel();
             }
         }
+        Act::Back if state.screen == Screen::Servers && state.servers.page.is_some() => {
+            state.status.clear();
+            state.servers.close_page();
+        }
         Act::Back => {
             if state.screen == Screen::Login && state.account_target.as_ref().is_some_and(|t| !t.realm) {
                 clear_transient(state);
@@ -1606,6 +1781,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
 /// What any screen change drops: a confirmation, a focused field, a key capture, the status line.
 fn clear_transient(state: &mut LauncherState) {
     state.server_confirm = None;
+    state.servers.report = None;
     state.focus = Focus::None;
     state.capture = None;
     state.confirm_delete = false;
@@ -1653,8 +1829,9 @@ impl LauncherState {
 /// then the local creator-cache copy; dev/offline: the local file only.
 fn delete_character(state: &mut LauncherState, name: &str) {
     state.pending_select = None;
+    let Ok(valid) = crate::appearance::CharName::parse(name) else { return };
     let Some(session) = state.account.as_ref().map(|a| a.session.clone()) else {
-        let _ = std::fs::remove_file(crate::appearance::character_path(name));
+        let _ = std::fs::remove_file(crate::appearance::character_path(&valid));
         state.characters = crate::appearance::list_characters();
         state.char_sel = state.char_sel.min(state.characters.len().saturating_sub(1));
         state.look_dirty = !state.characters.is_empty();
@@ -1670,7 +1847,7 @@ fn delete_character(state: &mut LauncherState, name: &str) {
     let n = name.to_owned();
     state.start_job("Deleting the character...", move || match session.delete_character(&n).and_then(|_| session.characters()) {
         Ok(list) => {
-            let _ = std::fs::remove_file(crate::appearance::character_path(&n));
+            let _ = std::fs::remove_file(crate::appearance::character_path(&valid));
             JobDone::Characters(list)
         }
         Err(e) => JobDone::Failed(e.to_string()),
@@ -1698,8 +1875,9 @@ fn do_rename(state: &mut LauncherState) {
         return;
     }
     state.focus = Focus::None;
+    let (Ok(old_name), Ok(new_name)) = (crate::appearance::CharName::parse(&old), crate::appearance::CharName::parse(&new)) else { return };
     let Some(session) = state.account.as_ref().map(|a| a.session.clone()) else {
-        let (from, to) = (crate::appearance::character_path(&old), crate::appearance::character_path(&new));
+        let (from, to) = (crate::appearance::character_path(&old_name), crate::appearance::character_path(&new_name));
         if to.exists() && !new.eq_ignore_ascii_case(&old) {
             state.status = format!("A character named \"{new}\" already exists.");
             return;
@@ -1731,9 +1909,11 @@ fn do_rename(state: &mut LauncherState) {
 fn renamed_locally(state: &mut LauncherState, old: &str, new: &str) {
     state.renaming = false;
     state.focus = Focus::None;
-    let (from, to) = (crate::appearance::character_path(old), crate::appearance::character_path(new));
-    if from.is_file() && !to.exists() {
-        let _ = std::fs::rename(from, to);
+    if let (Ok(o), Ok(n)) = (crate::appearance::CharName::parse(old), crate::appearance::CharName::parse(new)) {
+        let (from, to) = (crate::appearance::character_path(&o), crate::appearance::character_path(&n));
+        if from.is_file() && !to.exists() {
+            let _ = std::fs::rename(from, to);
+        }
     }
     if state.settings.last_character.as_deref() == Some(old) {
         state.settings.last_character = Some(new.to_owned());
@@ -1832,7 +2012,8 @@ fn join_server_v3(state: &mut LauncherState, i: usize) {
         }
         return;
     }
-    if state.job.is_some() {
+    if state.job.is_some() || state.servers.session_busy() {
+        // (A page summary may be restoring this server's remembered sign-in right now: never two at once.)
         return;
     }
     state.account = None;
@@ -1841,7 +2022,7 @@ fn join_server_v3(state: &mut LauncherState, i: usize) {
         start_restore(state, saved, &addr);
         return;
     }
-    state.account_target = Some(AccountTarget { addr, name: entry.name, realm: false });
+    state.set_account_target(AccountTarget { addr, name: entry.name, realm: false });
     state.sign_in = true;
     state.password.clear();
     state.status.clear();
@@ -1878,10 +2059,16 @@ pub(super) fn escape_back(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<Lau
     if !keys.just_pressed(KeyCode::Escape) || state.focus != Focus::None || state.job.is_some() || state.capture.is_some() {
         return;
     }
-    if state.confirm_delete || state.renaming || state.server_confirm.is_some() {
+    if state.servers.link_form.is_some() && !state.servers.link_form.as_ref().is_some_and(|f| f.stage == super::directory::ReportStage::Sending) {
+        state.servers.link_form = None;
+        state.dirty = true;
+        return;
+    }
+    if state.confirm_delete || state.renaming || state.server_confirm.is_some() || state.servers.report.is_some() {
         state.confirm_delete = false;
         state.renaming = false;
         state.server_confirm = None;
+        state.servers.report = None;
         state.status.clear();
         state.dirty = true;
         return;
@@ -1901,6 +2088,7 @@ pub(super) fn escape_back(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<Lau
     }
     let to = match state.screen {
         // The shell's tabs: Esc goes Home.
+        Screen::Servers if state.servers.page.is_some() => Some(Act::ClosePage),
         Screen::Servers | Screen::Friends | Screen::Profile | Screen::Settings => Some(Act::Tab(Screen::Home)),
         Screen::PlayMenu => Some(Act::BackToServers),
         Screen::Character => Some(Act::Tab(Screen::Home)),
@@ -2282,6 +2470,9 @@ pub(super) fn redraw(
                     server_confirm_themed(&mut commands, panel, &state, &theme, s);
                 }
             }
+            if let Some(f) = &state.servers.report {
+                super::menu::report_modal(&mut commands, &theme, f, state.focus == Focus::ReportDetails, s);
+            }
         }
         Screen::Home => super::shell::home(&mut commands, panel, &state, &theme, inner, s),
         Screen::Friends => super::shell::friends(&mut commands, panel, &state, &theme, inner, s),
@@ -2296,6 +2487,9 @@ pub(super) fn redraw(
         }
         Screen::PlayMenu => play_screen(&mut commands, panel, &state, &theme, s),
         Screen::Settings => super::shell::settings(&mut commands, panel, &state, &theme, inner, s),
+    }
+    if let Some(f) = &state.servers.link_form {
+        super::menu::link_modal(&mut commands, &theme, f, s);
     }
 }
 

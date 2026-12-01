@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# cargo-fuzz targets for the packs validator. Its own workspace (the empty [workspace] table), so
+# normal builds of OpenHL never see it. How to run: crates/packs/README.md.
+[package]
+name = "packs-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+packs = { path = "..", features = ["host"] }
+
+[workspace]
+
+[[bin]]
+name = "fuzz_png"
+path = "fuzz_targets/fuzz_png.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ogg"
+path = "fuzz_targets/fuzz_ogg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_glb"
+path = "fuzz_targets/fuzz_glb.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_manifest"
+path = "fuzz_targets/fuzz_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_canonical"
+path = "fuzz_targets/fuzz_canonical.rs"
+test = false
+doc = false
+bench = false

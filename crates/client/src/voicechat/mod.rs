@@ -302,6 +302,8 @@ struct VoiceStats {
     window_start: f32,
     sent: u32,
     stale_dropped: u32,
+    /// Frames from the server that our encoder could not have made (dropped before decoding).
+    invalid: u32,
     received: HashMap<u64, u32>,
     last_jitter: HashMap<u64, jitter::JitterStats>,
 }
@@ -697,6 +699,10 @@ fn remove_speaker(vc: &mut VoiceChat, id: u64) {
     vc.playout(PlayoutCmd::Remove { id });
 }
 
+/// Most remote speakers with a decoder at once (a hostile server can't make the client allocate
+/// a decoder and track per made-up speaker id; voice reaches 40 m, so real crowds stay far below).
+const MAX_SPEAKERS: usize = 32;
+
 /// Server frames → the playout thread.
 fn receive_frames(
     mut vc: ResMut<VoiceChat>,
@@ -707,7 +713,17 @@ fn receive_frames(
     let Ok(mut rx) = client.single_mut() else { return };
     let frames: Vec<VoiceDown> = rx.receive().collect();
     for f in frames {
+        // docs/design/security.md "Voice frames": only frames our encoder makes reach the
+        // (memory-unsafe) decoder, only from a player the server replicated, and at most
+        // MAX_SPEAKERS decoders at once.
+        if !shared::voice::valid_frame(&f.opus) {
+            vc.stats.invalid += 1;
+            continue;
+        }
         let ent = vc.speakers.get(&f.speaker).copied();
+        if ent.is_none() || (!vc.known.contains(&f.speaker) && vc.known.len() >= MAX_SPEAKERS) {
+            continue;
+        }
         let view = ent.and_then(|e| views.get(e).ok());
         // Locally muted (a mute the server hasn't applied yet): drop.
         if view.and_then(|(_, n)| n).is_some_and(|n| prefs.is_muted(&n.0)) {
@@ -957,7 +973,7 @@ fn log_stats(mut vc: ResMut<VoiceChat>, time: Res<Time<Real>>, names: Query<&Pla
     let cap = &vc.capture;
     let status = cap.status.lock().unwrap().clone();
     info!(
-        "voice stats: mic {} | {} xruns | mode {} | level {:.1} dBFS | transmitting {} | sent {} frames ({:.1}/s), {} stale dropped",
+        "voice stats: mic {} | {} xruns | mode {} | level {:.1} dBFS | transmitting {} | sent {} frames ({:.1}/s), {} stale dropped, {} invalid received",
         status.error.as_deref().map_or_else(|| status.device.clone().unwrap_or_else(|| "not open".into()), |e| format!("ERROR {e}")),
         status.xruns,
         cap.mode().label(),
@@ -966,6 +982,7 @@ fn log_stats(mut vc: ResMut<VoiceChat>, time: Res<Time<Real>>, names: Query<&Pla
         vc.stats.sent,
         vc.stats.sent as f32 / dt,
         vc.stats.stale_dropped,
+        vc.stats.invalid,
     );
     let infos: Vec<(u64, playout::SpeakerInfo)> = {
         let mut g = vc.playout.speakers.lock().unwrap();
@@ -997,6 +1014,7 @@ fn log_stats(mut vc: ResMut<VoiceChat>, time: Res<Time<Real>>, names: Query<&Pla
     }
     vc.stats.sent = 0;
     vc.stats.stale_dropped = 0;
+    vc.stats.invalid = 0;
     vc.stats.window_start = now;
 }
 

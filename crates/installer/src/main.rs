@@ -20,6 +20,7 @@ use anyhow::{Context, Result, bail};
 
 const USAGE: &str = "usage: OpenHL-Setup.exe [--update] [--uninstall] [--quiet] [--source <url>] [--dir <folder>]
                         [--no-launch] [--no-shortcuts] [--start-menu <folder>] [--desktop <folder>] [--reg-key <HKCU subkey>]
+                        [--classes-key <HKCU subkey>]
        OpenHL-Setup.exe --pack <bundle folder> --out <folder> [--setup <exe>]
 See docs/design/release-layout.md.";
 
@@ -35,6 +36,7 @@ struct Args {
     start_menu: Option<PathBuf>,
     desktop: Option<PathBuf>,
     reg_key: Option<String>,
+    classes_key: Option<String>,
     pack: Option<PathBuf>,
     out: Option<PathBuf>,
     setup: Option<PathBuf>,
@@ -55,6 +57,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--start-menu" => a.start_menu = Some(value()?.into()),
             "--desktop" => a.desktop = Some(value()?.into()),
             "--reg-key" => a.reg_key = Some(value()?),
+            "--classes-key" => a.classes_key = Some(value()?),
             "--pack" => a.pack = Some(value()?.into()),
             "--out" => a.out = Some(value()?.into()),
             "--setup" => a.setup = Some(value()?.into()),
@@ -85,12 +88,20 @@ fn options(a: &Args) -> Result<app::Options> {
     if a.reg_key.is_some() {
         o.reg_key = a.reg_key.clone();
     }
+    // A test run (`--reg-key`) never touches the real `Software\Classes`: the protocol goes under
+    // `<reg-key>\Classes`, unless `--classes-key` names a place.
+    o.classes_key = scheme_key(a.classes_key.as_deref(), a.reg_key.as_deref()).or(o.classes_key);
     o.launch = !a.no_launch;
     if a.update {
         // Started by the game, which is closing: give it time.
         o.wait = Duration::from_secs(30);
     }
     Ok(o)
+}
+
+/// Where the `openhl://` protocol goes: `--classes-key`, else `<--reg-key>\Classes`, else (`None`) the real one.
+fn scheme_key(classes: Option<&str>, reg: Option<&str>) -> Option<String> {
+    classes.map(str::to_owned).or_else(|| reg.map(|r| format!(r"{}\Classes", r.trim_end_matches('\\'))))
 }
 
 fn main() {
@@ -188,6 +199,15 @@ mod tests {
         assert!(a.quiet && a.no_launch && a.dir.as_deref() == Some(std::path::Path::new("x")) && a.reg_key.as_deref() == Some("Software\\T"));
         assert!(parse(["--dir"].iter().map(|s| s.to_string())).is_err());
         assert!(parse(["--bogus"].iter().map(|s| s.to_string())).is_err());
+        assert_eq!(scheme_key(None, Some(r"Software\T")).as_deref(), Some(r"Software\T\Classes"), "a test run stays out of Software\\Classes");
+        assert_eq!(scheme_key(Some(r"Software\C"), Some(r"Software\T")).as_deref(), Some(r"Software\C"));
+        assert_eq!(scheme_key(None, None), None);
+        if let Ok(o) = options(&parse(["--reg-key", r"Software\T"].iter().map(|s| s.to_string())).unwrap()) {
+            assert_eq!(o.classes_key.as_deref(), Some(r"Software\T\Classes"));
+        }
+        if let Ok(o) = options(&Args::default()) {
+            assert_eq!(o.classes_key.as_deref(), Some(platform::CLASSES_KEY));
+        }
         let o = options(&parse(["--no-shortcuts", "--update"].iter().map(|s| s.to_string())).unwrap());
         if let Ok(o) = o {
             assert!(o.start_menu.is_none() && o.desktop.is_none() && o.wait >= Duration::from_secs(30));

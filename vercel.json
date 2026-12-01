@@ -1,0 +1,35 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "node site/build.mjs",
+  "outputDirectory": "site/out",
+  "cleanUrls": false,
+  "trailingSlash": true,
+  "build": {
+    "env": {
+      "OPENHL_SERVICE": "https://api.openhl.app",
+      "OPENHL_RELEASES_URL": "https://github.com/bobbyswhip/OpenHL/releases"
+    }
+  },
+  "headers": [
+    {
+      "source": "/(.*)\\.md",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/markdown; charset=utf-8"
+        }
+      ]
+    },
+    {
+      "source": "/llms.txt",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/markdown; charset=utf-8"
+        }
+      ]
+    }
+  ]
+}

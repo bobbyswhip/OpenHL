@@ -19,6 +19,8 @@
 //!   login backoff ([`limit`]).
 //! - **Logs** name accounts and peers, never passwords, tokens or hashes.
 
+// Play proofs for the OpenHL directory (`/v1/attest`).
+pub mod attest;
 pub mod http;
 pub mod limit;
 pub mod listing;
@@ -250,6 +252,8 @@ pub struct AuthContext {
     pub limits: Arc<limit::Limits>,
     /// What /v1/health tells the front-end's server list (name, players, capacity).
     pub status: ServerStatus,
+    /// Live play-proof codes (`/v1/attest`).
+    pub attests: attest::Attests,
 }
 
 /// Live numbers for the server list (/v1/health): the game loop keeps `players` current.

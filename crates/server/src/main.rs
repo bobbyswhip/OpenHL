@@ -948,6 +948,7 @@ fn main() {
                 issued: issued.clone(),
                 limits: Arc::new(auth::limit::Limits::default()),
                 status: status.clone(),
+                attests: Default::default(),
             };
             Ok((auth::http::start(ctx, tls.config.clone(), auth_addr)?, tls))
         })();
@@ -1584,6 +1585,11 @@ pub mod server_tuning {
         /// shutdown backup) and exits with code 75 so its host can stop the machine. 0: never.
         #[prop(unit = "s", min = 0.0)]
         pub static IDLE_EXIT_S: f32 = 0.0;
+        /// Where this server is: an ISO 3166-1 alpha-2 country code in capitals (`GB`, `US`, `DE`).
+        /// `/v1/health` reports it as `country` and the launcher's server list shows its flag.
+        /// Empty (or anything but two capital letters): not reported.
+        #[prop()]
+        pub static COUNTRY: String = String::new();
     }
 }
 

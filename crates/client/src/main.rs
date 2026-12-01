@@ -343,6 +343,9 @@ mod safety;
 #[cfg(not(target_arch = "wasm32"))]
 mod release;
 mod render;
+// Untrusted PNGs (server banners) decoded with limits (docs/design/security.md).
+#[cfg(not(target_arch = "wasm32"))]
+mod safe_png;
 mod shot;
 // Main-thread stack dump on a long main-world stall (research/mainthread-freeze.md).
 mod stalldump;
@@ -446,6 +449,16 @@ fn run() {
     hw::configure_allocator();
     heaptrace::init();
     let cmd = std::env::args().nth(1);
+    // An `openhl://join/<host>:<port>` link (a website's Play button) is the player launcher with
+    // that server selected (launcher::link; checked strictly there, never run as a command).
+    let link = launcher::link::from_args(&std::env::args().skip(1).collect::<Vec<_>>());
+    let cmd = if link.is_some() { None } else { cmd };
+    if link.is_some() {
+        // Started by Windows from the URL protocol: run from the install folder, as the shortcut does.
+        if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
+            let _ = std::env::set_current_dir(dir);
+        }
+    }
     // Every windowed mode is GPU-heavy: hold the lock for the whole process.
     // No subcommand (or `--launcher-test`) is the player launcher: it opens a
     // window too, same as any other mode below.
@@ -455,7 +468,17 @@ fn run() {
         Some("play") if play::is_headless(&std::env::args().collect::<Vec<_>>()) => None,
         None | Some(_) => {
             release::set_windowed();
-            gpu_lock()
+            match (&link, gpu_lock_or_busy(link.is_none())) {
+                (_, Ok(f)) => f,
+                // OpenHL is already open: the link goes to its launcher, which selects the server.
+                (Some(start), Err(())) => {
+                    if let Err(e) = launcher::link::write_handoff(start) {
+                        eprintln!("join link: couldn't hand it to the open OpenHL ({e})");
+                    }
+                    return;
+                }
+                (None, Err(())) => None,
+            }
         }
     };
     // The world (level/play --world) is converted on demand from the game install by default
@@ -614,12 +637,13 @@ fn run() {
     }
 }
 
-/// Only one game window at a time: waits for an exclusive lock on
+/// Only one game window at a time (`gpu_lock_or_busy`): waits for an exclusive lock on
 /// `<platform data dir>/OpenHL/gpu.lock` (`%LOCALAPPDATA%\OpenHL` on Windows; never moved by
 /// `OPENHL_HOME`). The OS drops it when the process exits (even on a crash), so it can't go
-/// stale. `File::try_lock` is LockFileEx on Windows and flock on Linux/macOS.
+/// stale. `File::try_lock` is LockFileEx on Windows and flock on Linux/macOS. `wait` false (a join
+/// link): `Err(())` at once when another OpenHL window holds it.
 #[cfg(not(target_arch = "wasm32"))]
-fn gpu_lock() -> Option<std::fs::File> {
+fn gpu_lock_or_busy(wait: bool) -> Result<Option<std::fs::File>, ()> {
     use std::fs::{OpenOptions, TryLockError};
     let dir = shared::paths::platform_home().unwrap_or_else(std::env::temp_dir);
     let _ = std::fs::create_dir_all(&dir);
@@ -628,13 +652,14 @@ fn gpu_lock() -> Option<std::fs::File> {
         Ok(f) => f,
         Err(e) => {
             eprintln!("gpu lock: cannot open {} ({e}); continuing without it", path.display());
-            return None;
+            return Ok(None);
         }
     };
     let mut waited = false;
     loop {
         match file.try_lock() {
-            Ok(()) => return Some(file),
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if !wait => return Err(()),
             Err(TryLockError::WouldBlock) => {
                 if !waited {
                     eprintln!("another OpenHL window is open; waiting for it to close...");
@@ -644,7 +669,7 @@ fn gpu_lock() -> Option<std::fs::File> {
             }
             Err(TryLockError::Error(e)) => {
                 eprintln!("gpu lock: {e}; continuing without it");
-                return None;
+                return Ok(None);
             }
         }
     }

@@ -3,7 +3,7 @@
 Please report vulnerabilities privately, never in a public issue.
 
 **Contact:** this repository's Security tab, "Report a vulnerability" (GitHub private
-vulnerability reporting).
+vulnerability reporting), or openhl@agentmail.to.
 
 Include what you found, how to reproduce it, the OpenHL version (`openhl --version`), and whether
 it affects the client, the server or a plugin. Do not include game files, and do not test against

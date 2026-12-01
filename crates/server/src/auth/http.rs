@@ -19,6 +19,9 @@
 //! | GET | /v1/health | - | -> `ServerInfo` (name, players, version, and the host's listing) |
 //! | GET | /v1/players | - | -> `OnlinePlayers` (names in the game; the launcher's friends presence) |
 //! | GET | /v1/banner | - | -> `{ "image": base64 }` (404 without one; `auth::listing`) |
+//! | GET | /v1/me/summary | Bearer | -> `PlaySummary` (the caller's own characters: house, year, level, gold, play time, last seen) |
+//! | POST | /v1/attest | Bearer | `{}` -> `Attest` (a one-time play proof, `auth::attest`) |
+//! | GET | /v1/attest/<code> | - | -> `AttestCheck` (`played`, `played_s`; the code is spent; 404 unknown or expired) |
 
 use std::{
     io::{Read, Write},
@@ -236,16 +239,26 @@ fn route(ctx: &AuthContext, ip: IpAddr, local: Option<SocketAddr>, req: &Request
         ("POST", "/v1/characters/rename") => rename_character(ctx, &authed(ctx, req)?, parse(&req.body)?),
         ("POST", "/v1/import") => import(ctx, &authed(ctx, req)?, parse(&req.body)?),
         ("POST", "/v1/connect") => connect(ctx, &authed(ctx, req)?, local, parse(&req.body)?),
+        ("GET", "/v1/me/summary") => json(&summary(ctx, &authed(ctx, req)?)?),
+        ("POST", "/v1/attest") => attest(ctx, &authed(ctx, req)?),
+        ("GET", p) if p.starts_with("/v1/attest/") => match ctx.attests.take(&p["/v1/attest/".len()..]) {
+            Some((played, played_s)) => json(&shared::account::AttestCheck { played, played_s }),
+            None => Err(err(404, "unknown or expired code")),
+        },
         ("GET", "/v1/health") => {
             let l = &ctx.status.listing;
-            json(&serde_json::json!({ "ok": true, "name": ctx.status.name.as_str(), "players": ctx.status.players.load(std::sync::atomic::Ordering::Relaxed), "capacity": ctx.status.capacity, "protocol": ctx.protocol_id, "version": format!("{} ({})", shared::version::VERSION, shared::version::build_stamp()), "description": l.description, "tags": l.tags, "rules": l.rules, "plugins": l.plugins, "banner": l.banner.is_some() }))
+            let mut v = serde_json::json!({ "ok": true, "name": ctx.status.name.as_str(), "players": ctx.status.players.load(std::sync::atomic::Ordering::Relaxed), "capacity": ctx.status.capacity, "protocol": ctx.protocol_id, "version": format!("{} ({})", shared::version::VERSION, shared::version::build_stamp()), "description": l.description, "tags": l.tags, "rules": l.rules, "plugins": l.plugins, "banner": l.banner.is_some() });
+            if let Some(cc) = country(&crate::server_tuning::COUNTRY.get()) {
+                v["country"] = cc.into();
+            }
+            json(&v)
         }
         ("GET", "/v1/players") => json(&shared::account::OnlinePlayers { names: ctx.status.online_names.lock().map(|n| n.clone()).unwrap_or_default() }),
         ("GET", "/v1/banner") => match listing::banner_reply(&ctx.status.listing) {
             Some(b) => json(&b),
             None => Err(err(404, "this server has no banner")),
         },
-        (_, "/v1/register" | "/v1/login" | "/v1/refresh" | "/v1/logout" | "/v1/password" | "/v1/recover" | "/v1/characters" | "/v1/characters/delete" | "/v1/characters/rename" | "/v1/import" | "/v1/connect" | "/v1/health" | "/v1/players" | "/v1/banner") => Err(err(405, "method not allowed")),
+        (_, "/v1/register" | "/v1/login" | "/v1/refresh" | "/v1/logout" | "/v1/password" | "/v1/recover" | "/v1/characters" | "/v1/characters/delete" | "/v1/characters/rename" | "/v1/import" | "/v1/connect" | "/v1/health" | "/v1/players" | "/v1/banner" | "/v1/me/summary" | "/v1/attest") => Err(err(405, "method not allowed")),
         _ => Err(err(404, "not found")),
     }
 }
@@ -640,4 +653,48 @@ fn connect(ctx: &AuthContext, c: &Claims, local: Option<SocketAddr>, req: Connec
         crate::joinwarm::note_connect(&st.world, st.feet, st.hp);
     }
     json(&ConnectResponse { token: base64::engine::general_purpose::STANDARD.encode(token), character: ch.name })
+}
+
+/// `server.country` as reported: exactly two capital letters (ISO 3166-1 alpha-2), else nothing.
+pub fn country(v: &str) -> Option<String> {
+    let v = v.trim();
+    (v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase())).then(|| v.to_owned())
+}
+
+/// `GET /v1/me/summary`: the caller's own characters, from what the store keeps.
+fn summary(ctx: &AuthContext, c: &Claims) -> Result<shared::account::PlaySummary, (u16, String)> {
+    let a = c.a;
+    let rows = ctx.store.auth_blocking(move |r| r.account_summary(a)).and_then(|r| r).map_err(internal)?;
+    Ok(summary_of(&rows))
+}
+
+/// The summary of these rows (only what the store has; a character never in the world shows its
+/// name and house, no play time or last seen).
+pub fn summary_of(rows: &[crate::store::CharSummaryRow]) -> shared::account::PlaySummary {
+    let characters: Vec<shared::account::CharacterSummary> = rows
+        .iter()
+        .map(|r| shared::account::CharacterSummary {
+            name: r.name.clone(),
+            house: r.house.clone().filter(|h| !h.is_empty()),
+            year: r.year.map(|y| y.clamp(0, 255) as u8),
+            level: r.combat_level.map(|l| l.clamp(0, 255) as u8),
+            gold: r.gold.map(|g| g.max(0) as u64),
+            played_s: if r.placed { r.playtime_s.max(0.0) as u64 } else { 0 },
+            last_seen: r.updated.filter(|_| r.placed).map(shared::account::rfc3339),
+        })
+        .collect();
+    shared::account::PlaySummary { played_s: characters.iter().map(|c| c.played_s).sum(), characters }
+}
+
+/// `POST /v1/attest`: a one-time code proving whether this account has played here
+/// (`CharSummaryRow::played`), for the OpenHL directory to read once.
+fn attest(ctx: &AuthContext, c: &Claims) -> Reply {
+    let a = c.a;
+    let rows = ctx.store.auth_blocking(move |r| r.account_summary(a)).and_then(|r| r).map_err(internal)?;
+    let played = rows.iter().any(crate::store::CharSummaryRow::played);
+    let played_s = summary_of(&rows).played_s;
+    match ctx.attests.issue(a, played, played_s).map_err(internal)? {
+        Some(code) => json(&shared::account::Attest { code, expires_s: super::attest::TTL_S }),
+        None => Err(err(429, "too many play proofs; try again in a few minutes")),
+    }
 }

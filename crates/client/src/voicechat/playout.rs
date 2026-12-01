@@ -133,7 +133,13 @@ struct Speaker {
     jb: JitterBuffer,
     dec: OpusDecoder,
     sink: Sink,
+    /// A decode error silences the speaker until then (a fresh decoder after it): a bad stream is
+    /// not fed to the decoder frame after frame.
+    silenced_until: Option<Instant>,
 }
+
+/// How long a speaker whose frame failed to decode stays silent.
+pub const DECODE_ERROR_HOLD: Duration = Duration::from_secs(10);
 
 pub fn spawn(shared: Arc<PlayoutShared>, rx: Receiver<PlayoutCmd>) {
     let r = std::thread::Builder::new().name("voice-playout".into()).spawn(move || {
@@ -145,12 +151,15 @@ pub fn spawn(shared: Arc<PlayoutShared>, rx: Receiver<PlayoutCmd>) {
                 match rx.try_recv() {
                     Ok(PlayoutCmd::AddSpeaker { id, sink }) => match OpusDecoder::new() {
                         Ok(dec) => {
-                            speakers.insert(id, Speaker { jb: JitterBuffer::default(), dec, sink });
+                            speakers.insert(id, Speaker { jb: JitterBuffer::default(), dec, sink, silenced_until: None });
                         }
                         Err(e) => warn!("voice: decoder for {id:#x}: {e:#}"),
                     },
                     Ok(PlayoutCmd::Packet { id, seq, end, opus }) => {
                         if let Some(s) = speakers.get_mut(&id) {
+                            if s.silenced_until.is_some_and(|t| Instant::now() < t) {
+                                continue;
+                            }
                             s.jb.push(seq, end, opus);
                             new_packets.push(id);
                         }
@@ -202,7 +211,16 @@ pub fn spawn(shared: Arc<PlayoutShared>, rx: Receiver<PlayoutCmd>) {
                             info.decoded += 1;
                             produced = true;
                         }
-                        Err(_) => info.decode_errors += 1,
+                        Err(e) => {
+                            info.decode_errors += 1;
+                            warn!("voice: speaker {id:#x}'s stream failed to decode ({e:#}); silent for {} s", DECODE_ERROR_HOLD.as_secs());
+                            s.silenced_until = Some(Instant::now() + DECODE_ERROR_HOLD);
+                            s.jb = JitterBuffer::default();
+                            if let Ok(d) = OpusDecoder::new() {
+                                s.dec = d;
+                            }
+                            break;
+                        }
                     }
                 }
                 let queued = s.sink.fill();

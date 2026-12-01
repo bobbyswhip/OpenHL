@@ -71,3 +71,6 @@ __pycache__/
 # Source the rules above would drop: Bevy's own lookup textures and ttslab's binaries
 !/vendor/bevy_pbr/src/**/*.ktx2
 !/crates/ttslab/src/bin/
+
+.vercel
+.env*

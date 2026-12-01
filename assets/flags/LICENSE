@@ -1,0 +1,9 @@
+Country flags: unmodified PNG renders (png100px) from hampusborgos/country-flags,
+https://github.com/hampusborgos/country-flags, commit ba2cf4101bf029d2ada26da2f95121de74581a4d.
+
+From that project's README: "The source files were taken from Wikimedia Commons and sometimes
+contributed back (when the country legislation more accurately describes what the flag should look
+like). The flags are not under copyright protection since flags are in public domain (there may be
+other restrictions on how the flag can be used though)."
+
+Files are named by ISO 3166-1 alpha-2 code in lower case (plus eu and xk).

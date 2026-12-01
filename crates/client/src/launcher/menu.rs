@@ -132,6 +132,95 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
 /// A modal over the launcher: a dim scrim, one plain panel with a title, the body lines (the first
 /// can be the big one: a code), and its buttons (the recovery code, Trust it).
 pub(super) fn modal(commands: &mut Commands, theme: &UiTheme, title: &str, big: Option<&str>, body: &str, buttons: &[(&str, Act, bool)], s: f32) {
+    let p = modal_panel(commands, theme, title, s);
+    if let Some(b) = big {
+        commands.spawn((theme.text(b, 30.0 * s, theme.text, FontRole::Header), ChildOf(p)));
+    }
+    commands.spawn((theme.text(body, 16.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
+    modal_buttons(commands, p, buttons, s);
+}
+
+/// A modal's buttons, in one row (HL's menu buttons).
+fn modal_buttons(commands: &mut Commands, p: Entity, buttons: &[(&str, Act, bool)], s: f32) {
+    let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(10.0 * s), margin: UiRect::top(px(6.0 * s)), ..default() }, ChildOf(p))).id();
+    for (label, act, primary) in buttons {
+        let act = act.clone();
+        super::menu_button::spawn(commands, row, label, *primary, false, s, Box::new(move |e| {
+            e.insert(act.clone());
+        }));
+    }
+}
+
+/// The Report dialog over the server list: the five reasons, the details, Send / Cancel; then
+/// one line (sending, the refusal) or, once sent, the confirmation and Done.
+pub(super) fn report_modal(commands: &mut Commands, theme: &UiTheme, f: &super::directory::ReportForm, focused: bool, s: f32) {
+    use super::directory::{Reason, ReportStage};
+    let p = modal_panel(commands, theme, &format!("Report {}", f.name), s);
+    if f.stage == ReportStage::Sent {
+        commands.spawn((theme.text("Report sent.", 16.0 * s, theme.text, FontRole::Body), ChildOf(p)));
+        modal_buttons(commands, p, &[("Done", Act::CloseReport, true)], s);
+        return;
+    }
+    let reasons = commands.spawn((Node { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, column_gap: px(8.0 * s), row_gap: px(8.0 * s), ..default() }, ChildOf(p))).id();
+    for r in Reason::ALL {
+        let kind = if f.reason == Some(r) { Btn::Primary } else { Btn::Normal };
+        btn(commands, reasons, theme, r.label(), Act::ReportReason(r), kind, 210.0 * s, 42.0 * s, s);
+    }
+    // The field shows the end of long details (the part being typed).
+    let n = f.details.chars().count();
+    let shown = if n > 44 { format!("…{}", f.details.chars().skip(n - 43).collect::<String>()) } else { f.details.clone() };
+    field(commands, p, theme, &shown, "Details", Act::FocusReportDetails, focused, 440.0 * s, s);
+    match &f.stage {
+        ReportStage::Sending => {
+            commands.spawn((theme.text("Sending…", 15.0 * s, theme.gold, FontRole::Body), ChildOf(p)));
+        }
+        ReportStage::Failed(why) => {
+            commands.spawn((theme.text(why.clone(), 15.0 * s, theme.error, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
+        }
+        _ => {}
+    }
+    modal_buttons(commands, p, &[("Send", Act::SendReport, true), ("Cancel", Act::CloseReport, false)], s);
+}
+
+/// Under the link confirmation's server list: whose profile they land on.
+pub(super) fn link_owner_line(f: &super::servers::LinkForm) -> String {
+    format!("They will show on the {} account that made this link.", f.site)
+}
+
+/// The character link's confirmation (`openhl://link/<code>`): the servers it would include, Send /
+/// Cancel; then one line (sending, the refusal) or, once sent, the confirmation and Done.
+pub(super) fn link_modal(commands: &mut Commands, theme: &UiTheme, f: &super::servers::LinkForm, s: f32) {
+    use super::directory::ReportStage;
+    // Says exactly what goes where: a hostile page can open this link too (docs/design/security.md).
+    let p = modal_panel(commands, theme, &format!("Send your characters and play time to {}?", f.site), s);
+    if f.stage == ReportStage::Sent {
+        commands.spawn((theme.text("Done. They show on the website for 30 minutes.", 16.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
+        modal_buttons(commands, p, &[("Done", Act::CloseLink, true)], s);
+        return;
+    }
+    if f.servers.is_empty() {
+        commands.spawn((theme.text("Sign in to a server first.", 16.0 * s, theme.text, FontRole::Body), ChildOf(p)));
+        modal_buttons(commands, p, &[("Close", Act::CloseLink, true)], s);
+        return;
+    }
+    for (_, name) in &f.servers {
+        commands.spawn((theme.text(name.clone(), 16.0 * s, theme.text, FontRole::Body), ChildOf(p)));
+    }
+    commands.spawn((theme.text(link_owner_line(f), 15.0 * s, theme.dim, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
+    match &f.stage {
+        ReportStage::Sending => {
+            commands.spawn((theme.text("Sending…", 15.0 * s, theme.gold, FontRole::Body), ChildOf(p)));
+        }
+        ReportStage::Failed(why) => {
+            commands.spawn((theme.text(why.clone(), 15.0 * s, theme.error, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
+        }
+        _ => {}
+    }
+    modal_buttons(commands, p, &[("Send", Act::SendLink, true), ("Cancel", Act::CloseLink, false)], s);
+}
+
+/// A modal's scrim and panel with its title; returns the panel.
+fn modal_panel(commands: &mut Commands, theme: &UiTheme, title: &str, s: f32) -> Entity {
     let root = commands
         .spawn((
             Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
@@ -150,17 +239,7 @@ pub(super) fn modal(commands: &mut Commands, theme: &UiTheme, title: &str, big: 
         ))
         .id();
     commands.spawn((theme.text(title, 24.0 * s, theme.gold, FontRole::Header), ChildOf(p)));
-    if let Some(b) = big {
-        commands.spawn((theme.text(b, 30.0 * s, theme.text, FontRole::Header), ChildOf(p)));
-    }
-    commands.spawn((theme.text(body, 16.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
-    let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(10.0 * s), margin: UiRect::top(px(6.0 * s)), ..default() }, ChildOf(p))).id();
-    for (label, act, primary) in buttons {
-        let act = act.clone();
-        super::menu_button::spawn(commands, row, label, *primary, false, s, Box::new(move |e| {
-            e.insert(act.clone());
-        }));
-    }
+    p
 }
 
 /// v3's panel: a flat navy card with a thin gold line (HL's panel art is offset from its content).
@@ -270,14 +349,29 @@ pub(super) fn nav_visuals(theme: Res<UiTheme>, q: Query<(&Interaction, &NavTab, 
     }
 }
 
-/// The account screen's title.
+/// A server's address as its identity: `host` (the default port dropped) or `host:port`.
+pub(super) fn address_label(addr: &str) -> String {
+    let k = crate::net::account::server_key(addr);
+    k.strip_suffix(&format!(":{}", shared::net::DEFAULT_PORT)).map_or(k.clone(), str::to_owned)
+}
+
+/// The account screen's title. A community server is named by its ADDRESS, never by the name its
+/// host chose (which could copy a realm's: F4, docs/design/security.md).
 pub(super) fn account_title(st: &LauncherState) -> String {
     match &st.account_target {
-        Some(t) if !t.realm => format!("Sign in to {}", t.name),
+        Some(t) if !t.realm => format!("Sign in to {}", address_label(&t.addr)),
         _ if st.acct_form == super::ui::AcctForm::Recover => "Reset password".into(),
         _ if st.sign_in => "Sign in".into(),
         _ => "Create account".into(),
     }
+}
+
+/// Under a community server's title: the host's chosen name, quoted, and the one fixed line
+/// that it is not an OpenHL realm.
+pub(super) fn account_subtitle(st: &LauncherState) -> Option<String> {
+    let t = st.account_target.as_ref().filter(|t| !t.realm)?;
+    let name = shared::untrusted::display_text(&t.name, 32);
+    Some(if name.is_empty() || name == t.addr { "Community server with its own accounts".into() } else { format!("\u{201c}{name}\u{201d} · community server with its own accounts") })
 }
 
 /// The account screen's error / progress line: PLAY's line while it works or after it failed,
@@ -325,6 +419,9 @@ pub(super) fn account(commands: &mut Commands, panel: Entity, st: &LauncherState
     let w = 400.0 * s;
     header(commands, panel, theme, "", s);
     commands.spawn((theme.text(account_title(st), 26.0 * s, theme.gold, FontRole::Header), ChildOf(panel)));
+    if let Some(sub) = account_subtitle(st) {
+        commands.spawn((theme.text(sub, 15.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(panel)));
+    }
     crate::ui_theme::spawn_divider(commands, panel, theme, "divider", 220.0 * s);
     let masked = |v: &str| "*".repeat(v.chars().count());
     if st.acct_form == super::ui::AcctForm::Recover {
@@ -389,6 +486,30 @@ mod tests {
         sch.initialize(&mut world).unwrap();
     }
 
+    /// F4: nothing typed or remembered for one server is offered on another server's form.
+    #[test]
+    fn credentials_never_cross_servers() {
+        let _g = crate::net::account::PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: test-only env under PIN_ENV_LOCK; an empty session file.
+        let p = std::env::temp_dir().join(format!("openhl-cred-cross-{}-none.json", std::process::id()));
+        unsafe { std::env::set_var("OPENHL_SESSION_FILE", &p) };
+        let mut settings = super::super::Settings::default();
+        settings.account_user = Some("realmuser".into());
+        let mut st = LauncherState::new(Screen::Login, settings, None);
+        st.set_account_target(super::super::ui::AccountTarget { addr: "a.example:5000".into(), name: "A".into(), realm: false });
+        assert_eq!(st.login_name, "", "the realm username is not offered to a community server");
+        st.login_name = "alice".into();
+        st.password = "secret-for-a".into();
+        st.recovery_typed = "code-for-a".into();
+        st.set_account_target(super::super::ui::AccountTarget { addr: "A.Example.".into(), name: "A".into(), realm: false });
+        assert_eq!((st.login_name.as_str(), st.password.as_str()), ("alice", "secret-for-a"), "same server (another spelling): kept");
+        st.set_account_target(super::super::ui::AccountTarget { addr: "b.example:5000".into(), name: "B".into(), realm: false });
+        assert!(st.login_name.is_empty() && st.password.is_empty() && st.recovery_typed.is_empty() && st.pending_cred.is_none());
+        st.set_account_target(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Realm".into(), realm: true });
+        assert_eq!(st.login_name, "realmuser");
+        unsafe { std::env::remove_var("OPENHL_SESSION_FILE") };
+    }
+
     /// The account screen's buttons: one primary, Cancel alone while working, Back only off the first run.
     #[test]
     fn account_actions_are_short() {
@@ -403,7 +524,13 @@ mod tests {
         st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false });
         let a = account_actions(&st);
         assert!(a.iter().any(|x| x.0 == "Join without an account") && !a.iter().any(|x| x.0 == "Back"), "Back is the header's");
-        assert_eq!(account_title(&st), "Sign in to A");
+        assert_eq!(account_title(&st), "Sign in to a");
+        // F4: a community server named like a realm is still shown by its address.
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "Evil.Example:5001".into(), name: "Hogwarts\u{202e}".into(), realm: false });
+        assert_eq!(account_title(&st), "Sign in to evil.example:5001");
+        assert_eq!(account_subtitle(&st).as_deref(), Some("\u{201c}Hogwarts\u{201d} · community server with its own accounts"));
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Hogwarts".into(), realm: true });
+        assert_eq!(account_subtitle(&st), None, "realms: no extra line");
         st.flow.machine.phase = Phase::Waking { name: "Hogwarts".into() };
         assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Cancel"]);
         assert_eq!(account_line(&st), Some(("Waking Hogwarts…".into(), false)));

@@ -113,7 +113,7 @@ struct JoinWatch {
 /// Where the creator's preview stands: high above the world (nothing of it in view).
 const STUDIO: Vec3 = Vec3::new(0.0, 3000.0, 0.0);
 
-pub(super) fn run(settings: super::Settings, test: Option<TestMode>, launched: Instant) -> anyhow::Result<()> {
+pub(super) fn run(settings: super::Settings, test: Option<TestMode>, launched: Instant, link: Option<super::link::Start>) -> anyhow::Result<()> {
     // Quality / texture pool / music volume / window: the env vars `play` reads.
     settings.apply_env();
     // rc183-load: the prep (install containers, world index) runs while the app builds, so the
@@ -150,7 +150,11 @@ pub(super) fn run(settings: super::Settings, test: Option<TestMode>, launched: I
         None => Screen::Login,
     };
     let game_dir = settings.game_dir.clone();
-    app.insert_resource(LauncherState::new(screen, settings, test))
+    let mut state = LauncherState::new(screen, settings, test);
+    if let Some(start) = link {
+        state.open_link(start);
+    }
+    app.insert_resource(state)
         .insert_resource(Front::new(launched, early_prep.unwrap_or_else(|| PrepJob::start(game_dir))))
         .add_plugins(FrontEndPlugin);
     match app.run() {
@@ -229,7 +233,7 @@ impl Plugin for FrontEndPlugin {
             .add_systems(Update, (menu_budget.before(TierSystems), menu_frames, cursor_policy))
             .add_systems(
                 Update,
-                (ui::poll_jobs, super::shell::tick, ui::escape_back, ui::keyboard, ui::clicks, ui::scroll_list, ui::hl_watch, ui::redraw, super::menu::flow_line, super::menu::btn_visuals, super::menu::nav_visuals, super::shell::row_visuals, super::shell::reveal)
+                (ui::link_handoff, ui::poll_jobs, super::shell::tick, ui::escape_back, ui::keyboard, ui::clicks, ui::scroll_list, ui::hl_watch, ui::redraw, super::menu::flow_line, super::menu::btn_visuals, super::menu::nav_visuals, super::shell::row_visuals, super::shell::reveal)
                     .chain()
                     .after(launcher_root)
                     .before(handle_requests)

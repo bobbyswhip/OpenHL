@@ -1,0 +1,45 @@
+[package]
+name = "lightyear_serde"
+version = "0.30.1"
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "IO primitives for the lightyear networking library"
+repository = "https://github.com/cBournhonesque/lightyear"
+
+[features]
+default = ["std"]
+std = ["bytes/std", "no_std_io2/std"]
+
+[dependencies]
+# utils
+bytes.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+variadics_please.workspace = true
+
+# serde
+postcard.workspace = true
+serde.workspace = true
+
+# bevy
+bevy_derive.workspace = true
+bevy_ecs = { workspace = true, features = ["bevy_reflect"] }
+bevy_platform.workspace = true
+bevy_ptr.workspace = true
+bevy_reflect.workspace = true
+bevy_utils.workspace = true
+
+# no_std
+no_std_io2.workspace = true
+
+[dev-dependencies]
+test-log.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

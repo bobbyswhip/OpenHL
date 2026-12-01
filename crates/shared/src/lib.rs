@@ -55,6 +55,8 @@ pub mod crafts;
 pub mod paths;
 // Release identity: version, build stamp, protocol mismatch wording (docs/release/RELEASE.md).
 pub mod version;
+// Trust-boundary helpers (docs/design/security.md): display text cleaning, finite-float checks.
+pub mod untrusted;
 // School life (docs/design/progression.md §1A): timetable, lessons, house points, curfew.
 pub mod school;
 // Player social actions: emotes, sitting, interaction clips (wire types + the emote table).

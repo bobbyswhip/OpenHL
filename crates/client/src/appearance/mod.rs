@@ -72,17 +72,43 @@ pub fn characters_dir() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("OpenHL").join("characters"))
 }
 
-/// `name` → `<characters dir>\<name>.ron`; a path (with a separator or `.ron`) is used as is.
-pub fn character_path(name: &str) -> PathBuf {
-    if name.contains(['/', '\\']) || name.ends_with(".ron") {
-        PathBuf::from(name)
-    } else {
-        characters_dir().join(format!("{name}.ron"))
+/// A character name that passed [`shared::account::valid_character_name`] exactly (no trimming
+/// or repair): the only thing [`character_path`] accepts, so a name from a server, a settings
+/// file or a link can never become a path (docs/design/security.md).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CharName(String);
+
+impl CharName {
+    /// `name` if it is already a valid, canonical character name; anything else is refused.
+    pub fn parse(name: &str) -> anyhow::Result<Self> {
+        match shared::account::valid_character_name(name) {
+            Ok(n) if n == name => Ok(Self(n)),
+            Ok(_) => anyhow::bail!("{:?} is not a character name (spaces around it)", shared::untrusted::log_text(name)),
+            Err(e) => anyhow::bail!("{:?} is not a character name: {e}", shared::untrusted::log_text(name)),
+        }
     }
 }
 
+/// `name` if valid (see [`CharName`]); otherwise one log line naming `from` and `None`. For every
+/// character name that arrives from a server or is read from disk.
+pub fn checked_name(name: &str, from: &str) -> Option<String> {
+    match CharName::parse(name) {
+        Ok(n) => Some(n.0),
+        Err(e) => {
+            warn!("{from}: hiding a character: {e:#}");
+            None
+        }
+    }
+}
+
+/// `<characters dir>\<name>.ron`. Only a [`CharName`] goes in, so the result is always a file
+/// directly inside [`characters_dir`].
+pub fn character_path(name: &CharName) -> PathBuf {
+    characters_dir().join(format!("{}.ron", name.0))
+}
+
 pub fn save_character(name: &str, a: &Appearance) -> anyhow::Result<PathBuf> {
-    let path = character_path(name);
+    let path = character_path(&CharName::parse(name)?);
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d)?;
     }
@@ -91,20 +117,34 @@ pub fn save_character(name: &str, a: &Appearance) -> anyhow::Result<PathBuf> {
     Ok(path)
 }
 
+/// The saved character `name` (a [`CharName`]; anything else is an error, never a path).
 pub fn load_character(name: &str) -> anyhow::Result<Appearance> {
-    let path = character_path(name);
-    let text = std::fs::read_to_string(&path).with_context(|| format!("reading character {}", path.display()))?;
+    load_character_file(&character_path(&CharName::parse(name)?))
+}
+
+/// A character file at an explicit path: developer command lines only (`--character <file.ron>`,
+/// `openhl create --load <file.ron>`), through [`load_character_arg`]. Never reached from network,
+/// link or launcher data.
+pub fn load_character_file(path: &std::path::Path) -> anyhow::Result<Appearance> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("reading character {}", path.display()))?;
     ron::from_str(&text).with_context(|| format!("parsing {}", path.display()))
 }
 
-/// Saved character names (file stems), sorted.
+/// A command-line `--character` / `--load` value: a path (with a separator or ending in `.ron`)
+/// is read as a file, anything else must be a saved character's name.
+pub fn load_character_arg(arg: &str) -> anyhow::Result<Appearance> {
+    if arg.contains(['/', '\\']) || arg.ends_with(".ron") { load_character_file(std::path::Path::new(arg)) } else { load_character(arg) }
+}
+
+/// Saved character names (file stems that are valid names; others are skipped with a log line), sorted.
 pub fn list_characters() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(characters_dir())
         .map(|rd| {
             rd.flatten()
                 .filter_map(|e| {
                     let p = e.path();
-                    p.extension().is_some_and(|x| x == "ron").then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten()
+                    let stem = p.extension().is_some_and(|x| x == "ron").then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten()?;
+                    checked_name(&stem, "characters")
                 })
                 .collect()
         })
@@ -1890,6 +1930,26 @@ fn sync_base(std_mats: Res<Assets<StandardMaterial>>, mut avatar_mats: ResMut<As
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F1 (docs/design/security.md): a name a server sends never becomes a path. Hostile names
+    /// are refused by every entry point (no file is read, written or deleted for them), and a
+    /// valid name always lands directly inside the characters folder.
+    #[test]
+    fn hostile_character_names_never_reach_the_file_system() {
+        let long = "n".repeat(400);
+        for bad in ["..\\..\\x", "../x", "C:\\x", "\\\\host\\share\\x", "//host/share/x", "CON", "nul", "COM1", "a/b", "x.ron", "..", " Ada", "Ada ", &long, "a\u{0}b", "a\u{1b}b", "ab\u{202e}c", ""] {
+            assert!(CharName::parse(bad).is_err(), "{bad:?}");
+            assert!(checked_name(bad, "test").is_none(), "{bad:?}");
+            assert!(load_character(bad).is_err(), "{bad:?}");
+            assert!(save_character(bad, &Appearance::default()).is_err(), "{bad:?}");
+        }
+        let dir = characters_dir();
+        for ok in ["Ada", "Ottoline Vex", "Zoë", "O'Neil-2"] {
+            let p = character_path(&CharName::parse(ok).unwrap());
+            assert_eq!(p.parent(), Some(dir.as_path()), "{ok}");
+            assert_eq!(p.file_name().unwrap().to_string_lossy(), format!("{ok}.ron"));
+        }
+    }
 
     /// StuUni01 (male) + the Gryffindor patch: six distinct swatches in regions 1..15 plus
     /// `T_Blank2_D` in region 0 — seven for six slots. Every fabric region gets a slot; only HL's

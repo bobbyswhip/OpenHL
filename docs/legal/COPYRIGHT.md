@@ -27,5 +27,4 @@ illustrate changes. They are not part of the repository or the downloads.
 ## Complaints
 
 If you believe something in the OpenHL repository or on this website infringes your copyright or
-trademark, open an issue at
-[github.com/bobbyswhip/OpenHL/issues](https://github.com/bobbyswhip/OpenHL/issues).
+trademark, email openhl@agentmail.to.

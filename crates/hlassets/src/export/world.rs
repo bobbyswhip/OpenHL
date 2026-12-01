@@ -621,10 +621,15 @@ impl RtWorld {
     /// own small pool, materialised the first time something asks for its `detail` tier.
     pub fn open_separate_world(provider: Arc<Provider>, build: &str, cache_root: &Path, world_key: &str) -> Result<RtWorld> {
         let rt = rt_dir(cache_root)?;
+        // The key may come from a game server: the index is loaded or built (which fails for a key
+        // that names no HL world) before any folder is created for it (docs/design/security.md).
+        if world_key.is_empty() || world_key.len() > 128 {
+            anyhow::bail!("not a world key: {:?}", world_key.chars().take(64).collect::<String>());
+        }
         let root = rt.join("worlds").join(crate::export::sanitize(world_key));
+        let (index, _) = worldindex::load_or_build_separate_world(&provider, build, world_key, &root.join("index.json"), false)?;
         std::fs::create_dir_all(root.join("meshes"))?;
         std::fs::create_dir_all(root.join("materials"))?;
-        let (index, _) = worldindex::load_or_build_separate_world(&provider, build, world_key, &root.join("index.json"), false)?;
         let o = index.origin_ue_cm;
         let w = RtWorld {
             provider,

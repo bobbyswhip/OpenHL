@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { renderReference } from './reference.mjs';
+import { twinOf, mdForSite, apiMarkdown, playbook } from './agents.mjs';
 import { parseChangelog, renderChangelog, imageSize, pictureSource, IMAGE_DIR } from './changelog.mjs';
 
 const SITE = path.dirname(fileURLToPath(import.meta.url));
@@ -13,8 +14,9 @@ const SRC = path.join(SITE, 'src');
 
 // Repo docs that are pages on the site; any other repo link goes to the source, if it is set.
 const PAGES = {
-  'docs/release/README-PLAYER.md': 'play/',
+  'docs/release/README-PLAYER.md': 'guide/install/',
   'docs/release/README-SERVER.md': 'host/',
+  'docs/release/server-hosting.md': 'host/internet/',
 };
 
 // OpenHL's own art, copied from assets/branding/ (one source for the game and the site).
@@ -22,7 +24,7 @@ const BRANDING = { 'mark.svg': 'openhl-mark.svg', 'wordmark.svg': 'openhl-wordma
 
 // The home page is the player's page: short labels and values, drawn rather than written. Every
 // line is a fact from README.md, docs/release/RELEASE-NOTES.md ("What's in it") or
-// docs/release/README-PLAYER.md; keep them in step. The full guide stays at play/.
+// docs/release/README-PLAYER.md; keep them in step. The full guide stays at guide/install/.
 const HOME = {
   can: [
     ['world', 'One shared world', 'The castle, the grounds, Hogsmeade and the open world, with other players.'],
@@ -128,6 +130,10 @@ const slug = (s) => s.toLowerCase().replace(/<[^>]+>/g, '').replace(/[^a-z0-9]+/
 export async function build({ api } = {}) {
   const config = JSON.parse(fs.readFileSync(path.join(SITE, 'config.json'), 'utf8'));
   const source = config.source.replace(/\/+$/, '');
+  // The server directory service (GET /v1/realms, GET and POST /v1/servers, POST /v1/reports).
+  // '' = this site's own origin: `node site/serve.mjs` answers those paths from a local mock.
+  // `node site/serve.mjs --mock` builds with OPENHL_SERVICE='' so the pages use its mock.
+  const service = String(process.env.OPENHL_SERVICE ?? config.service ?? '').replace(/\/+$/, '');
   // The IPFS gateway for ipfs:// screenshots; '' turns them off. Its origin is the one image
   // source the pages allow besides the site itself.
   const gateway = String(config.ipfs || '').replace(/\/+$/, '');
@@ -138,7 +144,7 @@ export async function build({ api } = {}) {
     const p = pictureSource(src, hint, { gateway });
     return `<figure class="shot"><a class="shot-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><img class="figure${p.w ? '' : ' nohint'}" src="${esc(p.url)}" alt="${esc(alt.trim())}"${p.w ? ` width="${p.w}" height="${p.h}"` : ''} loading="lazy" decoding="async" referrerpolicy="no-referrer"></a><figcaption>${esc(alt.trim())}</figcaption></figure>`;
   };
-  const releases = config.releases.replace(/\/+$/, ''); // <base> in docs/design/release-layout.md
+  const releases = String(process.env.OPENHL_RELEASES_URL ?? config.releases).replace(/\/+$/, ''); // <base> in docs/design/release-layout.md
   const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8');
   // The plugin API reference, once site/api.mjs exists.
   const apiModule = path.join(SITE, 'api.mjs');
@@ -170,6 +176,9 @@ export async function build({ api } = {}) {
   const notesMd = fs.existsSync(path.join(REPO, notesFile)) ? read(notesFile) : null;
   const notesVersion = notesMd && /^#\s+.*?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/m.exec(notesMd)?.[1];
 
+  // The menu's Guide: the guide's index, or the install page when there is no guide yet.
+  const guideHome = guideDocs.length ? 'guide/' : 'guide/install/';
+
   const pages = {
     ...PAGES,
     ...Object.fromEntries(legalDocs.map((d) => [d.from, d.href])),
@@ -196,16 +205,16 @@ export async function build({ api } = {}) {
   const footerLegal = legalDocs.filter((d) => /^(privacy|terms)\.md$/i.test(path.basename(d.from)))
     .map((d) => ({ href: d.href, label: /^privacy/i.test(path.basename(d.from)) ? 'Privacy' : 'Terms' }));
 
-  const page = ({ title, depth, current, main, body = '', script = '', rail = '' }) => {
+  const page = ({ title, depth, current, main, body = '', script = '', rail = '', connectAny = false }) => {
     const up = '../'.repeat(depth);
-    const nav = [['', 'Home'], guideDocs.length && ['guide/', 'Guide'], ['host/', 'Host'], api && ['api/', 'Docs'], ['changes/', 'Changes'], source && [source, 'Source'], ['legal/', 'Legal']]
+    const nav = [['', 'Home'], ['play/', 'Play'], [guideHome, 'Guide'], ['host/', 'Host'], api && ['api/', 'Docs'], ['changes/', 'Changes'], source && [source, 'Source'], ['legal/', 'Legal']]
       .filter(Boolean)
       .map(([href, label]) => {
         const url = /^https?:/.test(href) ? href : up + href || './';
         return `<a class="menu" href="${esc(url)}"${current === href ? ' aria-current="page"' : ''}>${label}</a>`;
       })
       .join('\n');
-    const connect = ["'self'", ...[config.realms, releases].map(origin).filter(Boolean)];
+    const connect = ["'self'", ...[service, releases].map(origin).filter(Boolean), ...(connectAny ? ['https:'] : [])];
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -241,7 +250,7 @@ ${main}
 
   // A page rendered from a markdown doc: the article, and its sections down the side.
   // `side(toc)`: another side column (Legal's list of documents) instead of the sections.
-  const doc = (md, from, depth, current, title, side, cls = '') => {
+  const doc = (md, from, depth, current, title, side, cls = '', pre = '') => {
     const article = markdown(md, linker(from, depth), { file: from, image: docImage });
     const toc = [...article.matchAll(/<h2 id="([^"]*)">(.*?)<\/h2>/g)]
       .map(([, id, html]) => `<a href="#${id}">${html.replace(/<(?!\/?(code|strong|em)\b)[^>]+>/g, '')}</a>`)
@@ -251,7 +260,7 @@ ${main}
       title, depth, current,
       main: `<main id="main" class="page">
 <article class="doc${cls && ` ${cls}`}">
-${article}</article>
+${pre}${article}</article>
 ${aside}</main>`,
     });
   };
@@ -280,7 +289,7 @@ ${source ? `<a class="audit" href="${esc(source)}">View on GitHub →</a>\n` : '
   const cap = (k) => `<kbd>${esc(k)}</kbd>`;
   const home = page({
     title: 'OpenHL', depth: 0, current: '', script: 'home.js',
-    body: ` class="home-page" data-realms="${esc(config.realms)}" data-releases="${esc(releases)}"`,
+    body: ` class="home-page" data-root="" data-service="${esc(service)}" data-releases="${esc(releases)}"`,
     main: `<main id="main" class="home">
 <section class="hero">
 <div class="pitch">
@@ -297,7 +306,7 @@ ${DOOR}
 <section class="start" aria-labelledby="start-h">
 <h2 id="start-h">Three steps to play</h2>
 <ol>
-${HOME.start.map(([s, t, d]) => `<li>${SCENES[s]}<h3>${esc(t)}</h3><p>${esc(d)}</p></li>`).join('\n')}
+${HOME.start.map(([s, t, d]) => `<li>${SCENES[s]}<h3>${s === 'servers' ? `<a href="play/">${esc(t)}</a>` : esc(t)}</h3><p>${esc(d)}</p></li>`).join('\n')}
 </ol>
 </section>
 <section class="can" aria-labelledby="can-h">
@@ -326,7 +335,7 @@ ${HOME.commands.map(([c, arg, l]) => `<li><code>${esc(c)}${arg ? ` <i>${esc(arg)
 <div class="faq">
 ${help}
 </div>
-${guideDocs.length ? '<a class="guide" href="guide/">Game guide</a>' : '<a class="guide" href="play/">Full player guide</a>'}
+${guideDocs.length ? '<a class="guide" href="guide/">Game guide</a>' : '<a class="guide" href="guide/install/">Full player guide</a>'}
 </section>
 <section class="again" aria-label="Download">
 ${get}
@@ -339,7 +348,7 @@ ${get}
 ${[{ href: 'guide/', title: 'Game guide' }, ...guideDocs].map((d) => (d.href === here
     ? `<a href="${'../'.repeat(depth)}${d.href}" aria-current="page">${esc(d.title)}</a>${toc && `<div class="sub">\n${toc}\n</div>`}`
     : `<a href="${'../'.repeat(depth)}${d.href}">${esc(d.title)}</a>`)).join('\n')}
-<a href="${'../'.repeat(depth)}play/">Install and troubleshooting</a>
+${here === 'guide/install/' ? `<a href="${'../'.repeat(depth)}guide/install/" aria-current="page">Install and troubleshooting</a>${toc && `<div class="sub">\n${toc}\n</div>`}` : `<a href="${'../'.repeat(depth)}guide/install/">Install and troubleshooting</a>`}
 </nav>
 `;
   // A guide page's "In short": the lines under its `## In short` heading, else its first paragraph.
@@ -356,7 +365,7 @@ ${[{ href: 'guide/', title: 'Game guide' }, ...guideDocs].map((d) => (d.href ===
 <h1>Game guide</h1>
 <ol class="guide-cards">
 ${guideDocs.map((d, n) => `<li><a href="../${d.href}"><span class="n">${String(n + 1).padStart(2, '0')}</span><h2>${esc(d.title)}</h2><p>${inline(inShort(d), linker(d.from, 1)).replace(/<a [^>]*>|<\/a>/g, '')}</p></a></li>`).join('\n')}
-<li class="aside"><a href="../play/"><h2>Install and troubleshooting</h2></a></li>
+<li class="aside"><a href="install/"><h2>Install and troubleshooting</h2></a></li>
 </ol>
 </article>
 ${guideSide('guide/', 1)('')}</main>`,
@@ -423,11 +432,118 @@ ${guideSide('guide/', 1)('')}</main>`,
   });
   const changes = changesAt(1), changePosts = changesAt(2);
 
+  // Play: the public server list (official realms, then community servers), joining through the
+  // launcher's openhl://join/ links, adding a server and reporting one. The data comes from the
+  // service at run time (src/play.js); the page holds only the frame.
+  if (guideDocs.some((d) => d.href === 'guide/install/')) throw new Error('docs/guide: "install" is taken by the install and troubleshooting page');
+  const termsHref = legalDocs.find((d) => /^terms\.md$/i.test(path.basename(d.from)))?.href || 'legal/';
+  const relAt = (depth) => (/^[a-z]+:|^\//i.test(releases) ? releases : `${'../'.repeat(depth)}${releases}`); // the release <base> seen from a page
+  // The join prompt and the launcher-link prompt, shared by Play and the server page.
+  const prompts = (depth) => `<dialog id="join" aria-labelledby="join-h">
+<h2 id="join-h">Opening OpenHL…</h2>
+<p class="join-name" id="join-name"></p>
+<p class="join-help">Nothing opened? <a href="${esc(relAt(depth))}/latest/download/OpenHL-Setup.exe">Download OpenHL</a>, or add the server by its address:</p>
+<p class="join-addr"><code id="join-addr"></code><button type="button" class="act quiet" id="join-copy">Copy</button></p>
+<div class="dlg-actions"><button type="button" class="act" id="join-close">Close</button></div>
+</dialog>
+<dialog id="link" aria-labelledby="link-h">
+<h2 id="link-h">Show my characters</h2>
+<p>OpenHL will ask you to confirm, then show your characters here.</p>
+<p class="join-addr"><a class="act" id="link-open" href="#">Open OpenHL</a><span class="code-label">Code</span><code id="link-code"></code></p>
+<p class="note" id="link-status" role="status"></p>
+<div class="dlg-actions"><button type="button" class="act quiet" id="link-close">Close</button></div>
+</dialog>
+`;
+  // The Play pages connect to every listed server's address to estimate ping, so only they allow
+  // https: in connect-src; every other page keeps the strict list.
+  const playPage = () => page({
+    title: 'Play OpenHL', depth: 1, current: 'play/', script: 'play.js', connectAny: true,
+    body: ` class="play-page" data-root="../" data-service="${esc(service)}" data-releases="${esc(relAt(1))}"`,
+    main: `<main id="main" class="page play">
+<div class="play-main">
+<header class="play-head">
+<h1>Play</h1>
+<p class="count" id="count" aria-live="polite"></p>
+<span class="linkctl"><button type="button" class="link-btn quiet-link">Show my characters</button><button type="button" class="forget-btn quiet-link">Forget my characters</button></span>
+<button type="button" class="act quiet" id="refresh">Refresh</button>
+<input type="search" id="filter" placeholder="Find a server" aria-label="Find a server" autocomplete="off" spellcheck="false">
+</header>
+<noscript><p class="state">The server list needs JavaScript. Add servers by address in the game's server list.</p></noscript>
+<p class="state" id="state" hidden></p>
+<div id="lists">
+<section class="list" id="official" aria-labelledby="official-h" hidden><h2 id="official-h">Official</h2><ul class="rows"></ul></section>
+<section class="list" id="community" aria-labelledby="community-h" hidden><h2 id="community-h">Community</h2><ul class="rows"></ul></section>
+</div>
+</div>
+<aside class="play-side">
+<section class="add panel" id="add" aria-labelledby="add-h">
+<h2 id="add-h">Add your server</h2>
+<form id="add-form" novalidate>
+<label for="add-addr">Address</label>
+<div class="add-row"><input id="add-addr" name="addr" placeholder="host:port" autocomplete="off" spellcheck="false" required maxlength="260"><button type="submit" class="act">Check and add</button></div>
+</form>
+<p class="add-result" id="add-result" role="status" hidden></p>
+<p class="note">The service checks that it answers as an OpenHL server. <a href="../host/">How to host</a></p>
+</section>
+</aside>
+<p class="attrib">IP Geolocation by <a href="https://db-ip.com" rel="noopener noreferrer">DB-IP</a></p>
+${prompts(1)}</main>`,
+  });
+  // One server: a static page that reads ?id=, ?realm= or ?addr= and asks the service (src/server.js).
+  const serverPage = () => page({
+    title: 'Server: OpenHL', depth: 2, current: 'play/', script: 'server.js', connectAny: true,
+    body: ` class="server-page" data-root="../../" data-service="${esc(service)}" data-releases="${esc(relAt(2))}"`,
+    main: `<main id="main" class="page server">
+<div class="srv-main">
+<p class="crumbs-back"><a href="../">All servers</a></p>
+<noscript><p class="state">This page needs JavaScript.</p></noscript>
+<p class="state" id="srv-state-msg" hidden></p>
+<article id="srv" hidden>
+<header class="srv-head">
+<p class="srv-where" id="srv-where"></p>
+<h1 id="srv-name"></h1>
+<p class="srv-state" id="srv-state"></p>
+</header>
+<div class="srv-acts" id="srv-acts"></div>
+<dl class="srv-facts" id="srv-facts"></dl>
+<section class="mine" aria-labelledby="mine-h">
+<h2 id="mine-h">Your characters here</h2>
+<p class="mine-note" id="mine-note"></p>
+<ul class="chars" id="mine-cards"></ul>
+<p class="mine-ctl"><span id="mine-unlinked"><button type="button" class="link-btn act quiet">Show my characters</button></span><span id="mine-linked" hidden><button type="button" class="forget-btn quiet-link">Forget my characters</button></span><button type="button" class="report-btn" id="report-open" hidden>Report this server</button></p>
+</section>
+</article>
+<p class="attrib">IP Geolocation by <a href="https://db-ip.com" rel="noopener noreferrer">DB-IP</a></p>
+</div>
+${prompts(2)}<dialog id="report" aria-labelledby="report-h">
+<form id="report-form" novalidate>
+<h2 id="report-h">Report <span id="report-name"></span></h2>
+<label for="report-reason">Reason</label>
+<select id="report-reason" required>
+<option value="malware">Malware</option>
+<option value="accounts">Steals accounts</option>
+<option value="game-files">Shares game files</option>
+<option value="abuse">Abuse</option>
+<option value="other">Other</option>
+</select>
+<label for="report-details">Details <span class="opt">(optional)</span></label>
+<textarea id="report-details" maxlength="500" rows="4"></textarea>
+<p class="counter" id="report-count" aria-live="polite">0 / 500</p>
+<p class="note">The maintainers review reports. Servers are run by their hosts: <a href="../../${termsHref}">Terms</a>.</p>
+<p class="report-result" id="report-result" role="status" hidden></p>
+<div class="dlg-actions"><button type="button" class="act quiet" id="report-cancel">Cancel</button><button type="submit" class="act" id="report-send">Send</button></div>
+</form>
+</dialog>
+</main>`,
+  });
+
   const legalMd = ['Licences', 'Not affiliated', 'Code signing policy'].map((h) => `## ${h}\n${section(readme, h)}`).join('\n');
   const files = {
     'index.html': home,
-    'play/index.html': doc(player, 'docs/release/README-PLAYER.md', 1, guideDocs.length ? 'guide/' : api ? 'api/' : null, 'OpenHL player guide'),
-    'host/index.html': doc(read('docs/release/README-SERVER.md'), 'docs/release/README-SERVER.md', 1, 'host/', 'Host an OpenHL server'),
+    'play/index.html': playPage(),
+    'play/server/index.html': serverPage(),
+    'guide/install/index.html': doc(player, 'docs/release/README-PLAYER.md', 2, guideHome, 'OpenHL: install and troubleshooting', guideSide('guide/install/', 2)),
+    'host/index.html': doc(read('docs/release/README-SERVER.md'), 'docs/release/README-SERVER.md', 1, 'host/', 'Host an OpenHL server', undefined, '', '<p class="callout"><a href="../play/#add">Add your server to the public list</a></p>\n'),
     'changes/index.html': page({
       title: 'OpenHL changes', depth: 1, current: 'changes/',
       main: `<main id="main" class="page changes-page">\n<div class="doc changelog">\n${changes.index}</div>\n${changes.side(null)}</main>`,
@@ -442,9 +558,110 @@ ${guideSide('guide/', 1)('')}</main>`,
     'legal/index.html': doc(`# Legal\n\n${legalMd}`, 'README.md', 1, 'legal/', 'OpenHL legal', legalDocs.length ? legalSide('legal/', 1) : undefined),
     ...Object.fromEntries(legalDocs.map((d) => [`${d.href}index.html`, doc(d.md, d.from, 2, 'legal/', `OpenHL: ${d.title}`, legalSide(d.href, 2))])),
   };
-  if (api) Object.assign(files, renderReference(api, { page, source, markdown, inline, esc, guides: [...(guideDocs.length ? [['guide/', 'Game guide']] : []), ['play/', 'Install and troubleshooting'], ['host/', 'Host a server']] }));
+  if (api) Object.assign(files, renderReference(api, { page, source, markdown, inline, esc, guides: [...(guideDocs.length ? [['guide/', 'Game guide']] : []), ['guide/install/', 'Install and troubleshooting'], ['host/', 'Host a server']] }));
+
+  // For agents (agents.mjs): Markdown twins of the document pages, the plugin API as Markdown, the
+  // playbooks, llms.txt, robots.txt and sitemap.xml. Absolute links use the production origin.
+  const site = String(config.site || '').replace(/\/+$/, '');
+  if (!/^https:\/\/[^/]+$/.test(site)) throw new Error('site/config.json: "site" must be the production origin, e.g. "https://openhl.app"');
+  const downloads = `${/^https?:/.test(releases) ? releases : `${source}/releases`}/latest/download`;
+  const mdOpts = { site, pages, source, gateway };
+  const twin = (href, md, from) => [twinOf(href), mdForSite(md, from, mdOpts).trim() + '\n'];
+  const changelogMd = read('CHANGELOG.md');
+  const changeSection = (v) => {
+    const parts = changelogMd.replace(/\r/g, '').split(/^(?=## \[)/m);
+    const s = parts.find((x) => x.startsWith(`## [${v}]`));
+    return s ? `# OpenHL ${v}\n\n${s.replace(/^## \[[^\]]+\][^\n]*\n/, '')}` : null;
+  };
+  const docsMd = Object.fromEntries([
+    twin('host/', read('docs/release/README-SERVER.md'), 'docs/release/README-SERVER.md'),
+    twin('host/internet/', read('docs/release/server-hosting.md'), 'docs/release/server-hosting.md'),
+    twin('guide/install/', player, 'docs/release/README-PLAYER.md'),
+    ...guideDocs.map((d) => twin(d.href, d.md, d.from)),
+    twin('legal/', `# Legal\n\n${legalMd}`, 'README.md'),
+    ...legalDocs.map((d) => twin(d.href, d.md, d.from)),
+    twin('changes/', changelogMd, 'CHANGELOG.md'),
+    ...changePosts.posts.map((p) => twin(`changes/${p.version}/`, changeSection(p.version) || `# OpenHL ${p.version}\n`, 'CHANGELOG.md')),
+    ...(notesVersion ? [twin(`changes/${notesVersion}/notes/`, notesMd, notesFile)] : []),
+  ]);
+  const vars = { site, downloads, source, service: service || site };
+  const pb = (f) => playbook(fs.readFileSync(path.join(SITE, 'playbooks', f), 'utf8'), vars, { repo: REPO, file: `site/playbooks/${f}` });
+  const agentMd = {
+    ...docsMd,
+    'host/get-started.md': pb('host.md'),
+    'skill/openhl-host/SKILL.md': pb('skill-openhl-host.md'),
+    ...(api ? { 'api/get-started.md': pb('plugin.md'), ...apiMarkdown(api, { site, source }) } : {}),
+  };
+  // llms.txt (llmstxt.org): what OpenHL is, then links to the Markdown pages.
+  const llmsIntro = readme.replace(/\r/g, '').split(/\n\n+/).find((p) => /^OpenHL is/.test(p.trim()))?.replace(/\*\*/g, '').replace(/\s+/g, ' ').trim() || '';
+  const title1 = (md) => (/^#\s+(.+)$/m.exec(md)?.[1] || '').trim();
+  const llmsLink = (rel, label, what) => `- [${label}](${site}/${rel})${what ? `: ${what}` : ''}`;
+  const llms = [
+    '# OpenHL', '', `> ${llmsIntro}`, '',
+    '## Start here', '',
+    llmsLink('host/get-started.md', 'Set up a server', 'agent playbook: download, configure, open the port, verify, report'),
+    ...(api ? [llmsLink('api/get-started.md', 'Write a plugin', 'agent playbook: template, manifest, build, package, install, hot reload')] : []),
+    llmsLink('skill/openhl-host/SKILL.md', 'Agent Skill openhl-host', 'a thin skill that follows the server playbook'),
+    '', '## Hosting', '',
+    llmsLink('host.md', 'Hosting a server', 'requirements, start, where data lives, server.toml, console, plugins'),
+    llmsLink('host/internet.md', 'Hosting on the internet', 'public mode, ports and NAT, backups, db check, console, crashes, bandwidth, updating'),
+    ...(api ? [llmsLink('api/properties.md', 'Server properties', 'every setting, one page per namespace')] : []),
+    ...(api ? ['', '## Plugin API', '',
+      llmsLink('api.md', 'API index', 'every function, event, type, capability and manifest key, one line each'),
+      llmsLink('api/manifest.md', 'plugin.toml', 'the manifest'),
+      llmsLink('api/capabilities.md', 'Capabilities', 'what an owner grants'),
+      llmsLink('api/events.md', 'Events', 'what a plugin can watch, cancel or change'),
+      llmsLink('api/host.md', 'Host functions', 'what a plugin can do'),
+      llmsLink('api/sdk.md', 'Rust SDK', 'the Plugin trait and helpers')] : []),
+    '', '## Game guide', '',
+    ...guideDocs.map((d) => llmsLink(twinOf(d.href), d.title)),
+    llmsLink('guide/install.md', 'Install and troubleshooting', 'requirements, first launch, disk use, chat and voice, fixes'),
+    '', '## Project', '',
+    llmsLink('changes.md', 'Changes', 'the changelog, newest first'),
+    llmsLink('legal.md', 'Legal', 'licences, not affiliated, code signing'),
+    ...legalDocs.map((d) => llmsLink(twinOf(d.href), title1(d.md) || d.title)),
+    ...(source ? [`- [Source](${source}): the repository (AGPL-3.0-or-later; plugin SDK MIT OR Apache-2.0)`] : []),
+    '',
+  ].join('\n');
+  Object.assign(agentMd, { 'llms.txt': llms, 'robots.txt': `User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n` });
+
+  // Each page with a twin names it in its head and with one quiet link under its title.
+  const twins = new Map();
+  for (const rel of Object.keys(files)) {
+    if (!rel.endsWith('index.html')) continue;
+    const href = rel.slice(0, -'index.html'.length);
+    const md = href === 'api/' ? 'api.md' : twinOf(href);
+    if (agentMd[md]) twins.set(rel, md);
+  }
+  for (const [rel, md] of twins) {
+    const up = '../'.repeat(rel.split('/').length - 1);
+    let html = files[rel].replace('<link rel="stylesheet"', `<link rel="alternate" type="text/markdown" href="${up}${md}">\n<link rel="stylesheet"`);
+    html = html.replace(/<\/h1>/, `</h1><a class="md-link" href="${up}${md}">Markdown</a>`);
+    files[rel] = html;
+  }
+  // "Set up with an agent": the prompt to paste, on Host and on the Docs overview.
+  const agentBlock = (up, md, prompt) => `<section class="agent" aria-label="Set up with an agent">
+<p class="agent-h">Set up with an agent</p>
+<div class="agent-row"><input class="agent-prompt" readonly value="${esc(prompt)}" aria-label="Prompt for your agent"><button type="button" class="act quiet copy-btn">Copy</button></div>
+<a class="agent-url" href="${up}${md}">${esc(`${site}/${md}`)}</a>
+</section>
+`;
+  const addScript = (html, src) => html.replace('</head>', `<script type="module" src="${src}"></script>\n</head>`);
+  files['host/index.html'] = addScript(files['host/index.html'].replace('<article class="doc">\n', `<article class="doc">\n${agentBlock('../', 'host/get-started.md', `Set up an OpenHL server for me. Fetch ${site}/host/get-started.md and follow it.`)}`), '../copy.js');
+  if (api && files['api/index.html']) {
+    files['api/index.html'] = addScript(files['api/index.html'].replace(/(<header class="ref-head">[\s\S]*?<\/header>\n)/, `$1${agentBlock('../', 'api/get-started.md', `Write an OpenHL server plugin for me. Fetch ${site}/api/get-started.md and follow it.`)}`), '../copy.js');
+  }
+  // The internet hosting page (server-hosting.md), now a page under Host.
+  files['host/internet/index.html'] = (() => {
+    let html = doc(read('docs/release/server-hosting.md'), 'docs/release/server-hosting.md', 2, 'host/', 'Host an OpenHL server on the internet');
+    html = html.replace('<link rel="stylesheet"', '<link rel="alternate" type="text/markdown" href="../../host/internet.md">\n<link rel="stylesheet"').replace(/<\/h1>/, '</h1><a class="md-link" href="../../host/internet.md">Markdown</a>');
+    return html;
+  })();
+  const htmlPages = Object.keys(files).filter((r) => r.endsWith('index.html') && !r.startsWith('play/server/')).map((r) => r.slice(0, -'index.html'.length));
+  agentMd['sitemap.xml'] = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${htmlPages.map((h) => `<url><loc>${esc(`${site}/${h}`)}</loc></url>`).join('\n')}\n</urlset>\n`;
+  Object.assign(files, agentMd);
   for (const [rel, text] of Object.entries(files)) write(rel, text);
-  copyDir(SRC, OUT);
+  copyDir(SRC, OUT, ['mock']); // src/mock/ holds serve.mjs's test fixtures, not site files
   if (fs.existsSync(path.join(REPO, IMAGE_DIR))) { fs.mkdirSync(path.join(OUT, 'changes/img'), { recursive: true }); copyDir(path.join(REPO, IMAGE_DIR), path.join(OUT, 'changes/img')); }
   for (const [to, from] of Object.entries(BRANDING)) fs.copyFileSync(path.join(REPO, 'assets/branding', from), path.join(OUT, to));
   return Object.keys(files);
@@ -465,8 +682,9 @@ function write(rel, text) {
   fs.writeFileSync(p, text);
 }
 
-function copyDir(from, to) {
+function copyDir(from, to, skip = []) {
   for (const e of fs.readdirSync(from, { withFileTypes: true })) {
+    if (skip.includes(e.name)) continue;
     const a = path.join(from, e.name), b = path.join(to, e.name);
     if (e.isDirectory()) { fs.mkdirSync(b, { recursive: true }); copyDir(a, b); }
     else fs.copyFileSync(a, b);

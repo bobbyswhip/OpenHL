@@ -76,6 +76,7 @@ fn server_with(status: ServerStatus) -> (SocketAddr, [u8; 32], IssuedTokens, cra
         // A roomier request bucket than production: these tests fire ~30 calls in a second.
         limits: Arc::new(limit::Limits::new(200.0, 50.0)),
         status,
+        attests: Default::default(),
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     (addr, tls.fingerprint, issued, thread)
@@ -133,6 +134,7 @@ fn logins_wait_out_a_database_outage() {
         issued: IssuedTokens::default(),
         limits: Arc::new(limit::Limits::new(200.0, 50.0)),
         status: ServerStatus::new(),
+        attests: Default::default(),
     };
     let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
     let c = AccountClient::new(&addr.to_string(), 0, Pin::FirstUse).unwrap();
@@ -283,4 +285,74 @@ fn https_rejects_malformed_and_throttles() {
         assert_eq!(c.request("POST", "/v1/login", None, Some(br#"{"username":"zed","password":"wrongwrong"}"#)).unwrap().status, 401);
     }
     assert_eq!(c.request("POST", "/v1/login", None, Some(br#"{"username":"zed","password":"wrongwrong"}"#)).unwrap().status, 429);
+}
+
+/// `GET /v1/me/summary`, `POST /v1/attest` and `GET /v1/attest/<code>`: only the caller's own
+/// characters; a character counts as played once it has a saved position and play time; a code is
+/// read once, carries no name, and an account holds at most three. `/v1/health` reports a valid
+/// `server.country` only.
+#[test]
+fn play_summary_and_attest() {
+    let (store, _thread) = Store::spawn(Box::new(SqliteRepo::memory().unwrap()));
+    let tls = tls::setup(&store, None, None).unwrap();
+    let ctx = AuthContext {
+        store: store.clone(),
+        session_key: Arc::new(vec![3u8; 32]),
+        netcode_key: [5u8; 32],
+        protocol_id: shared::net::PROTOCOL_ID,
+        game_addr: "127.0.0.1:5999".parse().unwrap(),
+        issued: IssuedTokens::default(),
+        limits: Arc::new(limit::Limits::new(200.0, 50.0)),
+        status: ServerStatus::new(),
+        attests: Default::default(),
+    };
+    let addr = http::start(ctx, tls.config.clone(), "127.0.0.1:0".parse().unwrap()).unwrap();
+    let c = AccountClient::new(&addr.to_string(), 0, Pin::FirstUse).unwrap();
+    let look = shared::appearance::Appearance::default();
+    let (ada, _) = c.register(&creds("ada", "correct horse")).unwrap();
+    let (bob, _) = c.register(&creds("bob", "correct horse")).unwrap();
+    c.save_character(&ada.session, &CharacterEntry { name: "Ada".into(), appearance: look.clone() }).unwrap();
+    c.save_character(&bob.session, &CharacterEntry { name: "Bob".into(), appearance: look.clone() }).unwrap();
+    // Made, never in the world: listed, not played.
+    let s = c.summary(&ada.session).unwrap();
+    assert_eq!((s.played_s, s.characters.len(), s.characters[0].name.as_str(), s.characters[0].last_seen.as_deref()), (0, 1, "Ada", None));
+    let code = c.attest(&ada.session).unwrap();
+    assert!(code.code.len() >= 32 && code.expires_s == 300);
+    let check = |code: &str| c.request("GET", &format!("/v1/attest/{code}"), None, None).unwrap();
+    let r = check(&code.code);
+    assert_eq!((r.status, serde_json::from_slice::<serde_json::Value>(&r.body).unwrap()), (200, serde_json::json!({"played":false,"played_s":0})));
+    assert_eq!(check(&code.code).status, 404, "single use");
+    // In the world for 90 s.
+    store
+        .call_blocking(|r| {
+            let id = r.account_by_name("ada").unwrap().unwrap().id;
+            let ch = r.list_characters(id).unwrap()[0].id;
+            let st = crate::store::CharState { world: "overland".into(), feet: [1.0, 2.0, 3.0], yaw: 0.0, hp: 100.0, mana: 100.0, ancient: 0.0, playtime_s: 90.4 };
+            r.save_state(ch, &st, 1_796_119_323).unwrap();
+        })
+        .unwrap();
+    let s = c.summary(&ada.session).unwrap();
+    assert_eq!((s.played_s, s.characters[0].played_s, s.characters[0].last_seen.as_deref()), (90, 90, Some("2026-12-01T10:02:03Z")));
+    assert!(s.characters.iter().all(|ch| ch.name != "Bob"), "nobody else's characters");
+    let code = c.attest(&ada.session).unwrap().code;
+    let body = check(&code).body;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), serde_json::json!({"played":true,"played_s":90}));
+    assert!(!String::from_utf8_lossy(&body).contains("ada") && !String::from_utf8_lossy(&body).to_lowercase().contains("ada"), "no names");
+    let b = c.attest(&bob.session).unwrap().code;
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&check(&b).body).unwrap()["played"], false);
+    // Three live codes per account, then 429.
+    for _ in 0..3 {
+        c.attest(&ada.session).unwrap();
+    }
+    assert!(matches!(c.attest(&ada.session), Err(AccountError::Http { status: 429, .. })));
+    assert!(matches!(c.summary("forged"), Err(AccountError::Http { status: 401, .. })));
+    assert!(matches!(c.attest("forged"), Err(AccountError::Http { status: 401, .. })));
+    assert_eq!(check("unknown-code").status, 404);
+    assert_eq!(c.request("GET", "/v1/attest", None, None).unwrap().status, 405);
+    // Country: two capital letters or nothing.
+    assert_eq!(http::country("GB").as_deref(), Some("GB"));
+    for bad in ["", "gb", "GBR", "G1", " G", "ÉÉ"] {
+        assert_eq!(http::country(bad), None, "{bad:?}");
+    }
+    assert!(c.health().unwrap().country.is_empty(), "not set: not reported");
 }

@@ -61,8 +61,8 @@ representative at an online or offline event.
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the community leaders responsible for enforcement at:
 
-this repository's Security tab, "Report a vulnerability". The report is private: only the
-maintainers can read it. Say that it is a conduct report.
+openhl@agentmail.to, or this repository's Security tab, "Report a vulnerability". Both are private: only the
+maintainers can read them. Say that it is a conduct report.
 
 All complaints will be reviewed and investigated promptly and fairly.
 

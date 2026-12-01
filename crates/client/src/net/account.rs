@@ -30,23 +30,80 @@ pub(crate) fn known_path() -> Option<PathBuf> {
     shared::paths::openhl_path("known_servers.json")
 }
 
+/// The pin file, keyed by [`server_key`]. A file written before the key existed (keys as typed)
+/// is migrated here and written back: entries are re-keyed in file order and the FIRST pin of
+/// each server is kept, so a certificate matching only a later spelling's pin is refused as
+/// "Certificate changed" (docs/design/security.md "One server key").
 fn load_known() -> BTreeMap<String, String> {
-    known_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    let Some(path) = known_path() else { return BTreeMap::new() };
+    let Ok(bytes) = std::fs::read(&path) else { return BTreeMap::new() };
+    let Ok(Ordered(entries)) = serde_json::from_slice::<Ordered>(&bytes) else { return BTreeMap::new() };
+    let (m, changed) = migrate_known(entries);
+    if changed && let Ok(b) = serde_json::to_vec_pretty(&m) {
+        let _ = std::fs::write(&path, b);
+        bevy::log::info!("account: pinned certificates re-keyed by server");
+    }
+    m
 }
 
-/// The pin for `server` (`host:port`).
+/// `(key as written, fingerprint)` in file order -> the map by [`server_key`] (first pin wins), and
+/// whether anything changed.
+fn migrate_known(entries: Vec<(String, String)>) -> (BTreeMap<String, String>, bool) {
+    let mut m = BTreeMap::new();
+    let mut changed = false;
+    for (k, v) in entries {
+        let key = server_key(&k);
+        changed |= key != k;
+        if m.contains_key(&key) {
+            changed = true;
+            if m.get(&key) != Some(&v) {
+                bevy::log::warn!("account: {key} had two pinned certificates under different spellings; keeping the first");
+            }
+            continue;
+        }
+        m.insert(key, v);
+    }
+    (m, changed)
+}
+
+/// A JSON object's entries in file order (serde_json's map is sorted).
+struct Ordered(Vec<(String, String)>);
+
+impl<'de> serde::Deserialize<'de> for Ordered {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Ordered;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map of server to fingerprint")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut a: A) -> Result<Ordered, A::Error> {
+                let mut v = vec![];
+                while let Some(e) = a.next_entry::<String, String>()? {
+                    v.push(e);
+                }
+                Ok(Ordered(v))
+            }
+        }
+        d.deserialize_map(V)
+    }
+}
+
+/// The pin for `server` (any spelling of its address: [`server_key`]).
 pub fn pin_for(server: &str) -> Pin {
     if let Some(fp) = std::env::var("OPENHL_AUTH_FINGERPRINT").ok().and_then(|s| parse_fingerprint(&s)) {
         return Pin::Fingerprint(fp);
     }
-    load_known().get(server).and_then(|s| parse_fingerprint(s)).map_or(Pin::FirstUse, Pin::Fingerprint)
+    load_known().get(&server_key(server)).and_then(|s| parse_fingerprint(s)).map_or(Pin::FirstUse, Pin::Fingerprint)
 }
 
 /// Records `server`'s certificate after a first-use contact.
 fn remember(server: &str, fp: &[u8; 32]) {
     let Some(path) = known_path() else { return };
+    let server = &server_key(server);
     let mut m = load_known();
-    if m.get(server).is_some_and(|v| parse_fingerprint(v) == Some(*fp)) {
+    if m.contains_key(server) {
+        // Never replaced here: only the player's "Forget certificate" / "Trust it" changes a pin.
         return;
     }
     m.insert(server.to_owned(), fingerprint_hex(fp));
@@ -64,7 +121,7 @@ fn remember(server: &str, fp: &[u8; 32]) {
 /// first one did. True if a pin was removed.
 pub fn forget(server: &str) -> bool {
     let Some(path) = known_path() else { return false };
-    let server = normalize_server(server);
+    let server = server_key(server);
     let mut m = load_known();
     if !forget_in(&mut m, &server) {
         return false;
@@ -86,7 +143,7 @@ pub fn forget(server: &str) -> bool {
 /// False if `fp_hex` isn't a fingerprint or the file can't be written.
 pub fn trust(server: &str, fp_hex: &str) -> bool {
     let (Some(path), Some(fp)) = (known_path(), parse_fingerprint(fp_hex)) else { return false };
-    let server = normalize_server(server);
+    let server = server_key(server);
     let mut m = load_known();
     forget_in(&mut m, &server);
     m.insert(server.clone(), fingerprint_hex(&fp));
@@ -105,10 +162,11 @@ pub fn trust(server: &str, fp_hex: &str) -> bool {
     }
 }
 
-/// Removes `server` (already normalised; any case) from a pin map.
+/// Removes `server` (any spelling) from a pin map.
 fn forget_in(m: &mut BTreeMap<String, String>, server: &str) -> bool {
     let before = m.len();
-    m.retain(|k, _| !k.eq_ignore_ascii_case(server));
+    let key = server_key(server);
+    m.retain(|k, _| server_key(k) != key);
     m.len() != before
 }
 
@@ -131,13 +189,59 @@ impl std::fmt::Debug for AccountSession {
     }
 }
 
-/// `host` -> `host:5000`.
+/// `host` -> `host:5000` (the address as dialed and shown; compare servers with [`server_key`]).
 pub fn normalize_server(server: &str) -> String {
     let s = server.trim();
     match s.rsplit_once(':') {
         Some((h, p)) if !h.is_empty() && p.parse::<u16>().is_ok() => s.to_owned(),
         _ => format!("{s}:{DEFAULT_PORT}"),
     }
+}
+
+/// THE key for a server (docs/design/security.md "One server key"): lowercase host, trailing
+/// dot removed, explicit port (5000 by default; leading zeros dropped), and an IPv4 address in
+/// dotted-decimal form whatever spelling the resolver would accept (`127.1`, `0x7f.0.0.1`,
+/// `0177.0.0.1`, `2130706433` are all `127.0.0.1`). Pins, remembered sessions, known servers,
+/// favourites and directory matches all compare servers by this key.
+pub fn server_key(server: &str) -> String {
+    let s = server.trim();
+    let (host, port) = match s.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && !h.ends_with(':') && p.parse::<u16>().is_ok() => (h, p.parse::<u16>().unwrap_or(DEFAULT_PORT)),
+        _ => (s, DEFAULT_PORT),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = ipv4_loose(&host).map_or(host, |ip| ip.to_string());
+    format!("{host}:{port}")
+}
+
+/// An IPv4 address in any form `inet_aton` (and so the Windows resolver) accepts: 1 to 4 parts,
+/// each decimal, `0x` hex or leading-zero octal, the last part filling the remaining bytes.
+fn ipv4_loose(host: &str) -> Option<std::net::Ipv4Addr> {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let num = |p: &str| -> Option<u64> {
+        if let Some(h) = p.strip_prefix("0x") {
+            if h.is_empty() || h.len() > 8 { None } else { u64::from_str_radix(h, 16).ok() }
+        } else if p.len() > 1 && p.starts_with('0') {
+            u64::from_str_radix(&p[1..], 8).ok().filter(|_| p.len() <= 12)
+        } else if !p.is_empty() && p.len() <= 10 && p.bytes().all(|b| b.is_ascii_digit()) {
+            p.parse().ok()
+        } else {
+            None
+        }
+    };
+    let vals: Vec<u64> = parts.iter().map(|p| num(p)).collect::<Option<_>>()?;
+    let (head, last) = vals.split_at(vals.len() - 1);
+    if head.iter().any(|v| *v > 255) || last[0] >= 1u64 << (8 * (4 - head.len())) {
+        return None;
+    }
+    let mut v: u32 = 0;
+    for (i, b) in head.iter().enumerate() {
+        v |= (*b as u32) << (24 - 8 * i);
+    }
+    Some(std::net::Ipv4Addr::from(v | last[0] as u32))
 }
 
 impl AccountSession {
@@ -239,6 +343,21 @@ impl AccountSession {
         Ok(r)
     }
 
+    /// This account's characters on this server (`GET /v1/me/summary`).
+    pub fn summary(&self) -> Result<shared::account::PlaySummary, AccountError> {
+        self.with_session(|s| self.client.summary(s))
+    }
+
+    /// A one-time play proof from this server for the OpenHL directory (`POST /v1/attest`).
+    pub fn attest(&self) -> Result<shared::account::Attest, AccountError> {
+        self.with_session(|s| self.client.attest(s))
+    }
+
+    /// The realms directory this session's server is listed in (`""`: none).
+    pub fn directory(&self) -> String {
+        self.directory.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
     /// A fresh single-use netcode connect token for `character` (fetched right before connecting).
     pub fn connect_token(&self, character: &str) -> Result<Vec<u8>, AccountError> {
         let req = ConnectRequest { character: character.to_owned(), server: self.server.clone(), protocol: shared::net::PROTOCOL_ID };
@@ -292,9 +411,17 @@ impl AccountSession {
     /// rotated token is saved for `server` and replaces the sibling's entry.
     pub fn restore_at(saved: &Saved, server: &str) -> Result<Arc<AccountSession>, AccountError> {
         let server = normalize_server(server);
-        let client = AccountClient::new(&server, DEFAULT_PORT, pin_for(&server))?;
-        let tokens = match client.refresh(&saved.refresh) {
-            Ok(t) => t,
+        // The pin is looked up by `server_key`, so a session saved under another spelling of
+        // this server never goes out under first-use trust while a pin for it exists.
+        let pin = pin_for(&server);
+        let client = AccountClient::new(&server, DEFAULT_PORT, pin)?;
+        let (tokens, client) = match client.refresh_seen(&saved.refresh) {
+            Ok((t, fp)) => {
+                if pin == Pin::FirstUse {
+                    remember(&server, &fp);
+                }
+                (t, AccountClient { pin: Pin::Fingerprint(fp), ..client })
+            }
             Err(e) => {
                 // Only the server the token was saved for can say it's dead (a sibling refusing it forgets nothing).
                 if matches!(e, AccountError::Http { status: 401, .. }) && server_key(&saved.server) == server_key(&server) {
@@ -351,24 +478,38 @@ pub(crate) fn sessions_path() -> Option<PathBuf> {
     std::env::var_os("OPENHL_SESSION_FILE").map(PathBuf::from).or_else(|| shared::paths::openhl_path("session.json"))
 }
 
-fn server_key(server: &str) -> String {
-    normalize_server(server).to_ascii_lowercase()
-}
-
 impl Sessions {
+    /// The session file, sealed with DPAPI ([`super::protect`]). A plain file from an older build is
+    /// read once and written back sealed; a sealed file that can't be opened is dropped (sign in
+    /// again), never a crash. Entries for the same server under different spellings collapse to
+    /// the first (the most recent).
     pub fn load() -> Self {
         if !remember_enabled() {
             return Self::default();
         }
-        sessions_path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let Some(path) = sessions_path() else { return Self::default() };
+        let (bytes, migrate) = match super::protect::read(&path) {
+            super::protect::Read::Missing => return Self::default(),
+            super::protect::Read::Sealed(b) => (b, false),
+            super::protect::Read::Plain(b) => (b, true),
+            super::protect::Read::Unreadable => {
+                bevy::log::warn!("account: the remembered sign-in can't be opened on this account; sign in again");
+                return Self::default();
+            }
+        };
+        let mut f: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        let n = f.sessions.len();
+        let mut seen = std::collections::HashSet::new();
+        f.sessions.retain(|s| seen.insert(server_key(&s.server)));
+        if migrate || n != f.sessions.len() {
+            f.save();
+        }
+        f
     }
 
     fn save(&self) {
         let Some(path) = sessions_path() else { return };
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let r = serde_json::to_vec_pretty(self).map_err(|e| e.to_string()).and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()));
+        let r = serde_json::to_vec_pretty(self).map_err(|e| e.to_string()).and_then(|b| super::protect::write(&path, &b).map_err(|e| e.to_string()));
         if let Err(e) = r {
             bevy::log::warn!("account: couldn't save the session: {e}");
         }
@@ -414,15 +555,15 @@ pub fn forget_session(server: &str) {
     }
 }
 
-/// What the front-end's server list learns about one server: its `/v1/health` answer and how
-/// long the whole round trip (TCP + TLS + request) took, in ms. Read-only: never remembers a
+/// What the front-end's server list learns about one server: its `/v1/health` answer and its
+/// ping: the TCP connect time of that request (one network round trip to the server's account
+/// port; the TLS handshake and the request are not counted). Read-only: never remembers a
 /// certificate (only a login does that, `AccountSession::login`).
 pub fn server_info(server: &str) -> Result<(shared::account::ServerInfo, u32), AccountError> {
     let server = normalize_server(server);
     let client = AccountClient::new(&server, DEFAULT_PORT, pin_for(&server))?;
-    let t = std::time::Instant::now();
-    let info = client.health()?;
-    Ok((info, t.elapsed().as_millis().min(u32::MAX as u128) as u32))
+    let (info, connect) = client.health_timed()?;
+    Ok((info, connect.as_millis().min(u32::MAX as u128) as u32))
 }
 
 /// The names in the game on `server` (`GET /v1/players`; the launcher's friends presence).
@@ -485,6 +626,91 @@ mod tests {
         assert_eq!(f.sessions.len(), 2);
         let old: Sessions = serde_json::from_str(r#"{"sessions":[{"server":"x:5000","account":"a","refresh":"t"}]}"#).unwrap();
         assert_eq!(old.sessions[0].directory, "");
+    }
+
+    /// F5: one key for every spelling of a server.
+    #[test]
+    fn server_key_spellings() {
+        let k = server_key("play.example.com:5000");
+        for s in ["Play.Example.COM", "play.example.com.", "PLAY.example.com.:5000", " play.example.com:05000 "] {
+            assert_eq!(server_key(s), k, "{s}");
+        }
+        assert_ne!(server_key("play.example.com:5001"), k);
+        let ip = server_key("127.0.0.1:5000");
+        for s in ["127.0.0.1", "127.1", "127.0.1", "0x7f.0.0.1", "0177.0.0.1", "2130706433", "0x7F000001", "127.0.0.1.:5000", "127.000.000.001"] {
+            assert_eq!(server_key(s), ip, "{s}");
+        }
+        assert_eq!(server_key("10.0.0.256"), "10.0.0.256:5000", "not an address: left as a name");
+        assert_eq!(server_key("1.2.3.4.5"), "1.2.3.4.5:5000");
+    }
+
+    /// F5: an old pin file keyed as typed is re-keyed; the first pin of a server is kept (a later
+    /// spelling's different pin then reads as "Certificate changed").
+    #[test]
+    fn pin_file_migration_keeps_the_first_pin() {
+        let entries = vec![
+            ("Play.Example.com:5000".to_owned(), "AA".to_owned()),
+            ("play.example.com.".to_owned(), "BB".to_owned()),
+            ("127.1:5000".to_owned(), "CC".to_owned()),
+            ("other.example:5000".to_owned(), "DD".to_owned()),
+        ];
+        let (m, changed) = migrate_known(entries);
+        assert!(changed);
+        assert_eq!(m.get("play.example.com:5000").map(String::as_str), Some("AA"));
+        assert_eq!(m.get("127.0.0.1:5000").map(String::as_str), Some("CC"));
+        assert_eq!(m.len(), 3);
+        let (_, again) = migrate_known(m.into_iter().collect());
+        assert!(!again, "a migrated file stays as it is");
+        let Ordered(v) = serde_json::from_str(r#"{"z:1":"A","a:1":"B"}"#).unwrap();
+        assert_eq!(v[0].0, "z:1", "file order is kept");
+    }
+
+    /// F5: the pin is found under any spelling, so a remembered session restored under another
+    /// spelling is never sent under first-use trust.
+    #[test]
+    fn pins_are_found_under_any_spelling() {
+        let _g = PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let p = std::env::temp_dir().join(format!("openhl-pins-spelling-{}.json", std::process::id()));
+        let fp = fingerprint_hex(&[7u8; 32]);
+        std::fs::write(&p, format!(r#"{{"Play.Example.com:5000": "{fp}"}}"#)).unwrap();
+        // SAFETY: tests that touch this env hold PIN_ENV_LOCK.
+        unsafe { std::env::set_var("OPENHL_KNOWN_SERVERS", &p) };
+        for s in ["play.example.com", "PLAY.EXAMPLE.COM.:5000", "play.example.com:5000"] {
+            assert_eq!(pin_for(s), Pin::Fingerprint([7u8; 32]), "{s}");
+        }
+        assert_eq!(pin_for("other.example"), Pin::FirstUse);
+        let back: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert!(back.contains_key("play.example.com:5000"), "migrated on load");
+        assert!(forget("PLAY.example.com."));
+        assert_eq!(pin_for("play.example.com"), Pin::FirstUse);
+        unsafe { std::env::remove_var("OPENHL_KNOWN_SERVERS") };
+    }
+
+    /// F10(a): an old plain session file is sealed on first load (same sessions, spellings of one
+    /// server collapsed to the newest); a sealed file that can't be opened is dropped.
+    #[test]
+    fn session_file_is_sealed_and_migrated() {
+        let _g = PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let p = std::env::temp_dir().join(format!("openhl-session-seal-{}.json", std::process::id()));
+        std::fs::write(&p, r#"{"sessions":[{"server":"Realm.Example.:5000","account":"ada","refresh":"TOKEN1"},{"server":"realm.example","account":"ada","refresh":"TOKEN0"}]}"#).unwrap();
+        // SAFETY: tests that touch these env vars hold PIN_ENV_LOCK.
+        unsafe { std::env::set_var("OPENHL_SESSION_FILE", &p) };
+        let f = Sessions::load();
+        assert_eq!(f.sessions.len(), 1);
+        assert_eq!(f.get("realm.example").map(|s| s.refresh.as_str()), Some("TOKEN1"));
+        let raw = std::fs::read(&p).unwrap();
+        if cfg!(windows) {
+            assert!(!raw.windows(6).any(|w| w == b"TOKEN1"), "sealed on disk");
+        }
+        assert_eq!(Sessions::load(), f, "reads back");
+        if cfg!(windows) {
+            let mut bad = raw.clone();
+            let n = bad.len();
+            bad[n - 3] ^= 0x55;
+            std::fs::write(&p, bad).unwrap();
+            assert_eq!(Sessions::load(), Sessions::default(), "unreadable: signed out, no crash");
+        }
+        unsafe { std::env::remove_var("OPENHL_SESSION_FILE") };
     }
 
     #[test]

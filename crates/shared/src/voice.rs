@@ -24,6 +24,24 @@ pub const MAX_FRAME_BYTES: usize = 400;
 pub const RATE_PER_S: f32 = 55.0;
 pub const RATE_BURST: f32 = 15.0;
 
+/// Smallest frame our encoder sends: the TOC byte and at least one byte of audio (DTX is off, so a
+/// TOC-only frame, which the decoder would conceal, never comes from an honest client).
+pub const MIN_FRAME_BYTES: usize = 2;
+
+/// Opus TOC configurations our encoder (client `voicechat::codec`: 48 kHz mono, 20 ms, VOIP,
+/// voice signal, ~28 kbps VBR) produces: SILK narrow/medium/wide band and hybrid super-wide/full
+/// band, each at 20 ms (RFC 6716 §3.1). CELT-only needs ~64 kbps for voice and is never chosen.
+pub const OPUS_CONFIGS: [u8; 5] = [1, 5, 9, 13, 15];
+
+/// Docs/design/security.md "Voice frames": `opus` is exactly what our encoder sends: 2..=400
+/// bytes, a TOC byte with one of [`OPUS_CONFIGS`], mono, one frame (code 0), so it decodes to
+/// exactly [`FRAME_SAMPLES`] samples. The server checks it before relaying and every client
+/// before decoding; anything else is dropped unread.
+pub fn valid_frame(opus: &[u8]) -> bool {
+    let Some(&toc) = opus.first() else { return false };
+    (MIN_FRAME_BYTES..=MAX_FRAME_BYTES).contains(&opus.len()) && OPUS_CONFIGS.contains(&(toc >> 3)) && toc & 0b100 == 0 && toc & 0b11 == 0
+}
+
 /// Unordered unreliable channel for voice frames (stale audio is worthless).
 pub struct VoiceChannel;
 
@@ -139,6 +157,29 @@ pub fn seq_newer(a: u16, b: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_frames_are_validated() {
+        let frame = |toc: u8, len: usize| {
+            let mut v = vec![toc];
+            v.resize(len, 0x55);
+            v
+        };
+        for c in OPUS_CONFIGS {
+            assert!(valid_frame(&frame(c << 3, 80)), "config {c}");
+        }
+        assert!(!valid_frame(&[]), "empty");
+        assert!(!valid_frame(&frame(13 << 3, 1)), "TOC only (would be concealed)");
+        assert!(!valid_frame(&frame(13 << 3, MAX_FRAME_BYTES + 1)), "oversized");
+        assert!(valid_frame(&frame(13 << 3, MAX_FRAME_BYTES)));
+        assert!(!valid_frame(&frame((13 << 3) | 0b100, 80)), "stereo");
+        for code in 1..=3u8 {
+            assert!(!valid_frame(&frame((13 << 3) | code, 80)), "frame count code {code}");
+        }
+        for c in [0u8, 2, 3, 12, 14, 16, 19, 31] {
+            assert!(!valid_frame(&frame(c << 3, 80)), "config {c}: not a 20 ms SILK/hybrid frame");
+        }
+    }
 
     fn at(id: u64, x: f32, world: &str) -> Earshot<'_> {
         Earshot { id, pos: Vec3::new(x, 0.0, 0.0), world, placed: true }

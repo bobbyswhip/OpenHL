@@ -129,6 +129,7 @@ fn text(ui: &HlUi, t: &Text) -> String {
 
 fn clamp_cell(mut c: ItemCell) -> ItemCell {
     c.id = c.id.chars().take(limits::LABEL_CHARS * 2).collect();
+    c.item = c.item.chars().take(128).collect();
     c
 }
 
@@ -156,8 +157,41 @@ fn receive(
     }
 }
 
+/// Every plugin beacon at once (all plugins together; different `plugin` strings can't escape it).
+const BEACONS_TOTAL: usize = 64;
+
+/// The message's plugin name cleaned and capped on arrival (it is printed into toasts, banners
+/// and window footers), its ids capped, and a beacon's floats checked.
+fn clean(m: &mut PluginUi) {
+    use shared::untrusted::{display_text, finite_in};
+    let label = |p: &mut String| *p = display_text(p, limits::LABEL_CHARS);
+    let id = |p: &mut String| *p = p.chars().take(limits::LABEL_CHARS * 2).collect();
+    match m {
+        PluginUi::Toast { plugin, .. } | PluginUi::Notify { plugin, .. } | PluginUi::Hint { plugin, .. } | PluginUi::ZoneBanner { plugin, .. } => label(plugin),
+        PluginUi::BeaconSet { id: i, pos, max_distance, ttl_secs, plugin, .. } => {
+            label(plugin);
+            id(i);
+            if !shared::untrusted::all_finite(&pos.to_array(), shared::untrusted::MAX_COORD) {
+                *pos = Vec3::ZERO;
+            }
+            *max_distance = max_distance.and_then(|d| finite_in(d, 0.0, 1.0e5));
+            *ttl_secs = ttl_secs.and_then(|t| finite_in(t, 0.0, 86_400.0));
+        }
+        PluginUi::BeaconClear { id: i, plugin } => {
+            label(plugin);
+            id(i);
+        }
+        PluginUi::Confirm { window, plugin, .. } | PluginUi::Open { window, plugin, .. } => {
+            label(plugin);
+            id(window);
+        }
+        PluginUi::Patch { window, .. } | PluginUi::Close { window } => id(window),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn apply(m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &mut MessageWriter<HlTextToast>, notes: &mut MessageWriter<HlNotify>, hints: Option<&mut super::hints::HlHints>, req: &mut HudRequests) {
+fn apply(mut m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &mut MessageWriter<HlTextToast>, notes: &mut MessageWriter<HlNotify>, hints: Option<&mut super::hints::HlHints>, req: &mut HudRequests) {
+    clean(&mut m);
     match m {
         PluginUi::Toast { text: t, plugin } => {
             toasts.write(HlTextToast(format!("[{plugin}] {}", text(ui, &t.clamped(limits::TOAST_CHARS)))));
@@ -175,7 +209,7 @@ fn apply(m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &mut 
         }
         PluginUi::BeaconSet { id, pos, follow, icon, max_distance, ttl_secs, plugin, .. } => {
             let mine = st.beacons.values().filter(|b| b.plugin == plugin).count();
-            if !st.beacons.contains_key(&id) && mine >= limits::BEACONS_PER_PLUGIN {
+            if !st.beacons.contains_key(&id) && (mine >= limits::BEACONS_PER_PLUGIN || st.beacons.len() >= BEACONS_TOTAL) {
                 return;
             }
             st.beacons.insert(id, Beacon { plugin, pos, follow, icon, max_distance, expires: ttl_secs.map(|t| now + t) });
@@ -245,7 +279,7 @@ fn apply(m: PluginUi, st: &mut PluginUiState, ui: &HlUi, now: f32, toasts: &mut 
                     }
                     PatchOp::SetInput(t) => {
                         if let Some(i) = w.input.as_mut() {
-                            i.3 = text(ui, &t).chars().take(i.2 as usize).collect();
+                            i.3 = text(ui, &t.clamped(i.2 as usize)).chars().take(i.2 as usize).collect();
                         }
                     }
                 }
@@ -562,6 +596,20 @@ mod tests {
         let mut s = Schedule::default();
         s.add_systems((receive, beacons, typing, clicks, render, esc_closes));
         s.initialize(&mut world).unwrap();
+    }
+
+    /// F8: the plugin name is cleaned and capped on arrival, and a beacon's floats are checked.
+    #[test]
+    fn plugin_messages_are_cleaned() {
+        let mut m = PluginUi::Toast { text: Text::lit("hi"), plugin: format!("evil\u{202e}\n{}", "p".repeat(500)) };
+        clean(&mut m);
+        let PluginUi::Toast { plugin, .. } = m else { unreachable!() };
+        assert!(plugin.starts_with("evil p") && plugin.chars().count() == limits::LABEL_CHARS);
+        let mut b = PluginUi::BeaconSet { id: "x".repeat(1000), pos: Vec3::new(f32::NAN, 0.0, 0.0), follow: None, label: Text::lit(""), icon: Default::default(), max_distance: Some(f32::INFINITY), ttl_secs: Some(f32::NAN), plugin: "p".into() };
+        clean(&mut b);
+        let PluginUi::BeaconSet { id, pos, max_distance, ttl_secs, .. } = b else { unreachable!() };
+        assert_eq!((id.chars().count(), pos, max_distance, ttl_secs), (limits::LABEL_CHARS * 2, Vec3::ZERO, None, None));
+        assert_eq!(Text::lit("a\u{1b}[2Jb\u{200b}").clamped(limits::TITLE_CHARS), Text::lit("a[2Jb"));
     }
 
     fn win(id: &str) -> Win {

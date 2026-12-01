@@ -7,8 +7,9 @@
 //!   "plugins": ["hello-world"], "banner": "banner.png" }
 //! ```
 //!
-//! Every field is optional. `banner` is a PNG or JPEG (at most [`MAX_BANNER`] bytes; 1280 x 360
-//! or larger at that aspect looks best) served by `GET /v1/banner`. Read once at start-up.
+//! Every field is optional. `banner` is a PNG (at most [`MAX_BANNER`] bytes and
+//! `shared::account::MAX_BANNER_SIDE` pixels per side; 1280 x 360 looks best) served by
+//! `GET /v1/banner`. Clients refuse anything else. Read once at start-up.
 //! `GET /v1/players` lists the names in the game (the friends list's presence), kept by the game
 //! loop in [`super::ServerStatus::online_names`].
 
@@ -18,7 +19,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 /// Largest banner served (the client's 1 MiB response cap, after base64).
-pub const MAX_BANNER: usize = 700 * 1024;
+pub const MAX_BANNER: usize = shared::account::MAX_BANNER_BYTES;
 const MAX_TEXT: usize = 2000;
 const MAX_ITEMS: usize = 32;
 
@@ -45,7 +46,7 @@ pub struct Listing {
 /// `GET /v1/banner`'s answer.
 #[derive(Serialize)]
 pub struct BannerReply {
-    /// base64 (standard) of the PNG / JPEG.
+    /// base64 (standard) of the PNG.
     pub image: String,
 }
 
@@ -86,9 +87,15 @@ fn from_file(f: ListingFile, dir: &Path) -> Listing {
                 bevy::log::warn!("listing: banner {} is {} KiB; the limit is {} KiB", p.display(), bytes.len() / 1024, MAX_BANNER / 1024);
                 None
             }
-            Ok(bytes) if is_image(&bytes) => Some(bytes),
+            Ok(bytes) if is_image(&bytes) => match png_size(&bytes) {
+                Some((w, h)) if w <= shared::account::MAX_BANNER_SIDE && h <= shared::account::MAX_BANNER_SIDE => Some(bytes),
+                _ => {
+                    bevy::log::warn!("listing: banner {} is larger than {} pixels per side", p.display(), shared::account::MAX_BANNER_SIDE);
+                    None
+                }
+            },
             Ok(_) => {
-                bevy::log::warn!("listing: banner {} is not a PNG or JPEG", p.display());
+                bevy::log::warn!("listing: banner {} is not a PNG (players' launchers show PNG banners only)", p.display());
                 None
             }
             Err(e) => {
@@ -101,7 +108,15 @@ fn from_file(f: ListingFile, dir: &Path) -> Listing {
 }
 
 fn is_image(b: &[u8]) -> bool {
-    b.starts_with(b"\x89PNG\r\n\x1a\n") || b.starts_with(&[0xFF, 0xD8, 0xFF])
+    b.starts_with(b"\x89PNG\r\n\x1a\n")
+}
+
+/// The PNG's IHDR width and height.
+fn png_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    Some((u32::from_be_bytes(b.get(16..20)?.try_into().ok()?), u32::from_be_bytes(b.get(20..24)?.try_into().ok()?)))
 }
 
 pub fn banner_reply(l: &Listing) -> Option<BannerReply> {
@@ -120,5 +135,23 @@ mod tests {
         assert_eq!(l.tags, vec!["rp"]);
         assert_eq!(l.rules[0].len(), 200);
         assert!(l.banner.is_none());
+    }
+
+    #[test]
+    fn banner_is_png_within_limits() {
+        let png = |w: u32, h: u32| {
+            let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            b.extend_from_slice(&w.to_be_bytes());
+            b.extend_from_slice(&h.to_be_bytes());
+            b.extend_from_slice(&[8, 6, 0, 0, 0]);
+            b
+        };
+        let dir = std::env::temp_dir().join(format!("openhl-listing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes, ok) in [("ok.png", png(1280, 360), true), ("huge.png", png(100_000, 100_000), false), ("photo.jpg", vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0], false)] {
+            std::fs::write(dir.join(name), &bytes).unwrap();
+            let f = ListingFile { banner: Some(name.into()), ..Default::default() };
+            assert_eq!(from_file(f, &dir).banner.is_some(), ok, "{name}");
+        }
     }
 }

@@ -44,11 +44,14 @@ impl Text {
     pub fn lit(s: impl Into<String>) -> Self {
         Text::Lit(s.into())
     }
-    /// Truncated to `max` characters (literals only; keys are short identifiers).
+    /// Cleaned and capped to `max` characters (docs/design/security.md "Server text"): control,
+    /// bidi and invisible characters dropped; a short text is one line, a long one (a body) keeps
+    /// its line breaks. A key is cleaned and capped at 128 (it shows as itself when unknown).
     pub fn clamped(self, max: usize) -> Self {
         match self {
-            Text::Lit(s) if s.chars().count() > max => Text::Lit(s.chars().take(max).collect()),
-            t => t,
+            Text::Lit(s) if max <= limits::TITLE_CHARS => Text::Lit(crate::untrusted::display_text(&s, max)),
+            Text::Lit(s) => Text::Lit(crate::untrusted::display_block(&s, max, 24)),
+            Text::Loc(k) => Text::Loc(crate::untrusted::display_text(&k, 128)),
         }
     }
 }
@@ -224,8 +227,8 @@ pub fn register_shared_properties() {
 pub fn receive_property_sync(mut links: Query<&mut lightyear::prelude::MessageReceiver<PropertySync>>) {
     for mut rx in &mut links {
         for sync in rx.receive() {
-            for e in crate::props::apply_remote(&sync.entries, sync.full) {
-                warn!("properties from the server: {e}");
+            for e in crate::props::apply_remote(&sync.entries, sync.full).iter().take(8) {
+                warn!("properties from the server: {}", crate::untrusted::log_text(e));
             }
         }
     }

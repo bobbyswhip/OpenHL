@@ -26,6 +26,10 @@ use shared::{
 
 use super::HlUi;
 use super::anim::HlAnimPlayer;
+
+/// Letters taken from one inbox answer, and each letter's text (the server's own cap).
+const MAX_LETTERS: usize = 200;
+const LETTER_CHARS: usize = shared::trade::MAIL_MAX_TEXT;
 use super::build::{HlInstance, desired_size, set_shown, set_text, set_tint, spawn_widget};
 use super::vendor::{CATEGORIES, ICON_BUTTON, ITEM_GROUP, LEGEND_ITEM, NAV_BUTTON, VENDOR, bind_icon, category_of};
 use crate::camera::{InputBlocked, LocalPlayer};
@@ -171,7 +175,11 @@ pub(crate) fn net_io(
     mut arx: Query<&mut MessageReceiver<MailArrived>, With<NetClient>>,
 ) {
     let now = time.elapsed_secs();
-    for s in trx.iter_mut().flat_map(|mut rx| rx.receive().collect::<Vec<_>>()) {
+    // Server and player text: cleaned and capped on arrival (docs/design/security.md "Server text").
+    use shared::untrusted::{display_block, display_text};
+    for mut s in trx.iter_mut().flat_map(|mut rx| rx.receive().collect::<Vec<_>>()) {
+        s.partner = display_text(&s.partner, shared::untrusted::PLAYER_NAME_CHARS);
+        s.reason = display_text(&s.reason, 300);
         let prev = view.sync.phase;
         info!(
             "trade: {:?} with {:?} (mine {} g + {} stack(s), theirs {} g + {} stack(s), accepted {:?}, confirmed {:?}){}",
@@ -193,7 +201,14 @@ pub(crate) fn net_io(
         view.sync = s;
         view.at = now;
     }
-    for l in mrx.iter_mut().flat_map(|mut rx| rx.receive().collect::<Vec<_>>()) {
+    for mut l in mrx.iter_mut().flat_map(|mut rx| rx.receive().collect::<Vec<_>>()) {
+        l.reason = display_text(&l.reason, 300);
+        l.letters.truncate(MAX_LETTERS);
+        for m in &mut l.letters {
+            m.from = display_text(&m.from, shared::untrusted::PLAYER_NAME_CHARS);
+            m.text = display_block(&m.text, LETTER_CHARS, 40);
+            m.kind = display_text(&m.kind, 32);
+        }
         info!("owlpost: {} letter(s){}{}", l.letters.len(), if l.at_post { " (at the post)" } else { "" }, if l.reason.is_empty() { String::new() } else { format!(": {}", l.reason) });
         for m in &l.letters {
             info!("owlpost:   #{} {} from {}: {} g, cod {}, {} stack(s), {:?}", m.id, m.kind, m.from, m.gold, m.cod, m.items.len(), m.text.chars().take(40).collect::<String>());
@@ -201,7 +216,12 @@ pub(crate) fn net_io(
         mail.list = Some(l);
         mail.at = now;
     }
-    let arrived: Vec<MailArrived> = arx.iter_mut().flat_map(|mut rx| rx.receive().collect::<Vec<_>>()).collect();
+    let arrived: Vec<MailArrived> = arx
+        .iter_mut()
+        .flat_map(|mut rx| rx.receive().collect::<Vec<_>>())
+        .take(16)
+        .map(|a| MailArrived { from: display_text(&a.from, shared::untrusted::PLAYER_NAME_CHARS) })
+        .collect();
     // Not connected yet: requests stay queued in `OUT` until the link is up.
     let Ok((mut ttx, mut mtx)) = client.single_mut() else {
         mail.arrived.extend(arrived.into_iter().map(|a| a.from));

@@ -221,6 +221,130 @@ fn input(commands: &mut Commands, parent: Entity, theme: &UiTheme, value: &str, 
     commands.spawn((theme.text(shown, 15.0 * s, color, FontRole::Body), ChildOf(id)));
 }
 
+/// A country's flag `h` px high (at its aspect, at most twice as wide), or a blank plate when the
+/// country is unknown or its flag isn't loaded.
+fn flag(commands: &mut Commands, parent: Entity, st: &LauncherState, cc: Option<&str>, h: f32) {
+    match cc.and_then(|c| st.servers.flags.get(c)).and_then(|f| f.clone()) {
+        Some((img, size)) => {
+            let w = (h * size.x as f32 / size.y.max(1) as f32).min(h * 2.0);
+            commands.spawn((ImageNode::new(img), Node { width: px(w), height: px(h), flex_shrink: 0.0, ..default() }, ChildOf(parent)));
+        }
+        None => {
+            commands.spawn((Node { width: px(h * 1.5), height: px(h), flex_shrink: 0.0, border: UiRect::all(px(1.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.06)), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18)), ChildOf(parent)));
+        }
+    }
+}
+
+/// The expanded server page (a list row, or an `openhl://join/` / `server/` link): name, flag,
+/// state, players, ping, version, address; Play (first); the player's characters there when this PC
+/// has a session for it; Report once they have played there; the host's listing.
+fn server_page(commands: &mut Commands, panel: Entity, st: &LauncherState, theme: &UiTheme, i: usize, s: f32) {
+    let e = &st.servers.entries[i];
+    let k = key(&e.addr);
+    let r = st.servers.rows().get(i).cloned().unwrap_or_default();
+    let head = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(18.0 * s), width: percent(100), margin: UiRect::bottom(px(8.0 * s)), ..default() }, ChildOf(panel))).id();
+    super::menu::btn(commands, head, theme, "Back", Act::ClosePage, super::menu::Btn::Normal, 150.0 * s, 44.0 * s, s);
+    flag(commands, head, st, r.country.as_deref(), 24.0 * s);
+    commands.spawn((theme.text(r.name.clone(), 26.0 * s, theme.gold, FontRole::Header), ChildOf(head)));
+    let facts = rowbox(commands, panel, 16.0 * s);
+    if let Some(cc) = &r.country {
+        text(commands, facts, theme, cc.clone(), 14.0 * s, theme.dim);
+    }
+    let (line, color) = match st.servers.status.get(&k) {
+        Some(Status::Online { players, capacity, .. }) => (format!("{players} / {capacity} players"), theme.text),
+        Some(Status::Incompatible(why)) => (why.clone(), theme.error),
+        Some(Status::Offline(_)) => ("Offline".to_owned(), theme.error),
+        Some(Status::CertChanged { .. }) => ("Certificate changed".to_owned(), theme.error),
+        Some(Status::Asleep) => ("Asleep".to_owned(), theme.dim),
+        Some(Status::Starting) => (starting_text(st, &e.addr), theme.gold),
+        _ => ("Checking...".to_owned(), theme.dim),
+    };
+    dot(commands, facts, if matches!(st.servers.status.get(&k), Some(Status::Online { .. })) { green() } else { color }, 9.0 * s);
+    text(commands, facts, theme, line, 14.0 * s, color);
+    text(commands, facts, theme, r.ping.map_or("-".into(), |p| format!("{p} ms")), 14.0 * s, theme.text);
+    let info = st.servers.details.get(&k);
+    if let Some(v) = info.map(|i| i.version.clone()).filter(|v| !v.is_empty()) {
+        text(commands, facts, theme, v, 13.0 * s, theme.dim);
+    }
+    text(commands, facts, theme, e.addr.clone(), 13.0 * s, theme.dim);
+    let acts = rowbox(commands, panel, 6.0 * s);
+    if st.servers.page_play {
+        // Opened by a website's Play (`openhl://join/`): Play is the big first button.
+        super::menu::btn(commands, acts, theme, "Play", Act::JoinServer(i), super::menu::Btn::Primary, 300.0 * s, 56.0 * s, s);
+    } else {
+        button(commands, acts, theme, "Play", Act::JoinServer(i), true, s);
+    }
+    button(commands, acts, theme, if r.favourite { "Unfavourite" } else { "Favourite" }, Act::ToggleFavourite, false, s);
+    if st.selected_cert_changed() {
+        button(commands, acts, theme, "Forget certificate", Act::ForgetCert, false, s);
+    }
+    if !(st.v3 && st.servers.realm(&e.addr).is_some()) {
+        button(commands, acts, theme, "Remove", Act::RemoveServer, false, s);
+    }
+    if st.servers.can_report(&e.addr) {
+        button(commands, acts, theme, "Report", Act::Report, false, s);
+    }
+    if !st.status.is_empty() {
+        text(commands, panel, theme, st.status.clone(), 13.0 * s, theme.error);
+    }
+    let body = commands.spawn((ScrollList, Interaction::default(), Node { flex_direction: FlexDirection::Column, row_gap: px(6.0 * s), max_height: px(380.0 * s), min_height: px(0), overflow: Overflow::scroll_y(), margin: UiRect::top(px(10.0 * s)), ..default() }, ScrollPosition::default(), ChildOf(panel))).id();
+    match st.servers.summaries.get(&k) {
+        Some(super::servers::PageSummary::Ready(sum)) if !sum.characters.is_empty() => {
+            commands.spawn((theme.text("YOUR CHARACTERS HERE", 13.0 * s, theme.gold, FontRole::Header), ChildOf(body)));
+            for c in &sum.characters {
+                let row = colbox(commands, body, Node { padding: UiRect::axes(px(8.0 * s), px(4.0 * s)), border: UiRect::left(px(2.0 * s)), ..default() });
+                commands.entity(row).insert(BorderColor::all(theme.gold.with_alpha(0.5)));
+                commands.spawn((theme.text(super::directory::clean_name(&c.name, "?"), 15.0 * s, theme.text, FontRole::Header), ChildOf(row)));
+                let line = super::played::character_line(c);
+                if !line.is_empty() {
+                    text(commands, row, theme, line, 13.0 * s, theme.dim);
+                }
+            }
+        }
+        Some(super::servers::PageSummary::Loading) => {
+            text(commands, body, theme, "Loading your characters...", 13.0 * s, theme.dim);
+        }
+        _ => {}
+    }
+    if let Some(i) = info {
+        if !i.description.is_empty() {
+            text(commands, body, theme, i.description.clone(), 14.0 * s, theme.text);
+        }
+        if !i.tags.is_empty() {
+            let tr = rowbox(commands, body, 6.0 * s);
+            for t in &i.tags {
+                let pill = commands.spawn((Node { padding: UiRect::axes(px(8.0 * s), px(2.0 * s)), border: UiRect::all(px(1.0)), ..default() }, BorderColor::all(theme.gold.with_alpha(0.5)), ChildOf(tr))).id();
+                text(commands, pill, theme, t.clone(), 12.0 * s, theme.gold);
+            }
+        }
+        for (label, items) in [("RULES", &i.rules), ("PLUGINS", &i.plugins)] {
+            if !items.is_empty() {
+                commands.spawn((theme.text(label, 13.0 * s, theme.gold, FontRole::Header), ChildOf(body)));
+                for (n, x) in items.iter().enumerate() {
+                    text(commands, body, theme, if label == "RULES" { format!("{}. {x}", n + 1) } else { x.clone() }, 13.0 * s, theme.text);
+                }
+            }
+        }
+    }
+}
+
+/// A checkbox with its label (the server list's filters, List publicly).
+fn checkbox(commands: &mut Commands, parent: Entity, theme: &UiTheme, label: &str, act: Act, on: bool, s: f32) {
+    let t = commands
+        .spawn((
+            Button,
+            act,
+            crate::sfx::ui::UiSound,
+            ShellRow { selected: on },
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(6.0 * s), padding: UiRect::axes(px(8.0 * s), px(5.0 * s)), ..default() },
+            BackgroundColor(Color::NONE),
+            ChildOf(parent),
+        ))
+        .id();
+    commands.spawn((Node { width: px(12.0 * s), height: px(12.0 * s), border: UiRect::all(px(1.5 * s)), ..default() }, BorderColor::all(theme.gold), BackgroundColor(if on { theme.gold } else { Color::NONE }), ChildOf(t)));
+    commands.spawn((theme.text(label, 13.0 * s, if on { theme.gold } else { theme.text }, FontRole::Body), ChildOf(t)));
+}
+
 /// A small coloured status dot.
 fn dot(commands: &mut Commands, parent: Entity, color: Color, d: f32) {
     commands.spawn((Node { width: px(d), height: px(d), flex_shrink: 0.0, border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(color), ChildOf(parent)));
@@ -352,6 +476,10 @@ pub(super) fn home(commands: &mut Commands, panel: Entity, st: &LauncherState, t
 // ---------------------------------------------------------------------------
 
 pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, theme: &UiTheme, w: f32, s: f32) {
+    if let Some(i) = st.servers.page_index() {
+        server_page(commands, panel, st, theme, i, s);
+        return;
+    }
     if st.v3 {
         super::menu::header(commands, panel, theme, "Servers", s);
     }
@@ -364,20 +492,7 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
     input(commands, bar, theme, &b.search, if st.v3 { "Search" } else { "Search name, tag or address" }, Act::FocusSearch, st.focus == Focus::Search, if st.v3 { 240.0 * s } else { (w * 0.28).clamp(200.0 * s, 360.0 * s) }, s);
     let filters: &[(&str, Filter)] = if st.v3 { &[] } else { &[("Hide offline", Filter::HideOffline), ("Hide full", Filter::HideFull), ("Hide empty", Filter::HideEmpty), ("Same version", Filter::CompatibleOnly)] };
     for &(label, f) in filters {
-        let on = b.filter_on(f);
-        let t = commands
-            .spawn((
-                Button,
-                Act::ToggleFilter(f),
-                crate::sfx::ui::UiSound, ShellRow { selected: on },
-                Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(6.0 * s), padding: UiRect::axes(px(8.0 * s), px(5.0 * s)), ..default() },
-                BackgroundColor(Color::NONE),
-                ChildOf(bar),
-            ))
-            .id();
-        let bx = commands.spawn((Node { width: px(12.0 * s), height: px(12.0 * s), border: UiRect::all(px(1.5 * s)), ..default() }, BorderColor::all(theme.gold), BackgroundColor(if on { theme.gold } else { Color::NONE }), ChildOf(t))).id();
-        let _ = bx;
-        commands.spawn((theme.text(label, 13.0 * s, if on { theme.gold } else { theme.text }, FontRole::Body), ChildOf(t)));
+        checkbox(commands, bar, theme, label, Act::ToggleFilter(f), b.filter_on(f), s);
     }
     if st.v3 {
         // Refresh at the row's right end, level with the tabs.
@@ -398,7 +513,7 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
     let rows = st.servers.rows();
     let order = super::servers::visible(&rows, b);
     // Columns: fav | name | players | ping | tags.
-    let (c_fav, c_players, c_ping) = (22.0 * s, 104.0 * s, 72.0 * s);
+    let (c_fav, c_flag, c_players, c_ping) = (22.0 * s, 40.0 * s, 104.0 * s, 72.0 * s);
     let c_tags = if list_w > 760.0 * s { 170.0 * s } else { 0.0 };
     let head = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, padding: UiRect::axes(px(8.0 * s), px(4.0 * s)), border: UiRect::bottom(px(1.0)), ..default() }, BorderColor::all(theme.gold.with_alpha(0.4)), ChildOf(left))).id();
     let col_head = |commands: &mut Commands, label: &str, col: SortCol, width: Option<f32>| {
@@ -414,7 +529,7 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
             .id();
         commands.spawn((theme.text(format!("{label}{arrow}"), 12.0 * s, if on { theme.gold } else { theme.dim }, FontRole::Header), ChildOf(n)));
     };
-    commands.spawn((Node { width: px(c_fav), flex_shrink: 0.0, ..default() }, ChildOf(head)));
+    commands.spawn((Node { width: px(c_fav + c_flag), flex_shrink: 0.0, ..default() }, ChildOf(head)));
     col_head(commands, "NAME", SortCol::Name, None);
     col_head(commands, "PLAYERS", SortCol::Players, Some(c_players));
     col_head(commands, "PING", SortCol::Ping, Some(c_ping));
@@ -436,14 +551,20 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
         };
         text(commands, list, theme, msg, 14.0 * s, theme.dim);
     }
+    let mut community_head = false;
     for &i in &order {
         let r = &rows[i];
         let e = &st.servers.entries[i];
         let sel = i == st.servers.selected;
+        if r.community && !community_head {
+            community_head = true;
+            let h = commands.spawn((Node { padding: UiRect::new(px(8.0 * s), px(8.0 * s), px(12.0 * s), px(4.0 * s)), border: UiRect::bottom(px(1.0)), ..default() }, BorderColor::all(theme.gold.with_alpha(0.25)), ChildOf(list))).id();
+            commands.spawn((theme.text("COMMUNITY", 12.0 * s, theme.gold, FontRole::Header), ChildOf(h)));
+        }
         let row = commands
             .spawn((
                 Button,
-                Act::SelectServer(i),
+                Act::OpenServer(i),
                 crate::sfx::ui::UiSound, ShellRow { selected: sel },
                 Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, padding: UiRect::axes(px(8.0 * s), px(7.0 * s)), border: UiRect::bottom(px(1.0)), ..default() },
                 BackgroundColor(Color::NONE),
@@ -455,6 +576,8 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
         if r.favourite {
             dot(commands, fav, theme.gold, 8.0 * s);
         }
+        let fl = commands.spawn((Node { width: px(c_flag), flex_shrink: 0.0, ..default() }, ChildOf(row))).id();
+        flag(commands, fl, st, r.country.as_deref(), 18.0 * s);
         let name = colbox(commands, row, Node { flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), overflow: Overflow::clip(), ..default() });
         let status = match st.servers.status.get(&key(&e.addr)) {
             None | Some(Status::Checking) => ("Checking...".to_owned(), theme.dim),
@@ -487,7 +610,11 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
     let foot = rowbox(commands, left, 8.0 * s);
     commands.entity(foot).insert(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(8.0 * s), row_gap: px(4.0 * s), flex_wrap: FlexWrap::Wrap, margin: UiRect::top(px(10.0 * s)), ..default() });
     input(commands, foot, theme, &st.servers.direct, if st.v3 { "IP or host:port" } else { "Direct connect: host:port" }, Act::FocusDirect, st.focus == Focus::Direct, if st.v3 { 220.0 * s } else { (list_w * 0.42).clamp(200.0 * s, 340.0 * s) }, s);
-    button(commands, foot, theme, if st.v3 { "Join" } else { "Connect" }, Act::DirectConnect, false, s);
+    let listing = st.servers.list_publicly && st.servers.directory_on();
+    button(commands, foot, theme, if listing && st.v3 { "List" } else if st.v3 { "Join" } else { "Connect" }, Act::DirectConnect, false, s);
+    if st.servers.directory_on() {
+        checkbox(commands, foot, theme, "List publicly", Act::TogglePublic, st.servers.list_publicly, s);
+    }
     if st.v3 {
         // One row: join by address at the left, hosting at the right.
         commands.spawn((Node { flex_grow: 1.0, ..default() }, ChildOf(foot)));
@@ -497,6 +624,9 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
     } else {
         button(commands, foot, theme, "Add to list", Act::AddDirect, false, s);
         button(commands, foot, theme, "Play offline", Act::PlayOffline, false, s);
+    }
+    if let Some((line, ok)) = &st.servers.listing_line {
+        text(commands, left, theme, line.clone(), 13.0 * s, if *ok { theme.gold } else { theme.error });
     }
     if !st.v3 {
         let who = st.selected_character().map_or("No character selected".to_owned(), |c| format!("Playing as {c}"));
@@ -1164,22 +1294,20 @@ pub(super) fn tick(
     mut crest_seen: Local<Option<String>>,
     hw: Option<Res<crate::hw::HardwareScaling>>,
 ) {
-    use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
-    use bevy::asset::RenderAssetUsages;
     // Banners.
     if st.servers.poll_banner() {
         st.dirty = true;
     }
     let fetched: Vec<(String, Vec<u8>)> = st.servers.banners.iter().filter_map(|(k, b)| if let Banner::Fetched(v) = b { Some((k.clone(), v.clone())) } else { None }).collect();
     for (k, bytes) in fetched {
-        let ext = if bytes.starts_with(&[0xFF, 0xD8]) { "jpg" } else { "png" };
-        let b = match Image::from_buffer(&bytes, ImageType::Extension(ext), CompressedImageFormats::NONE, true, ImageSampler::linear(), RenderAssetUsages::default()) {
+        // Server bytes: PNG only, decoded with limits (never `Image::from_buffer`).
+        let b = match crate::safe_png::image(&bytes, &crate::safe_png::BANNER) {
             Ok(img) => {
                 let size = img.size();
                 Banner::Ready(images.add(img), size)
             }
             Err(e) => {
-                warn!("servers: {k}: banner image: {e}");
+                warn!("servers: {k}: banner image refused: {e}");
                 Banner::None
             }
         };
@@ -1188,6 +1316,19 @@ pub(super) fn tick(
     }
     if st.screen == Screen::Servers {
         st.servers.want_banner();
+        // Flags: each country's file decoded once.
+        let want: Vec<String> = st.servers.entries.iter().filter_map(|e| st.servers.country_of(&e.addr)).filter(|cc| !st.servers.flags.contains_key(cc)).collect();
+        for cc in want {
+            // The country code comes from the directory: the shipped flag file is decoded with
+            // the same limits as anything else the list leads to.
+            let img = super::flags::bytes(&cc).and_then(|b| crate::safe_png::image(&b, &crate::safe_png::PngLimits { max_bytes: 64 * 1024, max_side: 512, max_pixels: 512 * 512 }).ok());
+            let v = img.map(|img| {
+                let size = img.size();
+                (images.add(img), size)
+            });
+            st.servers.flags.insert(cc, v);
+            st.dirty = true;
+        }
     }
     // Friends' presence.
     if st.screen == Screen::Friends {

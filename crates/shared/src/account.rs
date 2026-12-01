@@ -69,6 +69,24 @@ pub struct Tokens {
     pub recovery_code: Option<String>,
 }
 
+impl Tokens {
+    /// Made safe on arrival: the account name and recovery code are display text (cleaned and
+    /// capped); a token that is not visible ASCII (it goes into a request header) is dropped, so
+    /// the next call fails instead of carrying it.
+    pub fn cleaned(mut self) -> Self {
+        let token = |t: &mut String| {
+            if t.len() > 4096 || !t.bytes().all(|b| b.is_ascii_graphic()) {
+                t.clear();
+            }
+        };
+        token(&mut self.session);
+        token(&mut self.refresh);
+        self.account = crate::untrusted::display_text(&self.account, 64);
+        self.recovery_code = self.recovery_code.map(|c| crate::untrusted::display_text(&c, 128));
+        self
+    }
+}
+
 /// M11 `POST /v1/password` (with the session bearer): change the password. Every other session
 /// of the account is logged out; the answer is a fresh [`Tokens`].
 #[derive(Serialize, Deserialize, Clone)]
@@ -117,10 +135,13 @@ pub struct CharacterEntry {
     pub appearance: Appearance,
 }
 
-/// Character names: 2..=24 chars, letters/digits/space/`'`/`-`/`_`, trimmed, no double spaces.
-/// The server's one rule (`server::store::valid_character_name` re-exports this), shared so the
-/// creator (`appearance::creator`) can validate a name as the player types it instead of only
-/// finding out the name was invalid once a save round-trips to the server.
+/// Character names: 2..=24 chars, letters/digits/space/`'`/`-`/`_`, trimmed, no double spaces,
+/// not a Windows device name (`CON`, `nul`, `COM1`...). The server's one rule
+/// (`server::store::valid_character_name` re-exports this), shared so the creator
+/// (`appearance::creator`) can validate a name as the player types it, and so the client can
+/// refuse any name a server sends that this rule would not have produced (a name is also a file
+/// name on the client: `docs/design/security.md`). The grammar has no `.`, `/`, `\`, `:`,
+/// control, format or bidi characters, so a valid name is always a plain file stem.
 pub fn valid_character_name(name: &str) -> Result<String, String> {
     let n = name.trim();
     let len = n.chars().count();
@@ -130,7 +151,23 @@ pub fn valid_character_name(name: &str) -> Result<String, String> {
     if !n.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '\'' | '-' | '_')) || n.contains("  ") {
         return Err("character names may use letters, digits, spaces, ' - and _".into());
     }
+    if is_device_name(n) {
+        return Err("that name is reserved".into());
+    }
     Ok(n.to_owned())
+}
+
+/// A Windows reserved device name (case-insensitive, any trailing spaces ignored): `CON`, `PRN`,
+/// `AUX`, `NUL`, `COM0..9`, `LPT0..9` (also with superscript digits ¹²³, which Windows reserves too).
+pub fn is_device_name(stem: &str) -> bool {
+    let s = stem.trim_end_matches(' ').to_ascii_lowercase();
+    if matches!(s.as_str(), "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let mut c = s.chars();
+    let head: String = c.by_ref().take(3).collect();
+    let rest: Vec<char> = c.collect();
+    (head == "com" || head == "lpt") && rest.len() == 1 && (rest[0].is_ascii_digit() || matches!(rest[0], '¹' | '²' | '³'))
 }
 
 /// `GET /v1/characters`.
@@ -179,6 +216,94 @@ pub struct ServerInfo {
     /// `GET /v1/banner` serves an image.
     #[serde(default)]
     pub banner: bool,
+    /// The host's ISO 3166-1 alpha-2 country (`server.country`; empty: not given). The launcher
+    /// shows its flag.
+    #[serde(default)]
+    pub country: String,
+}
+
+/// Caps on what a server's `/v1/health` may show (applied on arrival, [`ServerInfo::clean`]).
+pub const MAX_INFO_TAGS: usize = 16;
+pub const MAX_INFO_RULES: usize = 32;
+pub const MAX_INFO_PLUGINS: usize = 64;
+
+impl ServerInfo {
+    /// Server text made safe to show (docs/design/security.md "Server text"): every string
+    /// cleaned of control, bidi and invisible characters and capped, lists capped.
+    pub fn clean(mut self) -> Self {
+        use crate::untrusted::{display_block, display_list, display_text};
+        self.name = display_text(&self.name, 48);
+        self.version = display_text(&self.version, 64);
+        self.description = display_block(&self.description, 2000, 40);
+        self.tags = display_list(&self.tags, MAX_INFO_TAGS, 24);
+        self.rules = display_list(&self.rules, MAX_INFO_RULES, 200);
+        self.plugins = display_list(&self.plugins, MAX_INFO_PLUGINS, 64);
+        self.country = display_text(&self.country, 2);
+        self
+    }
+}
+
+/// `GET /v1/me/summary` (Bearer): the caller's own characters on this server, from its store.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PlaySummary {
+    /// Seconds in the world, all characters.
+    #[serde(default)]
+    pub played_s: u64,
+    #[serde(default)]
+    pub characters: Vec<CharacterSummary>,
+}
+
+/// One character in [`PlaySummary`]. Optional fields are absent when the store has nothing for them
+/// (a character never placed in the world has no gold, play time or last seen).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct CharacterSummary {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub house: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<u8>,
+    /// Combat level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gold: Option<u64>,
+    #[serde(default)]
+    pub played_s: u64,
+    /// RFC 3339 (UTC): the character's last save in the world.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<String>,
+}
+
+/// `POST /v1/attest` (Bearer): a one-time code anyone can check once at `GET /v1/attest/<code>`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Attest {
+    pub code: String,
+    pub expires_s: u64,
+}
+
+/// `GET /v1/attest/<code>`: whether the account behind the code has played on this server.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct AttestCheck {
+    pub played: bool,
+    #[serde(default)]
+    pub played_s: u64,
+}
+
+/// Unix seconds as RFC 3339 UTC (`2026-12-01T10:00:00Z`), without a date crate.
+pub fn rfc3339(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let secs = unix.rem_euclid(86_400);
+    // Howard Hinnant's civil_from_days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs % 3600 / 60, secs % 60)
 }
 
 /// `GET /v1/players`: the names in the game right now (the launcher's friends presence).
@@ -188,7 +313,14 @@ pub struct OnlinePlayers {
     pub names: Vec<String>,
 }
 
-/// `GET /v1/banner`: the server's banner image (PNG or JPEG), base64 (standard alphabet).
+/// Largest banner image a client accepts and a server serves (decoded bytes; fits the client's
+/// 1 MiB response cap after base64).
+pub const MAX_BANNER_BYTES: usize = 700 * 1024;
+/// Largest banner a client decodes (pixels per side; a 1280 x 360 banner is the intended size).
+pub const MAX_BANNER_SIDE: u32 = 2048;
+
+/// `GET /v1/banner`: the server's banner image (PNG; clients refuse anything else), base64
+/// (standard alphabet).
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Banner {
     #[serde(default)]
@@ -381,6 +513,12 @@ impl AccountClient {
 
     /// One request (`Connection: close`). `body` is JSON.
     pub fn request(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<&[u8]>) -> Result<Response, AccountError> {
+        self.request_timed(method, path, bearer, body).map(|(r, _)| r)
+    }
+
+    /// [`Self::request`], and how long the TCP connect took (one network round trip: the server
+    /// list's ping, since every request is a fresh connection).
+    pub fn request_timed(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<&[u8]>) -> Result<(Response, Duration), AccountError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let verifier = Arc::new(PinVerifier { pin: self.pin, seen: Mutex::new(None), provider: provider.clone() });
         let config = rustls::ClientConfig::builder_with_provider(provider)
@@ -391,7 +529,9 @@ impl AccountClient {
             .with_no_client_auth();
         let name = ServerName::try_from(self.host.clone()).map_err(|e| AccountError::Tls(format!("{}: {e}", self.host)))?;
         let conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| AccountError::Tls(e.to_string()))?;
+        let t0 = std::time::Instant::now();
         let tcp = TcpStream::connect_timeout(&self.addr, Duration::from_secs(6)).map_err(|e| AccountError::Network(format!("{}: {e}", self.addr)))?;
+        let connect = t0.elapsed();
         let _ = tcp.set_read_timeout(Some(Duration::from_secs(20)));
         let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
         let mut tls = rustls::StreamOwned::new(conn, tcp);
@@ -438,42 +578,80 @@ impl AccountClient {
         }
         let fingerprint = verifier.seen.lock().unwrap_or_else(|e| e.into_inner()).ok_or_else(|| AccountError::Tls("no certificate".into()))?;
         let (status, body) = parse_response(&raw)?;
-        Ok(Response { status, body, fingerprint })
+        Ok((Response { status, body, fingerprint }, connect))
     }
 
     /// `request` + JSON in/out; a non-2xx answer becomes [`AccountError::Http`] with the
     /// server's message. Returns the observed fingerprint with the value.
     pub fn call<Req: Serialize, Resp: DeserializeOwned>(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<&Req>) -> Result<(Resp, [u8; 32]), AccountError> {
+        self.call_timed(method, path, bearer, body).map(|(v, fp, _)| (v, fp))
+    }
+
+    /// [`Self::call`], and the TCP connect time ([`Self::request_timed`]).
+    pub fn call_timed<Req: Serialize, Resp: DeserializeOwned>(&self, method: &str, path: &str, bearer: Option<&str>, body: Option<&Req>) -> Result<(Resp, [u8; 32], Duration), AccountError> {
         let bytes = body.map(serde_json::to_vec).transpose().map_err(|e| AccountError::Protocol(e.to_string()))?;
-        let r = self.request(method, path, bearer, bytes.as_deref())?;
+        let (r, connect) = self.request_timed(method, path, bearer, bytes.as_deref())?;
         if !(200..300).contains(&r.status) {
-            let message = serde_json::from_slice::<ApiError>(&r.body).map(|e| e.error).unwrap_or_else(|_| format!("HTTP {}", r.status));
+            // Server text, cleaned on arrival (docs/design/security.md).
+            let message = serde_json::from_slice::<ApiError>(&r.body)
+                .map(|e| crate::untrusted::display_text(&e.error, 300))
+                .ok()
+                .filter(|m| !m.is_empty())
+                .unwrap_or_else(|| format!("HTTP {}", r.status));
             return Err(AccountError::Http { status: r.status, message });
         }
         let v = serde_json::from_slice(&r.body).map_err(|e| AccountError::Protocol(e.to_string()))?;
-        Ok((v, r.fingerprint))
+        Ok((v, r.fingerprint, connect))
+    }
+
+    /// `GET /v1/health` and the TCP connect time (the server list's ping).
+    pub fn health_timed(&self) -> Result<(ServerInfo, Duration), AccountError> {
+        self.call_timed::<(), ServerInfo>("GET", &format!("{API}/health"), None, None).map(|(v, _, t)| (v.clean(), t))
+    }
+
+    /// `GET /v1/me/summary` (the session's own characters here), text cleaned and capped.
+    pub fn summary(&self, session: &str) -> Result<PlaySummary, AccountError> {
+        use crate::untrusted::display_text;
+        let mut s = self.call::<(), PlaySummary>("GET", &format!("{API}/me/summary"), Some(session), None)?.0;
+        s.characters.truncate(16);
+        for c in &mut s.characters {
+            c.name = display_text(&c.name, 24);
+            c.house = c.house.as_deref().map(|h| display_text(h, 16));
+            c.last_seen = c.last_seen.as_deref().map(|h| display_text(h, 32));
+        }
+        Ok(s)
+    }
+
+    /// `POST /v1/attest`: a one-time play proof for the directory.
+    pub fn attest(&self, session: &str) -> Result<Attest, AccountError> {
+        self.call::<serde_json::Value, Attest>("POST", &format!("{API}/attest"), Some(session), Some(&serde_json::json!({}))).map(|r| r.0)
     }
 
     pub fn register(&self, c: &Credentials) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/register"), None, Some(c))
+        self.call("POST", &format!("{API}/register"), None, Some(c)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
     }
 
     pub fn login(&self, c: &Credentials) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/login"), None, Some(c))
+        self.call("POST", &format!("{API}/login"), None, Some(c)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
     }
 
     /// M11: change the password (logs out every other session).
     pub fn change_password(&self, session: &str, req: &PasswordChange) -> Result<Tokens, AccountError> {
-        self.call("POST", &format!("{API}/password"), Some(session), Some(req)).map(|(t, _)| t)
+        self.call("POST", &format!("{API}/password"), Some(session), Some(req)).map(|(t, _): (Tokens, _)| t.cleaned())
     }
 
     /// M11: set a new password with the account's recovery code (the answer carries a new code).
     pub fn recover(&self, req: &RecoverRequest) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/recover"), None, Some(req))
+        self.call("POST", &format!("{API}/recover"), None, Some(req)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
     }
 
     pub fn refresh(&self, refresh: &str) -> Result<Tokens, AccountError> {
-        self.call("POST", &format!("{API}/refresh"), None, Some(&RefreshRequest { refresh: refresh.to_owned() })).map(|r| r.0)
+        self.refresh_seen(refresh).map(|r| r.0)
+    }
+
+    /// [`Self::refresh`] and the certificate fingerprint the server presented.
+    pub fn refresh_seen(&self, refresh: &str) -> Result<(Tokens, [u8; 32]), AccountError> {
+        self.call("POST", &format!("{API}/refresh"), None, Some(&RefreshRequest { refresh: refresh.to_owned() })).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
     }
 
     pub fn logout(&self, refresh: &str) -> Result<(), AccountError> {
@@ -491,18 +669,23 @@ impl AccountClient {
 
     /// `GET /v1/health` (no login): the server's name and player count.
     pub fn health(&self) -> Result<ServerInfo, AccountError> {
-        self.call::<(), ServerInfo>("GET", &format!("{API}/health"), None, None).map(|r| r.0)
+        self.call::<(), ServerInfo>("GET", &format!("{API}/health"), None, None).map(|r| r.0.clean())
     }
 
-    /// `GET /v1/players` (servers older than it answer 404).
+    /// `GET /v1/players` (servers older than it answer 404): at most 1024 names, each cleaned.
     pub fn players(&self) -> Result<OnlinePlayers, AccountError> {
-        self.call::<(), OnlinePlayers>("GET", &format!("{API}/players"), None, None).map(|r| r.0)
+        let p = self.call::<(), OnlinePlayers>("GET", &format!("{API}/players"), None, None)?.0;
+        Ok(OnlinePlayers { names: crate::untrusted::display_list(&p.names, 1024, 32) })
     }
 
-    /// `GET /v1/banner`: the image's bytes.
+    /// `GET /v1/banner`: the image's bytes (at most [`MAX_BANNER_BYTES`]; the client still
+    /// validates and decodes them with limits before showing anything).
     pub fn banner(&self) -> Result<Vec<u8>, AccountError> {
         use base64::Engine;
         let b = self.call::<(), Banner>("GET", &format!("{API}/banner"), None, None)?.0;
+        if b.image.len() > MAX_BANNER_BYTES.div_ceil(3) * 4 {
+            return Err(AccountError::Protocol("banner too large".into()));
+        }
         base64::engine::general_purpose::STANDARD.decode(b.image.as_bytes()).map_err(|e| AccountError::Protocol(e.to_string()))
     }
 
@@ -555,8 +738,7 @@ pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u
     }
     req.extend_from_slice(b"\r\n");
     req.extend_from_slice(body);
-    let mut raw = vec![];
-    if tls {
+    let raw = if tls {
         let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
@@ -567,18 +749,34 @@ pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u
         let conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| AccountError::Tls(e.to_string()))?;
         let mut s = rustls::StreamOwned::new(conn, tcp);
         s.write_all(&req).map_err(|e| AccountError::Tls(e.to_string()))?;
-        match s.read_to_end(&mut raw) {
-            Ok(_) => {}
-            // A server that closes without TLS close_notify: keep what arrived.
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
-            Err(e) => return Err(AccountError::Tls(e.to_string())),
-        }
+        read_capped(&mut s, MAX_RESPONSE).map_err(|e| AccountError::Tls(e.to_string()))?
     } else {
         let mut s = tcp;
         s.write_all(&req).map_err(|e| AccountError::Network(e.to_string()))?;
-        s.read_to_end(&mut raw).map_err(|e| AccountError::Network(e.to_string()))?;
-    }
+        read_capped(&mut s, MAX_RESPONSE).map_err(|e| AccountError::Network(e.to_string()))?
+    };
     parse_response(&raw)
+}
+
+/// Reads to EOF, refusing more than `cap` bytes (an `InvalidData` "response too large" error). A
+/// peer that closes without TLS close_notify keeps what arrived.
+fn read_capped(r: &mut impl Read, cap: usize) -> std::io::Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(raw),
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if raw.len() > cap {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "response too large"));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => return Ok(raw),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), AccountError> {
@@ -607,6 +805,22 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), AccountError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rfc3339_dates() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(rfc3339(1_796_119_323), "2026-12-01T10:02:03Z");
+        assert_eq!(rfc3339(-1), "1969-12-31T23:59:59Z");
+    }
+
+    #[test]
+    fn summary_omits_what_the_store_lacks() {
+        let s = PlaySummary { played_s: 5, characters: vec![CharacterSummary { name: "Ada".into(), played_s: 5, ..Default::default() }] };
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::json!({"played_s":5,"characters":[{"name":"Ada","played_s":5}]}));
+        let back: PlaySummary = serde_json::from_str(r#"{"played_s":1,"characters":[{"name":"B","house":"Ravenclaw","year":2,"level":3,"gold":40,"played_s":1,"last_seen":"2026-12-01T10:02:03Z","new":1}],"x":2}"#).unwrap();
+        assert_eq!(back.characters[0].house.as_deref(), Some("Ravenclaw"));
+    }
 
     #[test]
     fn fingerprint_round_trip() {
@@ -641,5 +855,46 @@ mod tests {
         assert!(valid_character_name(&"x".repeat(25)).is_err(), "too long");
         assert!(valid_character_name("a  b").is_err(), "double space");
         assert!(valid_character_name("ok@no").is_err(), "disallowed character");
+    }
+
+    #[test]
+    fn character_names_are_never_paths() {
+        let long = "y".repeat(300);
+        for bad in [
+            "..\\..\\x", "../../x", "C:\\x", "C:x", "\\\\host\\share\\x", "a/b", "a\\b", "x.ron", "..", ".", "...", "CON", "con", "Nul", "COM1", "lpt9", "COM¹", "aux ",
+            &long, "a\u{0}b", "ab\u{7}", "a\nb", "a\tb", "ab\u{202e}cd", "ab\u{200b}cd", "ab\u{2066}cd", "x:y", "a*b", "a?b", "a|b", "a\"b", "a<b",
+        ] {
+            assert!(valid_character_name(bad).is_err(), "{bad:?} must be refused");
+        }
+        for ok in ["Ada", "Con Man", "Console", "COM10", "Lptx", "Zoë", "Ottoline Vex"] {
+            assert_eq!(valid_character_name(ok).as_deref(), Ok(ok));
+        }
+    }
+
+    #[test]
+    fn server_info_is_cleaned_on_arrival() {
+        let raw = ServerInfo {
+            name: "Hog\u{202e}warts\n".into(),
+            description: format!("line one\u{1b}[2J\n\n\n\nline two{}", "x".repeat(5000)),
+            tags: (0..10_000).map(|i| format!("t{i}\u{200b}")).collect(),
+            rules: vec!["be\u{0} kind".into(); 100],
+            plugins: vec!["p".repeat(500); 200],
+            country: "GB\u{202e}".into(),
+            ..Default::default()
+        }
+        .clean();
+        assert_eq!(raw.name, "Hogwarts");
+        assert!(raw.description.starts_with("line one[2J\n\nline two") && raw.description.chars().count() <= 2000);
+        assert_eq!((raw.tags.len(), raw.tags[0].as_str()), (MAX_INFO_TAGS, "t0"));
+        assert_eq!((raw.rules.len(), raw.rules[0].as_str()), (MAX_INFO_RULES, "be kind"));
+        assert!(raw.plugins.len() == MAX_INFO_PLUGINS && raw.plugins.iter().all(|p| p.chars().count() == 64));
+        assert_eq!(raw.country, "GB");
+    }
+
+    #[test]
+    fn capped_reads() {
+        let big = vec![b'x'; MAX_RESPONSE + 1];
+        assert!(read_capped(&mut big.as_slice(), MAX_RESPONSE).is_err());
+        assert_eq!(read_capped(&mut &big[..10], MAX_RESPONSE).unwrap().len(), 10);
     }
 }

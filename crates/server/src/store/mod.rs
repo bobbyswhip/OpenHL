@@ -147,6 +147,28 @@ pub struct AuditEntry {
     pub detail: String,
 }
 
+/// One character of an account's play summary. `placed`: it has a saved position in the world
+/// (`character_state` with coordinates: written only once it has been in the world); `updated`
+/// is that row's last save (Unix s).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CharSummaryRow {
+    pub name: String,
+    pub house: Option<String>,
+    pub year: Option<i64>,
+    pub combat_level: Option<i64>,
+    pub gold: Option<i64>,
+    pub playtime_s: f64,
+    pub updated: Option<i64>,
+    pub placed: bool,
+}
+
+impl CharSummaryRow {
+    /// Has played here: has been in the world (a saved position) for at least a second of play time.
+    pub fn played(&self) -> bool {
+        self.placed && self.playtime_s >= 1.0
+    }
+}
+
 /// Everything a joining character needs.
 #[derive(Clone, Debug)]
 pub struct CharacterSave {
@@ -205,6 +227,8 @@ pub trait Repo: Send {
     fn membership_slots(&mut self, account: i64) -> anyhow::Result<u8>;
     fn set_appearance(&mut self, character: i64, appearance: &Appearance) -> anyhow::Result<()>;
     fn load_character(&mut self, character: i64) -> anyhow::Result<Option<CharacterSave>>;
+    /// The account's characters as `GET /v1/me/summary` shows them (read only: touches nothing).
+    fn account_summary(&mut self, account: i64) -> anyhow::Result<Vec<CharSummaryRow>>;
 
     // -- per-character state --
     fn save_state(&mut self, character: i64, state: &CharState, now: i64) -> anyhow::Result<()>;

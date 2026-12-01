@@ -154,6 +154,36 @@ mod tests {
         (0..FRAME_SAMPLES).map(|i| 0.3 * (std::f32::consts::TAU * hz * (frame * FRAME_SAMPLES + i) as f32 / SAMPLE_RATE as f32).sin()).collect()
     }
 
+    /// F6: every frame our encoder makes passes `shared::voice::valid_frame` (silence, speech-like
+    /// tones, loud noise, clipping), and malformed ones are what the validator refuses.
+    #[test]
+    fn encoder_output_passes_the_frame_validator() {
+        let mut enc = OpusEncoder::new().unwrap();
+        let mut seed = 0x1234_5678u32;
+        let mut noise = |amp: f32| -> Vec<f32> {
+            (0..FRAME_SAMPLES)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    amp * (seed as f32 / u32::MAX as f32 * 2.0 - 1.0)
+                })
+                .collect()
+        };
+        let mut frames = vec![];
+        for i in 0..50 {
+            frames.push(vec![0.0; FRAME_SAMPLES]);
+            frames.push(sine(220.0 + i as f32 * 40.0, i));
+            frames.push(noise(0.05));
+            frames.push(noise(1.0));
+            frames.push(vec![if i % 2 == 0 { 1.0 } else { -1.0 }; FRAME_SAMPLES]);
+        }
+        for (i, f) in frames.iter().enumerate() {
+            let p = enc.encode(f).unwrap();
+            assert!(shared::voice::valid_frame(&p), "frame {i}: {} bytes, TOC {:#010b}", p.len(), p[0]);
+        }
+    }
+
     fn rms(x: &[f32]) -> f32 {
         (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
     }

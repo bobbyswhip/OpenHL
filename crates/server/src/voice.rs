@@ -17,7 +17,7 @@ use bevy::prelude::*;
 use lightyear::prelude::{server::ClientOf, *};
 use shared::{
     net::{PlayerName, PlayerWorld},
-    voice::{Earshot, MAX_FRAME_BYTES, RateLimiter, Silenced, VOICE_RANGE_M, VoiceChannel, VoiceDown, VoiceMute, VoiceUp, audible},
+    voice::{Earshot, RateLimiter, Silenced, VOICE_RANGE_M, VoiceChannel, VoiceDown, VoiceMute, VoiceUp, audible},
 };
 
 use crate::{ClientInfo, ServerPlayer, ServerSettings, voice_rooms::VoiceRooms};
@@ -139,7 +139,8 @@ fn relay(
         let server_muted = state.server_muted.contains(&id);
         let Some(entry) = state.links.get_mut(&link) else { continue };
         entry.stats.frames_in += 1;
-        if frame.opus.len() > MAX_FRAME_BYTES {
+        // Only frames our encoder could have made are relayed (docs/design/security.md).
+        if !shared::voice::valid_frame(&frame.opus) {
             entry.stats.dropped_size += 1;
             continue;
         }

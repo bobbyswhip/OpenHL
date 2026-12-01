@@ -94,7 +94,9 @@ fn receive(mut target: ResMut<WeatherTarget>, mut client: Query<&mut MessageRece
         return;
     }
     let Ok(mut rx) = client.single_mut() else { return };
-    if let Some(w) = rx.receive().last() {
+    if let Some(mut w) = rx.receive().last() {
+        // Server floats: finite and in range on arrival (docs/design/security.md).
+        shared::untrusted::Sanitize::sanitize(&mut w);
         target.0 = w;
     }
 }

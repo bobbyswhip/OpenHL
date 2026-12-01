@@ -71,7 +71,12 @@ impl Scrub {
         if let Ok(t) = std::fs::read_to_string(settings_file) {
             s.settings(&t);
         }
-        s.sessions(&json(read(crate::net::account::sessions_path())));
+        // Sealed with DPAPI (net::protect): opened only to learn the names and addresses to scrub.
+        let sessions = match crate::net::account::sessions_path().map(|p| crate::net::protect::read(&p)) {
+            Some(crate::net::protect::Read::Sealed(b) | crate::net::protect::Read::Plain(b)) => b,
+            _ => vec![],
+        };
+        s.sessions(&json(sessions));
         s.known_servers(&json(read(crate::net::account::known_path())));
         s.servers(&json(read(crate::launcher::servers_path())));
         s.servers_meta(&json(read(crate::launcher::servers_meta_path())));

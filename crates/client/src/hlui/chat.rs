@@ -108,8 +108,10 @@ fn receive(mut rx: Query<&mut MessageReceiver<ChatLine>, With<NetClient>>, mut c
     let now = time.elapsed_secs();
     for mut r in rx.iter_mut() {
         for l in r.receive() {
-            let text: String = l.text.chars().take(limits::CHAT_CHARS).collect();
-            chat.lines.push((l.channel, l.from.map(|f| f.chars().take(limits::LABEL_CHARS).collect()), text, l.system, now));
+            // Server / player text: cleaned on arrival (controls, bidi, invisible characters).
+            let text = shared::untrusted::display_text(&l.text, limits::CHAT_CHARS);
+            let from = l.from.map(|f| shared::untrusted::display_text(&f, limits::LABEL_CHARS));
+            chat.lines.push((l.channel, from, text, l.system, now));
             chat.dirty = true;
         }
     }
@@ -121,11 +123,12 @@ fn receive(mut rx: Query<&mut MessageReceiver<ChatLine>, With<NetClient>>, mut c
         for c in r.receive() {
             if chat.typing && c.line == chat.draft {
                 // One option: complete it; several: list them.
-                if c.options.len() == 1 {
-                    chat.draft = c.options[0].clone();
+                let options = shared::untrusted::display_list(&c.options, 8, limits::CHAT_CHARS);
+                if options.len() == 1 {
+                    chat.draft = options[0].clone();
                     chat.options.clear();
                 } else {
-                    chat.options = c.options.into_iter().take(8).collect();
+                    chat.options = options;
                 }
                 chat.dirty = true;
             }

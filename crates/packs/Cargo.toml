@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "packs"
+description = "OpenHL content packs: manifest rules, validators and content disarm for server-sent assets (docs/design/content-packs.md)"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+# `pack.toml` parsing and the folder-to-name rule, for the server (`pack check`, server start).
+host = ["dep:toml"]
+
+[dependencies]
+# PNG only, decoded directly (never through `image`); also writes the canonical PNG.
+png = "0.18.1"
+# The Vorbis decoder kira plays every sound with; packets come from our own strict Ogg walk.
+symphonia-core = "0.6.1"
+symphonia-codec-vorbis = "0.6.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+toml = { version = "1", optional = true }

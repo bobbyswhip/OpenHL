@@ -33,8 +33,6 @@ them.
   out of the official realms.
 - We may reset, change or shut down the official realms at any time, and characters and progress
   may be lost.
-- There are no purchases. Gold and items are in-game only, have no real-money value, and may not
-  be sold for real money.
 
 ## Community servers
 
@@ -43,9 +41,11 @@ police or moderate them, and are not responsible for them or for the plugins the
 servers run on good faith: we do not send copyright claims or takedown demands to people who host
 them.
 
-We may block a blatantly abusive server, for example one that spreads malware, steals accounts or
-distributes game files, by keeping it off the official server list or blocking it in future
-versions.
+Anyone can add a server to the public server list, and players who have played on a server can
+report it. After the
+maintainers review reports, a blatantly abusive server, for example one that spreads malware,
+steals accounts or distributes game files, can be removed from the public server list or blocked
+in future versions.
 
 ## No warranty
 
@@ -65,4 +65,4 @@ update the effective date. Using OpenHL after a change means you accept it.
 
 ## Contact
 
-[GitHub issues](https://github.com/bobbyswhip/OpenHL/issues).
+openhl@agentmail.to, or [GitHub issues](https://github.com/bobbyswhip/OpenHL/issues).

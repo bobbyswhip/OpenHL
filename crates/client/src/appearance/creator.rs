@@ -1758,7 +1758,7 @@ fn setup_scene(
 ) {
     let g = if args.female { Gender::Female } else { Gender::Male };
     let mut look = match (&args.load, &catalog) {
-        (Some(n), _) => super::load_character(n).unwrap_or_else(|e| {
+        (Some(n), _) => super::load_character_arg(n).unwrap_or_else(|e| {
             error!("creator: {e:#}");
             Appearance::default()
         }),

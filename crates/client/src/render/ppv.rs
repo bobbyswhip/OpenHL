@@ -1035,7 +1035,7 @@ mod extract_impl {
     /// (`<rt>/worlds/<key>/index.json`, written when it was entered). No weather table.
     pub fn extract_world(p: &Provider, build_id: &str, key: &str) -> Result<PpData> {
         let rt = hlassets::export::world::rt_dir(&locate::cache_dir(build_id)?)?;
-        let (ix, _) = hlassets::worldindex::load_or_build_separate_world(p, build_id, key, &rt.join("worlds").join(key).join("index.json"), false)?;
+        let (ix, _) = hlassets::worldindex::load_or_build_separate_world(p, build_id, key, &rt.join("worlds").join(hlassets::export::sanitize(key)).join("index.json"), false)?;
         let mut ex = Ex {
             g: Gatherer::new(p, Options { world_mode: true, radius_cm: None, origin: D3::new(0.0, 0.0, 0.0), no_placement: false }),
             p,

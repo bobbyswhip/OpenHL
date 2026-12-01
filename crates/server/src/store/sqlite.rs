@@ -837,6 +837,20 @@ impl Repo for SqliteRepo {
         Ok(())
     }
 
+    fn account_summary(&mut self, account: i64) -> anyhow::Result<Vec<super::CharSummaryRow>> {
+        type Row = (String, Option<String>, Option<i64>, Option<i64>, Option<i64>, Option<f64>, Option<i64>, Option<f32>);
+        let mut st = self.db.prepare(
+            "SELECT c.name, COALESCE(p.house, c.house), p.year, p.combat_level, s.gold, s.playtime_s, s.updated, s.x
+             FROM characters c LEFT JOIN character_state s ON s.character_id = c.id LEFT JOIN character_progress p ON p.character_id = c.id
+             WHERE c.account_id = ?1 ORDER BY c.id",
+        )?;
+        let rows: Vec<Row> = st.query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.collect::<Result<_, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, house, year, combat_level, gold, playtime, updated, x)| super::CharSummaryRow { name, house, year, combat_level, gold, playtime_s: playtime.unwrap_or(0.0), updated, placed: x.is_some() })
+            .collect())
+    }
+
     fn load_character(&mut self, character: i64) -> anyhow::Result<Option<CharacterSave>> {
         let Some(row) = self.character(character)? else { return Ok(None) };
         type StateRow = (String, Option<f32>, Option<f32>, Option<f32>, f32, Option<f32>, Option<f32>, f32, Option<i64>, f64);

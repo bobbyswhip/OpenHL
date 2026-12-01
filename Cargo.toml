@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/ttslab", "crates/plugin-host", "crates/installer"]
+members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/ttslab", "crates/plugin-host", "crates/installer", "crates/packs"]
 exclude = ["plugins"]
 
 [workspace.package]
@@ -79,6 +79,21 @@ oozextract = { path = "vendor/oozextract" }
 # memory straight back to the driver. Marked "OpenHL:" in vendor/gpu-allocator/src/{lib.rs,vulkan/mod.rs};
 # `OPENHL_VK_BLOCK_FIT=0` / `OPENHL_VK_OWN_BLOCK_KIB=0` = stock. Remove when upgrading wgpu (re-measure first).
 gpu-allocator = { path = "vendor/gpu-allocator" }
+# lightyear 0.30.1 security fix (remote crash / memory exhaustion from peer-supplied lengths, both
+# directions; wire format and PROTOCOL_ID unchanged). Marked "OpenHL:" in the source.
+# - lightyear_transport: fragment reassembly no longer allocates `count * fragment_size` up front;
+#   counts over 16 MiB of payload are refused, fragments are stored as they arrive, and each channel
+#   holds at most 256 half-received messages / 16 MiB (unreliable + sequenced: oldest evicted;
+#   reliable: the peer is disconnected via `Unlink`, as is any peer whose message a channel refuses).
+#   channel/fragments/receive.rs, channel/receive.rs, error.rs, plugin.rs.
+# - lightyear_serde: Vec / SmallVec / HashMap counts larger than the bytes left are refused and
+#   pre-allocation is capped at 64 KiB (lib.rs).
+# - lightyear_netcode: a packet prefix with sequence length 9..15 sliced past an 8-byte array (a
+#   panic from one unauthenticated 32-byte packet); kinds 8..15 overflowed a shift (packet.rs).
+# Remove when upgrading lightyear to a release that fixes all three (0.31.0 does not).
+lightyear_transport = { path = "vendor/lightyear_transport" }
+lightyear_serde = { path = "vendor/lightyear_serde" }
+lightyear_netcode = { path = "vendor/lightyear_netcode" }
 
 # Dependencies (bevy etc.) optimised in dev so the viewer runs smoothly; our code stays fast to rebuild.
 [profile.dev]

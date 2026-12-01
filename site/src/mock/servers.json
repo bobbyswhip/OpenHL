@@ -1,0 +1,6 @@
+{"servers":[
+  {"id":"t1","name":"Test server A (fixture)","addr":"127.0.0.1:5444","country":"GB","state":"up","players":23,"capacity":64,"version":"1.0.0","protocol":"0x4f484c5f4d33003c","cert":"","added":"2026-11-20T18:00:00Z","checked":"2026-12-01T09:58:00Z"},
+  {"id":"t2","name":"Test server B (fixture)","addr":"127.0.0.1:5446","country":"DE","state":"up","players":41,"capacity":80,"version":"1.0.0","protocol":"0x4f484c5f4d33003c","cert":"","added":"2026-11-22T12:00:00Z","checked":"2026-12-01T09:58:00Z"},
+  {"id":"t3","name":"Test server C (fixture)","addr":"127.0.0.1:5447","country":"US","state":"up","players":4,"capacity":32,"version":"0.9.0","protocol":"0x4f484c5f4d330039","cert":"","added":"2026-11-25T08:00:00Z","checked":"2026-12-01T09:57:00Z"},
+  {"id":"t4","name":"Test server D (fixture)","addr":"127.0.0.1:5448","country":"","state":"down","players":0,"capacity":64,"version":"1.0.0","protocol":"0x4f484c5f4d33003c","cert":"","added":"2026-11-28T21:00:00Z","checked":"2026-12-01T09:55:00Z"}
+]}

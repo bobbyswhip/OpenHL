@@ -20,15 +20,19 @@
 //! is validated and saved, relaunches `openhl` (one time only).
 
 mod auth;
+mod directory;
+mod flags;
 mod flow;
 mod friends;
 mod frontend;
 mod hl_screens;
 pub mod host;
 mod lastspot;
+pub mod link;
 mod menu;
 mod menu_button;
 mod news;
+mod played;
 mod prep;
 mod realms;
 mod servers;
@@ -215,10 +219,12 @@ fn parse_test(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<T
     Ok(Some(t))
 }
 
-/// `openhl` (no args) or `openhl --launcher-test ...`.
+/// `openhl` (no args), `openhl "openhl://join/<host>:<port>"` (`link`) or `openhl --launcher-test ...`.
 pub fn main(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let launched = std::time::Instant::now();
-    let test = parse_test(args)?;
+    let args: Vec<String> = args.collect();
+    let link = link::from_args(&args);
+    let test = if link.is_some() { None } else { parse_test(args.into_iter())? };
     let mut settings = Settings::load();
     // Hardware scaling (docs/design/hardware-scaling.md): at first launch and when the hardware
     // changed, the detected quality tier and texture pool go into the settings before they apply
@@ -280,7 +286,7 @@ pub fn main(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
             launched.elapsed().as_secs_f32() * 1000.0
         ),
     );
-    frontend::run(settings, test, launched)
+    frontend::run(settings, test, launched, link)
 }
 
 /// rc183-load: when `main` began (set first thing in `main.rs` `run`), for the startup line.

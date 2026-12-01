@@ -21,6 +21,8 @@ pub struct Options {
     pub desktop: Option<PathBuf>,
     /// HKCU subkey of the uninstall entry; `None`: not registered.
     pub reg_key: Option<String>,
+    /// HKCU subkey the `openhl://` protocol is registered under (`<key>\openhl`); `None`: not registered.
+    pub classes_key: Option<String>,
     /// Start the game afterwards.
     pub launch: bool,
     /// How long to wait for a running game to close.
@@ -37,6 +39,7 @@ impl Options {
             start_menu: platform::start_menu_dir(),
             desktop: platform::desktop_dir(),
             reg_key: Some(platform::UNINSTALL_KEY.to_owned()),
+            classes_key: Some(platform::CLASSES_KEY.to_owned()),
             launch: true,
             wait: Duration::from_secs(2),
         })
@@ -76,7 +79,8 @@ pub struct Done {
     pub hl_found: bool,
 }
 
-/// Installs or updates to `m`, then the shortcuts, the uninstall entry and the installer's copy.
+/// Installs or updates to `m`, then the shortcuts, the uninstall entry, the `openhl://` protocol
+/// and the installer's copy.
 pub fn install(o: &Options, fetch: &dyn Fetch, m: &Manifest, progress: Progress) -> Result<Done> {
     let source = Source::new(&o.source)?;
     let first = read_state(&o.dir).is_none();
@@ -100,6 +104,10 @@ pub fn install(o: &Options, fetch: &dyn Fetch, m: &Manifest, progress: Progress)
     }
     if let Some(key) = &o.reg_key {
         platform::register(&Entry { key, dir: &o.dir, version: &m.version, size_bytes: m.total_size(), launch: &m.launch })?;
+    }
+    // Website links (`openhl://join/...`) open the game; an update re-points them at this install.
+    if let Some(classes) = &o.classes_key {
+        platform::register_scheme(classes, &target)?;
     }
     Ok(Done { hl_found: platform::hl_found() })
 }
@@ -134,7 +142,7 @@ fn place_setup(dir: &Path, fetch: &dyn Fetch, source: &Source, m: &Manifest) -> 
     Ok(())
 }
 
-/// Removes the install, its shortcuts and its uninstall entry. The player's data folder
+/// Removes the install, its shortcuts, its uninstall entry and its `openhl://` protocol. The player's data folder
 /// (`%LOCALAPPDATA%\OpenHL`) and the Hogwarts Legacy install are never touched.
 pub fn uninstall(o: &Options) -> Result<()> {
     install::uninstall(&o.dir, o.wait)?;
@@ -146,6 +154,9 @@ pub fn uninstall(o: &Options) -> Result<()> {
     }
     if let Some(key) = &o.reg_key {
         platform::unregister(key)?;
+    }
+    if let Some(classes) = &o.classes_key {
+        platform::unregister_scheme(classes)?;
     }
     platform::remove_self(&o.dir);
     let _ = std::fs::remove_dir(&o.dir);
@@ -159,7 +170,7 @@ mod tests {
     use crate::release::{Archive, MANIFEST_NAME, sha256_reader};
 
     fn opts(dir: &Path) -> Options {
-        Options { dir: dir.to_path_buf(), source: BASE.into(), start_menu: None, desktop: None, reg_key: None, launch: false, wait: Duration::ZERO }
+        Options { dir: dir.to_path_buf(), source: BASE.into(), start_menu: None, desktop: None, reg_key: None, classes_key: None, launch: false, wait: Duration::ZERO }
     }
 
     /// Publishes a release whose manifest names an installer asset with `content`.
@@ -197,6 +208,55 @@ mod tests {
         assert_eq!(std::fs::read(dir.join(install::SELF_NAME)).unwrap(), b"setup v2");
         uninstall(&o).unwrap();
         assert!(!dir.exists(), "nothing left");
+    }
+
+    /// The `openhl://` protocol under a test key (never the real `Software\Classes`): written on
+    /// install, re-pointed by an update to another folder, removed by uninstall.
+    #[test]
+    fn registers_and_removes_the_url_protocol() {
+        let t = Tmp::new("scheme");
+        let mem = Mem::default();
+        let m = with_setup(&mem, "1.0.0", b"s");
+        let test_key = format!(r"Software\OpenHL-Test-{}-scheme", std::process::id());
+        let classes = format!(r"{test_key}\Classes");
+        let o1 = Options { classes_key: Some(classes.clone()), ..opts(&t.0.join("One")) };
+        install(&o1, &mem, &m, &mut |_, _, _| {}).unwrap();
+        let o2 = Options { classes_key: Some(classes.clone()), ..opts(&t.0.join("Two Words")) };
+        #[cfg(windows)]
+        {
+            use winreg::RegKey;
+            use winreg::enums::HKEY_CURRENT_USER;
+            let hk = RegKey::predef(HKEY_CURRENT_USER);
+            let read = || -> (String, String, String) {
+                let k = hk.open_subkey(format!(r"{classes}\openhl")).unwrap();
+                let c = hk.open_subkey(format!(r"{classes}\openhl\shell\open\command")).unwrap();
+                (k.get_value("").unwrap(), k.get_value("URL Protocol").unwrap(), c.get_value("").unwrap())
+            };
+            let exe1 = install::join(&o1.dir, &m.launch);
+            assert_eq!(read(), ("URL:OpenHL".into(), String::new(), format!("\"{}\" \"%1\"", exe1.display())));
+            install(&o2, &mem, &m, &mut |_, _, _| {}).unwrap();
+            let exe2 = install::join(&o2.dir, &m.launch);
+            assert_eq!(read().2, format!("\"{}\" \"%1\"", exe2.display()), "an update re-points it");
+            uninstall(&o2).unwrap();
+            assert!(hk.open_subkey(format!(r"{classes}\openhl")).is_err(), "uninstall removes it");
+            let _ = hk.delete_subkey_all(&test_key);
+        }
+        #[cfg(not(windows))]
+        {
+            install(&o2, &mem, &m, &mut |_, _, _| {}).unwrap();
+            uninstall(&o2).unwrap();
+        }
+    }
+
+    #[test]
+    fn scheme_command_is_one_quoted_exe_and_one_quoted_arg() {
+        let exe = if cfg!(windows) { std::path::PathBuf::from(r"C:\Users\A B\AppData\Local\Programs\OpenHL\openhl.exe") } else { std::path::PathBuf::from("/opt/Open HL/openhl") };
+        let c = platform::scheme_command(&exe).unwrap();
+        assert_eq!(c, format!("\"{}\" \"%1\"", exe.display()));
+        assert_eq!(c.matches('"').count(), 4);
+        assert!(platform::scheme_command(std::path::Path::new("openhl.exe")).is_none(), "relative");
+        let quote = if cfg!(windows) { "C:\\a\\b\"c.exe" } else { "/a/b\"c" };
+        assert!(platform::scheme_command(std::path::Path::new(quote)).is_none(), "a quote can't be escaped in it");
     }
 
     #[test]

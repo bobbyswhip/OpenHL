@@ -155,3 +155,59 @@ they patch, **MIT OR Apache-2.0**, so they can be upstreamed. They are not AGPL.
 The website (`site/`) uses Outfit, copyright 2021 The Outfit Project Authors
 (<https://github.com/Outfitio/Outfit-Fonts>): unmodified Latin subsets in `site/src/fonts/`, with
 the licence text in `site/src/fonts/OFL.txt`.
+
+## flag-icons (MIT)
+
+The website's country flags (`site/src/flags/*.svg`, the 4x3 set) are unmodified files from
+flag-icons 7.6.0 by Panayiotis Lipiridis (<https://github.com/lipis/flag-icons>), with the licence
+in `site/src/flags/LICENSE`. `site/src/flags/unknown.svg` is our own.
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2013 Panayiotis Lipiridis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## country-flags (public domain)
+
+The launcher's server-list flags (`assets/flags/<cc>.png`, 251 files, 100 px wide, about 250 KB in
+all) are unmodified PNG renders from hampusborgos/country-flags
+(<https://github.com/hampusborgos/country-flags>, `png100px/` at commit `ba2cf4101bf0`, the last
+one that shipped PNGs). The project states that the flags are not under copyright protection since
+flags are in the public domain (their use can be restricted otherwise, e.g. by national law). See
+`assets/flags/LICENSE`.
+
+## DB-IP country table (CC BY 4.0)
+
+The server directory (`deploy/aws/`) bundles DB-IP's free IP-to-country table to pick a server's flag when the server
+gives no country: IP Geolocation by DB-IP (<https://db-ip.com>), licensed under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The Play pages credit it.
+
+## Patched crates: lightyear_transport, lightyear_serde, lightyear_netcode (MIT OR Apache-2.0)
+
+`vendor/lightyear_transport`, `vendor/lightyear_serde` and `vendor/lightyear_netcode` are copies of
+the crates.io 0.30.1 releases of lightyear (<https://github.com/cBournhonesque/lightyear>, copyright
+Charles Bournhonesque), used through `[patch.crates-io]` in the root `Cargo.toml`. They carry a
+security fix marked "OpenHL:" (described there): bounded fragment reassembly, bounded collection
+decoding and a netcode packet-prefix check, so a peer can no longer crash or exhaust the memory of
+the other side. The published crates ship no licence files; `LICENSE-MIT` and `LICENSE-APACHE` in
+each copy are the upstream repository's, from the commit the release was built from (`1352272`).
+Our patches to these crates are licensed under the same terms, **MIT OR Apache-2.0**.
