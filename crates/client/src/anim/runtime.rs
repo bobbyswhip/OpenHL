@@ -734,7 +734,31 @@ fn strip_set_glbs(mut lib: ResMut<AnimLibrary>, mut gltfs: ResMut<Assets<Gltf>>)
 /// Root travel measured per clip asset, so a glb shared by two sets is only
 /// retargeted/stripped once.
 #[derive(Default)]
-struct Processed(HashMap<AssetId<AnimationClip>, retarget::RootTravel>);
+struct Processed(HashMap<AssetId<AnimationClip>, retarget::RootTravel>, std::collections::HashSet<AssetId<AnimationClip>>);
+
+/// An emote clip whose trunk starts further than this from the idle stance's is re-based onto it.
+const EMOTE_TRUNK_REBASE_M: f32 = 0.25;
+
+/// Every emote (`emote_*` overlay) starts from the set's standing trunk: its pelvis track is shifted
+/// onto the `idle` clip's first pose when it starts more than [`EMOTE_TRUNK_REBASE_M`] away
+/// ([`retarget::rebase_track`]). An emote is played standing on the ground, so a trunk far from the
+/// stance is the source rig's, not the motion: HL's ghost bow and dance hover 0.94 m up, which lifted
+/// the player off the ground (trailer shoot). Each clip asset is re-based once (`done`).
+fn rebase_emote_trunks(set: &str, d: &super::def::AnimSetDef, handles: &[Handle<AnimationClip>], clips: &mut Assets<AnimationClip>, done: &mut std::collections::HashSet<AssetId<AnimationClip>>) {
+    let Some(idle) = d.clips.iter().position(|c| c.name == "idle") else { return };
+    let Some((bone, stance)) = clips.get(&handles[idle]).and_then(|c| retarget::PELVIS_BONES.iter().find_map(|b| retarget::track_start(c, b).map(|v| (*b, v)))) else { return };
+    for o in d.overlays.iter().filter(|o| o.name.starts_with("emote_")) {
+        let Some(h) = d.clips.iter().position(|c| c.name == o.clip).map(|i| &handles[i]) else { continue };
+        if !done.insert(h.id()) {
+            continue;
+        }
+        if let Some(mut clip) = clips.get_mut(h)
+            && let Some(shift) = retarget::rebase_track(&mut clip, bone, stance, EMOTE_TRUNK_REBASE_M)
+        {
+            info!("animset {set}: emote clip {} re-based onto the idle stance ({bone} shifted {shift:.2?} m)", o.clip);
+        }
+    }
+}
 
 fn compile_sets(
     mut lib: ResMut<AnimLibrary>,
@@ -867,8 +891,9 @@ fn compile(
         });
         handles.push(h.clone());
     }
+    rebase_emote_trunks(&s.name, d, &handles, clips, &mut processed.1);
 
-    let clip_ix = |n: &str| d.clips.iter().position(|c| c.name == n).expect("validated");
+    let clip_ix =|n: &str| d.clips.iter().position(|c| c.name == n).expect("validated");
     let state_ix = |n: &str| d.states.iter().position(|s| s.name == n).expect("validated");
     let mut graph = AnimationGraph::new();
     let root = graph.root;

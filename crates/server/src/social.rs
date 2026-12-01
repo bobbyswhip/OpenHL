@@ -3,7 +3,8 @@
 //!
 //! - **Emotes / interactions**: validated (on foot, grounded, not seated for an emote, not
 //!   knocked out, at most one per [`shared::social::MIN_GAP_S`]) and written into the player's
-//!   replicated [`Social`], whose counters make every client play the clip once.
+//!   replicated [`Social`], whose counters make every client play the clip once. A granted
+//!   harvest is relayed the same way ([`relay_gather`]).
 //! - **Sitting**: the nearest free place of a seated-task station (`crate::stations`: HL's
 //!   `StationComponent` benches, chairs, stools, table benches, desks) within reach. Places are
 //!   claimed through the same table the NPCs use (`Holder::Player`), so a place is never given to
@@ -220,6 +221,19 @@ fn handle_requests(
     }
 }
 
+/// A successful harvest of a resource node plays HL's loot pick-up on the gatherer for everyone else
+/// (`Interact::Pickup`, `Hu_BM_Loot_PickUp`: the clip of HL's own `ABL_Loot_Pickup`, which picks up
+/// collectibles and plants alike); the gatherer's own client plays it from its `GatherResult`. Only on
+/// foot and standing: a pick from a broom or a seat keeps that pose. Returns whether it was relayed.
+pub fn relay_gather(sw: Option<&SocialSwitches>, social: &mut Social, loco: &Locomotion, seated: bool) -> bool {
+    if !sw.is_none_or(|s| s.interact) || seated || loco.mode != MoveMode::Ground {
+        return false;
+    }
+    social.act = shared::social::Interact::Pickup as u8;
+    social.act_seq = social.act_seq.wrapping_add(1);
+    true
+}
+
 fn stand(commands: &mut Commands, me: Entity, seated: &mut Seated, social: &mut Social, place: Option<(usize, u32)>, stations: Option<&mut Stations>, held: &mut HeldByPlayers) {
     seated.0 = false;
     social.seated = false;
@@ -325,6 +339,25 @@ mod tests {
         assert!(wants_to_move(&i));
         let j = PlayerInput { jump: true, ..default() };
         assert!(wants_to_move(&j));
+    }
+
+    /// Trailer shoot: gathering played no clip for anyone. A harvest now bumps the gatherer's
+    /// replicated interaction (HL's pick-up), so every other client plays it once; not from a broom
+    /// or a seat, and not with interaction clips off.
+    #[test]
+    fn a_harvest_is_relayed_as_a_pick_up() {
+        let mut s = Social::default();
+        let on_foot = Locomotion::default();
+        assert_eq!(on_foot.mode, MoveMode::Ground);
+        assert!(relay_gather(None, &mut s, &on_foot, false));
+        assert_eq!((s.act, s.act_seq), (shared::social::Interact::Pickup as u8, 1));
+        assert!(relay_gather(Some(&SocialSwitches { emotes: true, sit: true, interact: true }), &mut s, &on_foot, false));
+        assert_eq!(s.act_seq, 2, "each harvest plays it again");
+        let riding = Locomotion { mode: MoveMode::Broom, ..default() };
+        assert!(!relay_gather(None, &mut s, &riding, false));
+        assert!(!relay_gather(None, &mut s, &on_foot, true));
+        assert!(!relay_gather(Some(&SocialSwitches { emotes: true, sit: true, interact: false }), &mut s, &on_foot, false));
+        assert_eq!(s.act_seq, 2);
     }
 
     #[test]

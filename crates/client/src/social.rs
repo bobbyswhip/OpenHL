@@ -14,7 +14,9 @@
 //!   played, players hold HL's bench idle (`HU_STN_SIT_Bench_Idle`).
 //! - **Interaction clips**: an E press on a chest, a collectible or a Merlin trial pulley plays
 //!   HL's open-chest / pick-up / interact clip on our body at once and tells the server, which
-//!   relays it to everyone else; door pushes (`crate::traverse`) are relayed the same way.
+//!   relays it to everyone else; door pushes (`crate::traverse`) are relayed the same way. A
+//!   harvest the server grants plays the pick-up too: on our body from its reply, on everyone
+//!   else's screen from the server's relay.
 //!
 //! Env escapes (docs/properties/env-escapes.md): `OPENHL_EMOTES=0`, `OPENHL_PLAYER_SIT=0`,
 //! `OPENHL_INTERACT_CLIPS=0`.
@@ -97,7 +99,38 @@ impl Plugin for SocialClientPlugin {
             .add_message::<DoorPush>()
             .init_resource::<EmoteMenu>()
             .add_systems(PreUpdate, menu_keys.after(bevy::input::InputSystems))
-            .add_systems(Update, (play_social, sync_local_seated, mark_player_rigs, sit_holds, interact_clips, menu_render).chain().in_set(crate::net::NetSet));
+            .add_systems(Update, (play_social, sync_local_seated, mark_player_rigs, sit_holds, interact_clips, gather_clips, menu_render).chain().in_set(crate::net::NetSet));
+    }
+}
+
+/// HL's clip for a gathering reply: the loot pick-up for a harvest the server granted (the server
+/// relays the same clip to everyone else, `server::social::relay_gather`).
+fn gather_clip(r: &shared::gathering::GatherResult) -> Option<Interact> {
+    (r.ok && r.action == "harvest").then_some(Interact::Pickup)
+}
+
+/// Our granted harvests play the pick-up on our body (on foot, not seated, as the server's relay).
+fn gather_clips(
+    mut commands: Commands,
+    sw: Res<SocialSwitches>,
+    view: Option<Res<crate::gathering::CraftView>>,
+    me: Query<(Entity, &Locomotion, &Seated), With<LocalPlayer>>,
+    children: Query<&Children>,
+    sets: Query<(), With<AnimSet>>,
+    mut overlays: Query<&mut AnimOverlay>,
+    mut seen: Local<Option<f32>>,
+) {
+    let Some((r, at)) = view.as_ref().filter(|v| v.is_changed()).and_then(|v| v.last.as_ref()) else { return };
+    if seen.replace(*at) == Some(*at) || !sw.interact {
+        return;
+    }
+    let Some(act) = gather_clip(r) else { return };
+    let Ok((me, loco, seated)) = me.single() else { return };
+    if loco.mode != shared::flight::MoveMode::Ground || seated.0 {
+        return;
+    }
+    if let Some(anim) = anim_of(me, &children, &sets) {
+        play_overlay(&mut commands, anim, &mut overlays, act.overlay());
     }
 }
 
@@ -457,6 +490,16 @@ mod tests {
         assert_eq!(clip_for(InteractKind::Door, false), None);
     }
 
+    /// Trailer shoot: gathering played nothing. A granted harvest plays HL's pick-up; a refusal or
+    /// another gathering reply does not.
+    #[test]
+    fn granted_harvest_plays_the_pick_up() {
+        let r = |ok: bool, action: &str| shared::gathering::GatherResult { ok, action: action.into(), ..default() };
+        assert_eq!(gather_clip(&r(true, "harvest")), Some(Interact::Pickup));
+        assert_eq!(gather_clip(&r(false, "harvest")), None);
+        assert_eq!(gather_clip(&r(true, "brew")), None);
+    }
+
     #[test]
     fn chat_intercepts_social_commands_only() {
         assert_eq!(intercept("/wave"), Some(SocialRequest::Emote(1)));
@@ -475,7 +518,7 @@ mod tests {
         world.init_resource::<Messages<InteractRequest>>();
         world.init_resource::<Messages<DoorPush>>();
         let mut schedule = Schedule::default();
-        schedule.add_systems((send_pending, log_remote, play_social, sync_local_seated, mark_player_rigs, sit_holds, interact_clips, menu_render, menu_keys));
+        schedule.add_systems((send_pending, log_remote, play_social, sync_local_seated, mark_player_rigs, sit_holds, interact_clips, gather_clips, menu_render, menu_keys));
         schedule.initialize(&mut world).expect("social systems initialise");
     }
 }

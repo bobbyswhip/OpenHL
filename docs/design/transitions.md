@@ -907,6 +907,19 @@ rescue. Two causes:
   drifting without input is still never touched.
 Tests: `transit::tests::water_is_never_footing_and_a_wet_dead_end_is_stranded`.
 
+### Landing spots and failures (trailer shoot, 2026-12-01)
+- **One body per spot.** Players pass through each other, so the clearance search ignored them: `/tp A 143.7 11.1 -94`
+  and `/tp B 144.5 11.1 -95`, both targets inside the Great Hall's table blocker, landed 0.18 m apart on the one free
+  spot nearest to both. `release_held` now counts every other player's feet (or held pin) as blocked within
+  0.8 m and claims each landing it picks in the same frame (`transit::Taken`). A free target is kept exactly.
+- **A column with no surface.** A `/tp` to (28.7, -50.4, -560.3) found nothing in its column (a seam in the street
+  collision; points 1.3 m away land), was held 20 s and went back to its start. After 4 s it now takes the nearest
+  standable spot within 4 m at about the asked height, before the far probes.
+- **Saying so.** The placement log names why a landing was not standable. A console `/tp` prints and tells its player
+  where it landed. A jump that finds no ground (returned to its start) or no free spot tells the player why.
+Tests: `transit::tests::{two_tps_into_a_blocker_land_apart_and_open_floor_lands_exactly,
+retargeted_landings_of_two_tps_are_apart, tp_into_a_collision_seam_lands_beside_it, tp_with_no_ground_returns_and_says_why}`.
+
 ## 10. Flight LOD, foliage and streaming smoothness (RC24, 2026-10-12)
 
 Owner (RC24, `openhl-20261012-203207.log`, RTX 3070, High, 1280×720): "a lot of model/terrain flicker, like grass

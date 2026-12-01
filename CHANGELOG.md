@@ -19,6 +19,12 @@ topic tags) is described in `site/README.md`.
 
 - [servers] Network protocol 003d: older clients and servers can't join each other.
 
+### Fixed
+
+- [travel] `/tp` to coordinates lands exactly there when the spot is free, and otherwise on the nearest free spot, never inside another player. A teleport that can't land tells the player why.
+- The bow and dance emotes no longer lift the character into the air.
+- [gathering] Harvesting plays HL's pick-up animation, for the gatherer and for everyone nearby.
+
 ## [1.0.0] - 2026-12-01
 
 #### The first release

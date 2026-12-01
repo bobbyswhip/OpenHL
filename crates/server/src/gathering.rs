@@ -1419,6 +1419,8 @@ fn handle_requests(
     (server, sps): (Option<Res<ServerSettings>>, Query<&ServerPlayer>),
     // rc100: a lesson's practical at the potting tables (`school::practical`).
     mut class_work: Option<ResMut<crate::school::practical::ClassWork>>,
+    // The gatherer's pick-up clip for everyone else (`social::relay_gather`).
+    mut clips: (Option<Res<crate::social::SocialSwitches>>, Query<(&mut shared::social::Social, &shared::Locomotion, &shared::Seated)>),
 ) {
     let tick = timeline.tick().0;
     for (mut rx, info, mut result, mut sync, mut inv_tx) in &mut links {
@@ -1495,6 +1497,9 @@ fn handle_requests(
                         let cell = sps.get(player).ok().and_then(|s| s.cell);
                         let in_grounds = server.as_deref().is_none_or(|s| crate::school::curfew::in_school(s, cell));
                         crate::contraband::moonlit_pick(&mut done, &mut inv, &n.item, ring, in_grounds, student, player);
+                        if let Ok((mut social, loco, seated)) = clips.1.get_mut(player) {
+                            crate::social::relay_gather(clips.0.as_deref(), &mut social, loco, seated.0);
+                        }
                     }
                     // Quests hook (docs/design/rp-loop.md): harvests and brews are quest events.
                     quest_event(quest_bus.as_deref(), player, &done);

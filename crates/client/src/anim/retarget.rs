@@ -192,9 +192,76 @@ pub fn strip_root_motion(clip: &mut AnimationClip, root_bone: &str, mode: RootMo
     out
 }
 
+/// The pelvis bone names an emote's trunk height is read from (biped `Hips`, UE mannequin `pelvis`).
+pub const PELVIS_BONES: [&str; 2] = ["Hips", "pelvis"];
+
+/// The first key of `bone`'s translation track.
+pub fn track_start(clip: &AnimationClip, bone: &str) -> Option<Vec3> {
+    let translation = animated_field!(Transform::translation);
+    let tid = translation.evaluator_id();
+    let curve = clip.curves_for_target(bone_id(bone))?.iter().find(|c| c.0.evaluator_id() == tid)?;
+    let d = curve.0.domain();
+    curve.0.sample_clamped(if d.has_finite_start() { d.start() } else { 0.0 }).downcast::<Vec3>().ok().map(|b| *b)
+}
+
+/// Shifts the whole of `bone`'s translation track so it starts at `to`, when it starts more than
+/// `min_m` away from it; the clip's own motion relative to its start is kept. Returns the shift
+/// applied. HL's ghost clips (`GhostM_WEA_Stand_Bow01`, `_Dance`) hold `Hips` 0.94 m over a
+/// standing student's: played on a player, the body rose into the air.
+pub fn rebase_track(clip: &mut AnimationClip, bone: &str, to: Vec3, min_m: f32) -> Option<Vec3> {
+    let translation = animated_field!(Transform::translation);
+    let tid = translation.evaluator_id();
+    let curve = clip.curves_mut().get_mut(&bone_id(bone))?.iter_mut().find(|c| c.0.evaluator_id() == tid)?;
+    let d = curve.0.domain();
+    let (start, end) = (if d.has_finite_start() { d.start() } else { 0.0 }, if d.has_finite_end() { d.end() } else { 0.0 });
+    let sample = |t: f32| curve.0.sample_clamped(t).downcast::<Vec3>().map(|b| *b).ok();
+    let shift = to - sample(start)?;
+    if shift.length() <= min_m {
+        return None;
+    }
+    let n = (((end - start) * 60.0).ceil() as usize).max(1);
+    let keys: Vec<(f32, Vec3)> = (0..=n)
+        .filter_map(|i| {
+            let t = start + (end - start) * i as f32 / n as f32;
+            sample(t).map(|v| (t, v + shift))
+        })
+        .collect();
+    match AnimatableKeyframeCurve::new(keys) {
+        Ok(c) => *curve = VariableCurve::new(AnimatableCurve::new(animated_field!(Transform::translation), c)),
+        Err(e) => {
+            warn!("trunk re-base failed on {bone}: {e:?}");
+            return None;
+        }
+    }
+    Some(shift)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Trailer shoot: the `bow` emote (HL's ghost bow) lifted the player 0.94 m. Re-based onto the
+    /// standing trunk, the track starts there and keeps its own dip; a clip already standing is
+    /// left alone.
+    #[test]
+    fn rebase_puts_a_hovering_trunk_on_the_stance() {
+        let translation = animated_field!(Transform::translation);
+        let ghost: Vec<(f32, Vec3)> = (0..=8).map(|i| (i as f32 / 3.0, Vec3::new(0.0, 0.0, -1.889 - 0.04 * (i as f32 / 8.0 * std::f32::consts::PI).sin()))).collect();
+        let mut bow = AnimationClip::default();
+        bow.add_curve_to_target(bone_id("Hips"), AnimatableCurve::new(translation.clone(), AnimatableKeyframeCurve::new(ghost).unwrap()));
+        let stance = Vec3::new(0.0, -0.06, -0.949);
+        let shift = rebase_track(&mut bow, "Hips", stance, 0.25).expect("re-based");
+        assert!((shift.z - 0.94).abs() < 0.01, "{shift}");
+        assert!(track_start(&bow, "Hips").unwrap().distance(stance) < 1e-4);
+        let tid = translation.evaluator_id();
+        let curve = bow.curves_for_target(bone_id("Hips")).unwrap().iter().find(|c| c.0.evaluator_id() == tid).unwrap();
+        let mid = *curve.0.sample_clamped(4.0 / 3.0).downcast::<Vec3>().unwrap();
+        assert!((mid.z - (-0.949 - 0.04)).abs() < 0.005, "the bow's own dip is kept: {mid}");
+        let mut standing = AnimationClip::default();
+        standing.add_curve_to_target(bone_id("Hips"), AnimatableCurve::new(translation, AnimatableKeyframeCurve::new([(0.0, Vec3::new(0.0, 0.012, -0.983)), (1.0, Vec3::new(0.0, 0.012, -0.983))]).unwrap()));
+        assert_eq!(rebase_track(&mut standing, "Hips", stance, 0.25), None);
+        assert_eq!(rebase_track(&mut standing, "Spine1", stance, 0.25), None, "no track");
+    }
 
     /// Owner report (night duel): HL's `Knockdown_Bwd_Start` root rises 1.25 m, comes back to the
     /// floor at 0.584 s, then keeps falling (-28.9 m at 3.3 s). Stripped, the root must never go

@@ -31,7 +31,7 @@ use lightyear::prelude::{MessageReceiver, server::ClientOf};
 use shared::{
     movement::FLOAT_HEIGHT,
     net::{Transit, TransitKind, TransitReady},
-    worldcol::{CLEAR_SEARCH_RADIUS_M, CollisionFocus, LANDING_STEP_M, Placement, WorldCollision, clear_feet, column_floors_in, landing_floor},
+    worldcol::{CLEAR_SEARCH_RADIUS_M, CollisionFocus, LANDING_STEP_M, Placement, WorldCollision, column_floors_in, landing_floor},
 };
 
 use shared::net::PlayerName;
@@ -775,7 +775,7 @@ fn fall_guard(
             g.rescue_target_checked(feet, &mut footing)
                 .or_else(|| {
                     let near = g.rescue_target(feet)?;
-                    match nearest_footing(&spatial, &filter, &ignore, near) {
+                    match nearest_footing(&spatial, &filter, &ignore, near, &|_| false) {
                         Placement::Moved { feet: to, .. } => Some(to),
                         _ => None,
                     }
@@ -1076,7 +1076,7 @@ fn stuck_requests(
                 if anchor_why.is_none() {
                     let to = g
                         .rescue_target_checked(feet, &mut footing)
-                        .or_else(|| match g.rescue_target(feet).map(|n| nearest_footing(&spatial, &filter, &ignore, n)) {
+                        .or_else(|| match g.rescue_target(feet).map(|n| nearest_footing(&spatial, &filter, &ignore, n, &|_| false)) {
                             Some(Placement::Moved { feet: to, .. }) => Some(to),
                             _ => None,
                         })
@@ -1125,17 +1125,97 @@ fn stuck_requests(
 /// the capsule, within [`CLEAR_SEARCH_RADIUS_M`] of `at` (`at` itself counts only when it
 /// passes too): [`shared::worldcol::search_clear_feet`] with the spot at `at` treated as taken
 /// unless it is a real footing.
-fn nearest_footing(spatial: &SpatialQuery, filter: &SpatialQueryFilter, ignore: &dyn Fn(Entity) -> bool, at: Vec3) -> Placement {
-    if footing_ok(spatial, filter, ignore, at) {
+/// `taken(feet)`: another player stands (or is about to land) there ([`Taken`]).
+fn nearest_footing(spatial: &SpatialQuery, filter: &SpatialQueryFilter, ignore: &dyn Fn(Entity) -> bool, at: Vec3, taken: &dyn Fn(Vec3) -> bool) -> Placement {
+    if !taken(at) && footing_ok(spatial, filter, ignore, at) {
         return Placement::Clear;
     }
     shared::worldcol::search_clear_feet(
         at,
         CLEAR_SEARCH_RADIUS_M,
         |x, z, y| shared::worldcol::column_floors(spatial, filter, ignore, x, z, y),
-        |feet| feet == at || shared::worldcol::standing_blocked(spatial, filter, ignore, feet),
+        |feet| feet == at || taken(feet) || shared::worldcol::standing_blocked(spatial, filter, ignore, feet),
         |feet| footing_ok(spatial, filter, ignore, feet),
     )
+}
+
+/// [`shared::worldcol::clear_feet`] with the spots other players hold counted as blocked (`taken`).
+fn clear_spot(spatial: &SpatialQuery, filter: &SpatialQueryFilter, ignore: &dyn Fn(Entity) -> bool, landing: Vec3, taken: &dyn Fn(Vec3) -> bool) -> Placement {
+    shared::worldcol::search_clear_feet(
+        landing,
+        CLEAR_SEARCH_RADIUS_M,
+        |x, z, y| shared::worldcol::column_floors(spatial, filter, ignore, x, z, y),
+        |feet| taken(feet) || shared::worldcol::standing_blocked(spatial, filter, ignore, feet),
+        |feet| shared::worldcol::supported(spatial, filter, ignore, feet),
+    )
+}
+
+/// Two players' feet closer than this (horizontal m) stand inside each other: two capsules and a margin.
+const PLAYER_SPACING_M: f32 = 2.0 * shared::movement::CAPSULE_RADIUS + 0.1;
+
+/// Trailer shoot (2026-12-01): where every player stands, or is held to land, while holds are placed. Players pass
+/// through each other (`NonBlocking`), so the clearance search alone put two `/tp`s 1.6 m apart onto one free spot
+/// 0.18 m apart, standing inside each other. A placement now treats these spots as blocked, and claims its own.
+#[derive(Default, Debug)]
+pub(crate) struct Taken(Vec<(Entity, Vec3)>);
+
+impl Taken {
+    /// Whether a body other than `me` stands at (or lands on) `feet`.
+    pub(crate) fn by_other(&self, me: Entity, feet: Vec3) -> bool {
+        self.0.iter().any(|(o, p)| *o != me && Vec2::new(p.x - feet.x, p.z - feet.z).length() < PLAYER_SPACING_M && (p.y - feet.y).abs() < shared::movement::COLLIDER_HEIGHT)
+    }
+
+    /// `me` stands at `feet` from now on.
+    pub(crate) fn claim(&mut self, me: Entity, feet: Vec3) {
+        self.0.retain(|(o, _)| *o != me);
+        self.0.push((me, feet));
+    }
+}
+
+/// Why a body cannot stand at `feet` (for the placement log): another player is there, the capsule overlaps
+/// something (`what` names it), or the floor under it does not carry it.
+fn unstandable_why(spatial: &SpatialQuery, filter: &SpatialQueryFilter, ignore: &dyn Fn(Entity) -> bool, feet: Vec3, taken: bool, what: &dyn Fn(Entity) -> String) -> String {
+    if taken {
+        return "another player stands there".into();
+    }
+    if let Some(e) = shared::worldcol::capsule_hit(spatial, filter, ignore, feet) {
+        return format!("the body would overlap {}", what(e));
+    }
+    if shared::worldcol::standing_blocked(spatial, filter, ignore, feet) {
+        return "the body would rest on something under its feet and overlap it".into();
+    }
+    if !shared::worldcol::supported(spatial, filter, ignore, feet) {
+        return "the floor does not carry the whole footprint".into();
+    }
+    "no walkable floor right under it".into()
+}
+
+/// What a console `/tp` / Floo / respawn tells its player when it lands somewhere else than asked, or nowhere.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum TpOutcome {
+    /// Landed at `at` (the asked spot, or the nearest free one).
+    Landed { at: Vec3 },
+    /// No ground within [`CLEAR_SEARCH_RADIUS_M`] of `asked`; the body went back to `back`.
+    NoGround { asked: Vec3, back: Option<Vec3> },
+    /// The landing is blocked and no free spot within [`CLEAR_SEARCH_RADIUS_M`]: released there.
+    Blocked { at: Vec3 },
+}
+
+impl TpOutcome {
+    /// The player's notice: always for a failure; for a landing only when `console` (the `/tp` told its player
+    /// where it went, before rc187 already at the command).
+    pub(crate) fn notice(&self, console: bool) -> Option<String> {
+        let p = |v: Vec3| format!("({:.1}, {:.1}, {:.1})", v.x, v.y, v.z);
+        match self {
+            TpOutcome::Landed { at } => console.then(|| format!("Teleported to {}.", p(*at))),
+            TpOutcome::NoGround { asked, back } => Some(format!(
+                "Teleport to {} failed: no ground within {CLEAR_SEARCH_RADIUS_M:.0} m.{}",
+                p(*asked),
+                if back.is_some() { " You were returned to where you started." } else { "" }
+            )),
+            TpOutcome::Blocked { at } => Some(format!("No free spot within {CLEAR_SEARCH_RADIUS_M:.0} m of {}: you may be stuck. /stuck gets you out.", p(*at))),
+        }
+    }
 }
 
 /// Starts a server-side jump of `e` to `feet` (respawn, curfew escort, console): the body is
@@ -1298,7 +1378,7 @@ pub(crate) fn release_held(
     time: Res<Time>,
     cfg: Res<TransitConfig>,
     wc: Option<Res<WorldCollision>>,
-    mut set: ParamSet<(SpatialQuery, Query<HeldQuery>)>,
+    mut set: ParamSet<(SpatialQuery, Query<HeldQuery>, Query<(Entity, &Position, Option<&TpHold>, &ServerPlayer)>)>,
     non_blocking: Query<(), NonBlocking>,
     kinds: Query<&TransitKindTag>,
     retargeted: Query<&ArrivalRetargeted>,
@@ -1307,9 +1387,20 @@ pub(crate) fn release_held(
     settings: Option<Res<crate::ServerSettings>>,
     rescued: Query<&RescuedFrom>,
     (worlds, dungeons): (Query<&shared::net::PlayerWorld>, Option<Res<crate::dungeons::DungeonInstances>>),
+    // rc187: the player's notice when a jump lands elsewhere or nowhere, and what blocked a landing (the log).
+    (mut notices, colliders): (Query<&mut lightyear::prelude::MessageSender<shared::net::ServerNotice>>, Query<&shared::worldcol::WorldCollider>),
 ) {
     let now = time.elapsed_secs();
     let mut todo: Vec<(Entity, Vec3, f32, bool)> = vec![];
+    // Where every player stands or is held to land (a held body's pin is where it will stand), and its link.
+    let (mut taken, links): (Taken, std::collections::HashMap<Entity, Entity>) = {
+        let q = set.p2();
+        (Taken(q.iter().map(|(p, pos, h, _)| (p, h.map_or(pos.0 - Vec3::Y * FLOAT_HEIGHT, |h| h.feet))).collect()), q.iter().map(|(p, _, _, sp)| (p, sp.link)).collect())
+    };
+    let what = |x: Entity| match colliders.get(x).ok().and_then(|c| settings.as_ref().and_then(|s| s.world.as_ref()).and_then(|w| w.regions.get(c.0))) {
+        Some(r) => format!("world geometry of {}", r.key),
+        None => format!("{x:?}"),
+    };
     for (e, _, h, _, _, _, _, _, (clock, _), _, _) in set.p1().iter_mut() {
         let waited = now - h.since;
         // rc156: a hold in a dungeon waits for its instance's colliders, never for the Overland's (`overland_ground`).
@@ -1384,12 +1475,15 @@ pub(crate) fn release_held(
         // "first surface over the point" is the hillside 28 m over a cave mouth (the Cairn vault
         // hallway rescue landed the owner inside the mountain).
         let rescue = kinds.get(e).is_ok_and(|k| k.0 == TransitKind::Rescue);
+        let occupied = |p: Vec3| taken.by_other(e, p);
+        // The pin as held this frame (the arrival retarget compares the landing with it).
+        let pin = feet;
         let mut feet = feet;
         let mut moved = false;
         if rescue
             && hit.is_none()
             && place_clear_enabled()
-            && let Placement::Moved { feet: to, dist, .. } = nearest_footing(&set.p0(), &filter, &ignore, feet)
+            && let Placement::Moved { feet: to, dist, .. } = nearest_footing(&set.p0(), &filter, &ignore, feet, &occupied)
         {
             info!("transit: rescue pin ({:.2}, {:.2}, {:.2}) has no floor now; nearest footing {dist:.2} m away at ({:.2}, {:.2}, {:.2})", feet.x, feet.y, feet.z, to.x, to.y, to.z);
             feet = to;
@@ -1407,6 +1501,22 @@ pub(crate) fn release_held(
                 probe = high;
                 hit = Some(d);
             }
+        }
+        // Trailer shoot (2026-12-01): no surface anywhere in the target's column, though the ground around it is in
+        // (a seam in Hogsmeade's street collision at (28.7, -50.4, -560.3); points 1.3 m away land): the nearest
+        // standable spot around it at about the asked height, before the far probes below (which found nothing
+        // there either, so the hold ran out and returned the player to the start without a word).
+        if hit.is_none()
+            && !rescue
+            && waited >= FAR_BELOW_WAIT_S
+            && place_clear_enabled()
+            && let Placement::Moved { feet: to, dist, .. } = nearest_footing(&set.p0(), &filter, &ignore, feet, &occupied)
+        {
+            info!("transit: no floor in the column at ({:.2}, {:.2}, {:.2}); nearest standable spot {dist:.2} m away at ({:.2}, {:.2}, {:.2})", feet.x, feet.y, feet.z, to.x, to.y, to.z);
+            feet = to;
+            probe = to;
+            hit = Some(0.0);
+            moved = true;
         }
         if hit.is_none() && waited >= FAR_BELOW_WAIT_S {
             // stab-1: a wrong-height target (polish-9 meadow / plaza, render-42 L): the nearest
@@ -1454,21 +1564,26 @@ pub(crate) fn release_held(
             // a catch hung the client). Only a `Transit` for this pin lends its kind; otherwise the
             // jump is a Teleport. `OPENHL_RETARGET_KIND_FIX=0`: the previous jump's kind (RC59).
             let kind = if retarget_kind_fix() {
-                let ours = set.p1().get(e).ok().and_then(|h| h.5).is_some_and(|t| t.active && t.dest.distance(feet) <= 1.0);
+                let ours = set.p1().get(e).ok().and_then(|h| h.5).is_some_and(|t| t.active && t.dest.distance(pin) <= 1.0);
                 if ours { kind } else { Some(TransitKind::Teleport) }
             } else {
                 kind
             };
-            let done = retargeted.get(e).is_ok_and(|r| r.feet.distance(feet) < 1e-3);
+            let done = retargeted.get(e).is_ok_and(|r| r.feet.distance(pin) < 1e-3);
             if is_player && !done {
                 let landing = Vec3::new(feet.x, probe.y - d, feet.z);
                 let to = if place_clear_enabled() {
-                    match clear_feet(&set.p0(), &filter, &ignore, landing, CLEAR_SEARCH_RADIUS_M) {
-                        Placement::Moved { feet: to, .. } => to,
-                        Placement::Clear if footing_check_enabled() => match nearest_footing(&set.p0(), &filter, &ignore, landing) {
-                            Placement::Moved { feet: to, .. } => to,
-                            _ => landing,
-                        },
+                    let placed = match clear_spot(&set.p0(), &filter, &ignore, landing, &occupied) {
+                        m @ Placement::Moved { .. } => m,
+                        Placement::Clear if footing_check_enabled() => nearest_footing(&set.p0(), &filter, &ignore, landing, &occupied),
+                        other => other,
+                    };
+                    match placed {
+                        Placement::Moved { feet: to, dist, .. } => {
+                            let why = unstandable_why(&set.p0(), &filter, &ignore, landing, occupied(landing), &what);
+                            info!("transit #{from_seq}: landing ({:.2}, {:.2}, {:.2}) is not standable ({why}); nearest free spot {dist:.2} m away", landing.x, landing.y, landing.z);
+                            to
+                        }
                         _ => landing,
                     }
                 } else {
@@ -1488,7 +1603,8 @@ pub(crate) fn release_held(
                         to
                     }
                 };
-                let d = to.distance(feet);
+                // From the pin as held (a rescue / column-search move above already changed `feet`).
+                let d = to.distance(pin);
                 if d > ARRIVAL_RETARGET_M.get() {
                     let mut ec = commands.entity(e);
                     ec.insert((TpHold { feet: to, since }, ArrivalRetargeted { feet: to, from_seq: Some(from_seq) }));
@@ -1499,11 +1615,12 @@ pub(crate) fn release_held(
                     }
                     info!(
                         "transit #{from_seq}: arrival retarget: landing ({:.2}, {:.2}, {:.2}) is {d:.2} m from the pin ({:.2}, {:.2}, {:.2}); held there as a new jump so the owner loads and gates on it (OPENHL_ARRIVAL_RETARGET=0: release from the pin)",
-                        to.x, to.y, to.z, feet.x, feet.y, feet.z
+                        to.x, to.y, to.z, pin.x, pin.y, pin.z
                     );
+                    taken.claim(e, to);
                     continue;
                 }
-                commands.entity(e).insert(ArrivalRetargeted { feet, from_seq: None });
+                commands.entity(e).insert(ArrivalRetargeted { feet: pin, from_seq: None });
             }
         }
         // The owner's own copy of the destination (players only; NPC travellers have no client).
@@ -1542,17 +1659,18 @@ pub(crate) fn release_held(
         // body inside it (stuck, or shot out by the solver's depenetration).
         let placement = hit.filter(|_| place_clear_enabled()).map(|d| {
             let landing = Vec3::new(feet.x, probe.y - d, feet.z);
-            let mut p = clear_feet(&set.p0(), &filter, &ignore, landing, CLEAR_SEARCH_RADIUS_M);
+            let mut p = clear_spot(&set.p0(), &filter, &ignore, landing, &occupied);
             // Collision dungeon-1: a clear landing on a lip or a ledge (the census's dungeon
             // arrivals with ground under half their footprint) moves onto the nearest real
             // footing; none near: as before.
             if p == Placement::Clear
                 && footing_check_enabled()
-                && let m @ Placement::Moved { .. } = nearest_footing(&set.p0(), &filter, &ignore, landing)
+                && let m @ Placement::Moved { .. } = nearest_footing(&set.p0(), &filter, &ignore, landing, &occupied)
             {
                 p = m;
             }
-            (landing, p)
+            let why = matches!(p, Placement::Moved { .. }).then(|| unstandable_why(&set.p0(), &filter, &ignore, landing, occupied(landing), &what));
+            (landing, p, why)
         });
         let mut q = set.p1();
         let Ok((_, name, _, mut pos, mut tf, _, _, _, (clock, from), _, guard)) = q.get_mut(e) else { continue };
@@ -1561,22 +1679,30 @@ pub(crate) fn release_held(
             pos.0.x = feet.x;
             pos.0.z = feet.z;
         }
+        let mut blocked_at = None;
         match placement {
-            Some((landing, Placement::Moved { feet: to, dist, tried })) => {
+            Some((landing, Placement::Moved { feet: to, dist, tried }, why)) => {
                 info!(
-                    "transit: placement: {who}'s landing ({:.2}, {:.2}, {:.2}) is blocked (capsule in geometry); nearest clear pose {dist:.2} m away at ({:.2}, {:.2}, {:.2}) ({tried} poses tried)",
-                    landing.x, landing.y, landing.z, to.x, to.y, to.z
+                    "transit: placement: {who}'s landing ({:.2}, {:.2}, {:.2}) is not standable ({}); nearest clear pose {dist:.2} m away at ({:.2}, {:.2}, {:.2}) ({tried} poses tried)",
+                    landing.x,
+                    landing.y,
+                    landing.z,
+                    why.unwrap_or_default(),
+                    to.x,
+                    to.y,
+                    to.z
                 );
                 pos.0.x = to.x;
                 pos.0.z = to.z;
                 probe = to;
                 hit = Some(0.0);
             }
-            Some((landing, Placement::NoneFound { tried })) => {
+            Some((landing, Placement::NoneFound { tried }, _)) => {
                 warn!(
                     "transit: placement: {who}'s landing ({:.2}, {:.2}, {:.2}) is blocked and no clear pose within {CLEAR_SEARCH_RADIUS_M} m ({tried} tried); releasing there",
                     landing.x, landing.y, landing.z
                 );
+                blocked_at = Some(landing);
             }
             _ => {}
         }
@@ -1591,6 +1717,28 @@ pub(crate) fn release_held(
         } else if let Some(back) = back {
             pos.0 = back + Vec3::Y * (FLOAT_HEIGHT + 0.05);
             tf.translation = pos.0;
+        }
+        let landed = pos.0 - Vec3::Y * (FLOAT_HEIGHT + 0.05);
+        taken.claim(e, landed);
+        // rc187: the player hears what happened: a console `/tp` where it landed, any failure why (it used to come
+        // back to its start after 20 s without a word, and the console said "teleported" at the command).
+        let console = from.is_some() && kinds.get(e).is_ok_and(|k| k.0 == TransitKind::Teleport);
+        let outcome = match (hit, blocked_at) {
+            (None, _) => TpOutcome::NoGround { asked: feet, back },
+            (Some(_), Some(at)) => TpOutcome::Blocked { at },
+            (Some(_), None) => TpOutcome::Landed { at: landed },
+        };
+        if console {
+            match &outcome {
+                TpOutcome::Landed { at } => println!("/tp: {who} landed at ({:.1}, {:.1}, {:.1})", at.x, at.y, at.z),
+                TpOutcome::NoGround { asked, .. } => println!("/tp: {who} not placed: no ground within {CLEAR_SEARCH_RADIUS_M:.0} m of ({:.1}, {:.1}, {:.1}); returned to ({:.1}, {:.1}, {:.1})", asked.x, asked.y, asked.z, landed.x, landed.y, landed.z),
+                TpOutcome::Blocked { at } => println!("/tp: {who} placed at ({:.1}, {:.1}, {:.1}), which is blocked: no free spot within {CLEAR_SEARCH_RADIUS_M:.0} m", at.x, at.y, at.z),
+            }
+        }
+        if let Some(text) = outcome.notice(console)
+            && let Some(mut tx) = links.get(&e).and_then(|l| notices.get_mut(*l).ok())
+        {
+            tx.send::<shared::net::ReliableChannel>(shared::net::ServerNotice { text, kicked: false });
         }
         commands.entity(e).remove::<(TpHold, TransitKindTag, TransitFrom, ArrivalRetargeted, RescueEscalated, RescuedFrom)>();
         let timeline = clock.map_or(String::new(), |c| {
@@ -2774,6 +2922,151 @@ mod tests {
         assert!(!blocked, "the released capsule overlaps nothing");
     }
 
+    /// A physics app with a floor (top y = 0) and, when `slit`, a 0.2 m seam in it along x = 0 (Hogsmeade's street
+    /// collision at (28.7, -50.4, -560.3): no surface at all in that column); a tall blocker (3 m, the Great Hall's
+    /// table blockers) over x -4..4, z -0.5..0.5.
+    fn placement_app(enabled: bool, slit: bool) -> App {
+        use std::time::Duration;
+
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), bevy::transform::TransformPlugin, PhysicsPlugins::default()))
+            .insert_resource(TransitConfig { enabled })
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
+        app.init_asset::<Mesh>();
+        app.finish();
+        app.cleanup();
+        let w = app.world_mut();
+        if slit {
+            w.spawn((RigidBody::Static, Collider::cuboid(19.9, 1.0, 40.0), Transform::from_xyz(-10.05, -0.5, 0.0)));
+            w.spawn((RigidBody::Static, Collider::cuboid(19.9, 1.0, 40.0), Transform::from_xyz(10.05, -0.5, 0.0)));
+        } else {
+            w.spawn((RigidBody::Static, Collider::cuboid(40.0, 1.0, 40.0), Transform::from_xyz(0.0, -0.5, 0.0)));
+            w.spawn((RigidBody::Static, Collider::cuboid(8.0, 3.0, 1.0), Transform::from_xyz(0.0, 1.5, 0.0)));
+        }
+        for _ in 0..4 {
+            app.update();
+        }
+        app
+    }
+
+    /// A player held at `feet` by a console `/tp` from `from` (its client answered the jump).
+    fn tp_player(w: &mut World, feet: Vec3, from: Vec3, n: u64) -> Entity {
+        let body = feet + Vec3::Y * (FLOAT_HEIGHT + 0.05);
+        let t = Transit { seq: 1, active: true, kind: TransitKind::Teleport, pin: feet, dest: feet, arrived: true };
+        w.spawn((
+            ServerPlayer { link: Entity::PLACEHOLDER, peer: lightyear::prelude::PeerId::Netcode(n), placed: true, spawned_at: 0.0, cell: None },
+            TpHold { feet, since: -10.0 },
+            TransitKindTag(TransitKind::Teleport),
+            TransitFrom(from),
+            t,
+            ClientAck(1),
+            Position(body),
+            Transform::from_translation(body),
+            LinearVelocity::ZERO,
+        ))
+        .id()
+    }
+
+    fn feet_of(w: &World, e: Entity) -> Vec3 {
+        w.get::<Position>(e).unwrap().0 - Vec3::Y * (FLOAT_HEIGHT + 0.05)
+    }
+
+    /// Trailer shoot: `/tp A 143.7 11.1 -94` and `/tp B 144.5 11.1 -95` (both targets in the Great Hall's table
+    /// blocker) put both players on the one free spot nearest to them, 0.18 m apart, inside each other. Each now
+    /// lands on its own free spot; a `/tp` to open floor lands exactly where asked, also beside another player.
+    #[test]
+    fn two_tps_into_a_blocker_land_apart_and_open_floor_lands_exactly() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = placement_app(false, false);
+        let w = app.world_mut();
+        let start = Vec3::new(10.0, 0.0, 10.0);
+        let a = tp_player(w, Vec3::new(0.0, 0.0, 0.2), start, 1);
+        let b = tp_player(w, Vec3::new(0.4, 0.0, 0.3), start, 2);
+        let open = tp_player(w, Vec3::new(5.3, 0.0, 6.7), start, 3);
+        // Someone already stands 1 m from the next target: the target is still free, so it is kept.
+        let bystander = Vec3::new(-6.0, 0.0, 6.0);
+        w.spawn((ServerPlayer { link: Entity::PLACEHOLDER, peer: lightyear::prelude::PeerId::Netcode(4), placed: true, spawned_at: 0.0, cell: None }, Position(bystander + Vec3::Y * FLOAT_HEIGHT)));
+        let beside = tp_player(w, bystander + Vec3::X, start, 5);
+        w.run_system_once(release_held).expect("release_held");
+        let w = app.world();
+        for e in [a, b, open, beside] {
+            assert!(w.get::<TpHold>(e).is_none(), "released");
+        }
+        let (fa, fb) = (feet_of(w, a), feet_of(w, b));
+        assert!(fa.y.abs() < 0.05 && fb.y.abs() < 0.05, "on the floor: {fa} {fb}");
+        assert!(fa.z.abs() >= 0.5 + 0.3 && fb.z.abs() >= 0.5 + 0.3, "out of the blocker: {fa} {fb}");
+        let apart = Vec2::new(fa.x - fb.x, fa.z - fb.z).length();
+        assert!(apart >= PLAYER_SPACING_M - 1e-3, "not inside each other: {fa} {fb} ({apart:.2} m)");
+        assert!(fa.distance(Vec3::new(0.0, 0.0, 0.2)) <= CLEAR_SEARCH_RADIUS_M && fb.distance(Vec3::new(0.4, 0.0, 0.3)) <= CLEAR_SEARCH_RADIUS_M);
+        assert!(feet_of(w, open).distance(Vec3::new(5.3, 0.0, 6.7)) < 0.02, "open floor: exactly as asked, {}", feet_of(w, open));
+        assert!(feet_of(w, beside).distance(bystander + Vec3::X) < 0.02, "1 m from someone is free: {}", feet_of(w, beside));
+    }
+
+    /// The same with the arrival pass on (the server's default): both are held at their new landings as new jumps,
+    /// and those landings are apart too (the second sees the spot the first claimed this frame).
+    #[test]
+    fn retargeted_landings_of_two_tps_are_apart() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = placement_app(true, false);
+        let w = app.world_mut();
+        let start = Vec3::new(10.0, 0.0, 10.0);
+        let a = tp_player(w, Vec3::new(0.0, 0.0, 0.2), start, 1);
+        let b = tp_player(w, Vec3::new(0.4, 0.0, 0.3), start, 2);
+        w.run_system_once(release_held).expect("release_held");
+        let (ha, hb) = (w.get::<TpHold>(a).expect("held at its landing").feet, w.get::<TpHold>(b).expect("held at its landing").feet);
+        assert!(Vec2::new(ha.x - hb.x, ha.z - hb.z).length() >= PLAYER_SPACING_M - 1e-3, "{ha} {hb}");
+    }
+
+    /// Trailer shoot: a `/tp` into a seam of the street collision (no surface in the column, ground all around) was
+    /// held 20 s and sent back to its start without a word. It lands on the nearest standable spot now.
+    #[test]
+    fn tp_into_a_collision_seam_lands_beside_it() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = placement_app(false, true);
+        let w = app.world_mut();
+        let start = Vec3::new(10.0, 0.0, 10.0);
+        let p = tp_player(w, Vec3::new(0.0, 1.0, 0.0), start, 1);
+        w.run_system_once(release_held).expect("release_held");
+        let f = feet_of(app.world(), p);
+        assert!(app.world().get::<TpHold>(p).is_none(), "released");
+        assert!(f.y.abs() < 0.05 && f.x.abs() >= 0.1 && f.distance(Vec3::ZERO) <= 1.0, "on the street beside the seam, not back at the start: {f}");
+    }
+
+    /// A `/tp` with no ground within reach still goes back to its start, and now says so.
+    #[test]
+    fn tp_with_no_ground_returns_and_says_why() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut app = placement_app(false, true);
+        let w = app.world_mut();
+        let start = Vec3::new(10.0, 0.0, 10.0);
+        // Far out over the void beside the floor (which ends at x = 20).
+        let p = tp_player(w, Vec3::new(40.0, 0.0, 0.0), start, 1);
+        w.entity_mut(p).insert(TpHold { feet: Vec3::new(40.0, 0.0, 0.0), since: -GROUND_TIMEOUT_S - 1.0 });
+        w.run_system_once(release_held).expect("release_held");
+        assert!(feet_of(app.world(), p).distance(start) < 0.05, "back at the start");
+        let asked = Vec3::new(40.0, 0.0, 0.0);
+        let text = TpOutcome::NoGround { asked, back: Some(start) }.notice(true).expect("a failure is always told");
+        assert!(text.contains("(40.0, 0.0, 0.0)") && text.contains("no ground within 4 m") && text.contains("returned"), "{text}");
+        assert_eq!(TpOutcome::Landed { at: asked }.notice(false), None, "a Floo / respawn landing says nothing");
+        assert_eq!(TpOutcome::Landed { at: asked }.notice(true).as_deref(), Some("Teleported to (40.0, 0.0, 0.0)."));
+        assert!(TpOutcome::Blocked { at: asked }.notice(false).is_some_and(|t| t.contains("/stuck")));
+    }
+
+    #[test]
+    fn taken_spots_are_other_players_only() {
+        let (me, other) = (Entity::from_bits(1 << 32 | 1), Entity::from_bits(1 << 32 | 2));
+        let mut t = Taken::default();
+        t.claim(other, Vec3::ZERO);
+        t.claim(me, Vec3::new(5.0, 0.0, 0.0));
+        assert!(t.by_other(me, Vec3::new(0.5, 0.0, 0.0)), "inside the other's capsule");
+        assert!(!t.by_other(me, Vec3::new(0.9, 0.0, 0.0)), "beside it");
+        assert!(!t.by_other(me, Vec3::new(0.0, 3.0, 0.0)), "a storey up");
+        assert!(!t.by_other(me, Vec3::new(5.0, 0.0, 0.0)), "its own spot");
+        t.claim(other, Vec3::new(9.0, 0.0, 0.0));
+        assert!(!t.by_other(me, Vec3::ZERO), "a claim moves the spot");
+    }
+
     /// M03: a release keeps `Transit` marked changed for `RELEASE_ECHO_S` (fresh replication
     /// mutations), then stops.
     #[test]
@@ -2911,7 +3204,7 @@ mod tests {
         assert!(!ok(&mut app, Vec3::new(5.0, 0.0, 0.0)), "the void");
         let near = app
             .world_mut()
-            .run_system_once(|s: SpatialQuery| nearest_footing(&s, &SpatialQueryFilter::default(), &|_| false, Vec3::new(0.3, 0.0, 0.0)))
+            .run_system_once(|s: SpatialQuery| nearest_footing(&s, &SpatialQueryFilter::default(), &|_| false, Vec3::new(0.3, 0.0, 0.0), &|_| false))
             .expect("spatial");
         match near {
             Placement::Moved { feet, .. } => {
@@ -2921,7 +3214,7 @@ mod tests {
             other => panic!("expected a footing on the floor, got {other:?}"),
         }
         assert_eq!(
-            app.world_mut().run_system_once(|s: SpatialQuery| nearest_footing(&s, &SpatialQueryFilter::default(), &|_| false, Vec3::new(-5.0, 0.0, 0.0))).expect("spatial"),
+            app.world_mut().run_system_once(|s: SpatialQuery| nearest_footing(&s, &SpatialQueryFilter::default(), &|_| false, Vec3::new(-5.0, 0.0, 0.0), &|_| false)).expect("spatial"),
             Placement::Clear
         );
     }

@@ -785,6 +785,8 @@ mod tests {
     struct Grab;
     type Slot = Arc<Mutex<Option<Renderer>>>;
     static SLOT: Mutex<Option<Slot>> = Mutex::new(None);
+    /// One test at a time: they share `SLOT`.
+    static SERIAL: Mutex<()> = Mutex::new(());
     impl Backend for Grab {
         type Settings = ();
         type Error = ();
@@ -800,6 +802,7 @@ mod tests {
     /// RMS of a clock-started, faded-in tone over 0.6 s, with its clip-end stop sent at once
     /// (rc85) or not.
     fn faded_in_rms(stop_at_start: bool) -> f32 {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _g = SLOT.lock().unwrap().take();
         let mut m = AudioManager::<Grab>::new(AudioManagerSettings::default()).unwrap();
         let mut clock = m.add_clock(ClockSpeed::TicksPerSecond(1000.0)).unwrap();
@@ -832,6 +835,7 @@ mod tests {
     /// renders through `StaticSoundData`.
     #[test]
     fn canonical_pack_audio_plays_through_kira() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let _g = SLOT.lock().unwrap().take();
         let limits = packs::Limits::DEFAULT;
         let ogg = packs::testkit::ogg(2.0, 9);

@@ -2611,7 +2611,7 @@ fn console(
                         continue;
                     }
                 }
-                if let Ok((e, name, sp, mut pos, mut vel, mut tf)) = players.get_mut(who) {
+                if let Ok((e, name, _, mut pos, mut vel, mut tf)) = players.get_mut(who) {
                     // Where it started, in case the target has no ground at all.
                     let from = pos.0 - Vec3::Y * (FLOAT_HEIGHT + 0.05);
                     pos.0 = feet + Vec3::Y * (FLOAT_HEIGHT + 0.05);
@@ -2622,10 +2622,9 @@ fn console(
                     // behind its loading screen (docs/design/transitions.md).
                     transit::begin(&mut commands, e, feet, shared::net::TransitKind::Teleport, time.elapsed_secs());
                     commands.entity(e).insert(transit::TransitFrom(from));
+                    // Where it really lands (the spot asked, or the nearest free one) is printed and told to the
+                    // player on release (`transit::release_held`), as is a failure and why.
                     println!("teleported {} to ({:.1}, {:.1}, {:.1})", name.0, feet.x, feet.y, feet.z);
-                    if let Ok((_, _, mut tx, _)) = links.get_mut(sp.link) {
-                        tx.send::<ReliableChannel>(ServerNotice { text: format!("teleported to ({:.1}, {:.1}, {:.1})", feet.x, feet.y, feet.z), kicked: false });
-                    }
                 }
             }
             "/status" => status::push_command(line.clone()),

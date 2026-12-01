@@ -57,7 +57,7 @@ pub fn emote(id: u8) -> Option<&'static EmoteDef> {
 pub enum Interact {
     /// `Hu_BM_Loot_OpenChestW2hands_LF`.
     Chest = 1,
-    /// `Hu_BM_Loot_PickUp` (collectibles, gathering).
+    /// `Hu_BM_Loot_PickUp` (collectibles; gathering, relayed by the server on a granted harvest).
     Pickup = 2,
     /// `Hu_BM_Loot_OpenObject_Open` (Merlin trial pulleys, levers, switches).
     Lever = 3,
