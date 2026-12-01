@@ -54,9 +54,14 @@ pub fn test_volume_db() -> f32 {
 }
 
 /// Applies [`test_volume_db`] to a freshly created audio manager's main track.
-pub fn apply_test_volume<B: kira::backend::Backend>(manager: &mut kira::AudioManager<B>) {
+///
+/// Not under the dev audio capture (`out::capture_requested`) for the managers on [`out::OutBackend`]: they render
+/// offline into the capture (no sound card), and kira treats -60 dB (`OPENHL_TEST_VOLUME=0.001`) as exact silence,
+/// so the captured mix was all zeros. Managers on a real device keep the test volume.
+pub fn apply_test_volume<B: kira::backend::Backend + 'static>(manager: &mut kira::AudioManager<B>) {
     let db = test_volume_db();
-    if db != 0.0 {
+    let captured = out::capture_requested() && std::any::TypeId::of::<B>() == std::any::TypeId::of::<out::OutBackend>();
+    if db != 0.0 && !captured {
         manager.main_track().set_volume(kira::Decibels(db), kira::Tween::default());
     }
 }

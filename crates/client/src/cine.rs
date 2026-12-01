@@ -47,7 +47,14 @@
 //! covered, any size); the render look, volumetrics and texture streaming treat that image like
 //! the window ([`is_capture_target`]).
 //!
-//! While a path runs the UI is hidden (every root UI node), unless `OPENHL_CINE_UI=1`.
+//! While a path runs the UI is hidden (every root UI node), unless `OPENHL_CINE_UI=1` (all UI) or
+//! `OPENHL_CINE_UI=trade` (only the trade screen). Either way the capture camera is then marked the default UI
+//! camera, so the kept UI is drawn into the captured frames (it used to stay on the window).
+//!
+//! Dev-only trailer switches (off unless set): `OPENHL_CINE_TRACK_VISUAL=1` makes `me` / `atme` / `pinme` keys aim
+//! at the local player's rendered character (its `PlayerVisual` root) instead of the physics body, which a broom
+//! rider sits well below; `OPENHL_AUDIO_CAPTURE=1` (`audio::out`) writes the game's own mix for each captured path
+//! to `<stem>/audio.wav`. `poses.csv` also logs the visual's root (`vis_*`) and the vertical FOV.
 
 use std::{
     path::PathBuf,
@@ -323,6 +330,10 @@ fn start(
         }
         info!("cine: {stem}: {} shot(s), {:.2} s", path.shots.len(), path.end);
         cine.writer = std::env::var_os("OPENHL_CAPTURE_DIR").map(|d| open_writer(PathBuf::from(d).join(&stem)));
+        // trailer2 (dev, `OPENHL_AUDIO_CAPTURE=1`): the game's own mix for this path, aligned to its t=0.
+        if let Some(w) = cine.writer.as_ref() {
+            crate::audio::out::set_cine_capture(Some((w.dir.clone(), std::time::Instant::now())));
+        }
         if cine.writer.is_some() && cine.target.is_none() {
             let size = capture_size();
             let mut img = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
@@ -334,6 +345,11 @@ fn start(
             }
             for cam in &cams {
                 commands.entity(cam).insert(RenderTarget::Image(ImageRenderTarget { handle: handle.clone(), scale_factor: 1.0 }));
+                // With `OPENHL_CINE_UI`, the UI must draw into the capture image too: Bevy's default UI camera is
+                // the highest-order *window* camera, and the play camera no longer targets the window.
+                if cine_ui_mode() != CineUi::Hidden {
+                    commands.entity(cam).insert(bevy::ui::IsDefaultUiCamera);
+                }
             }
             info!("cine: the play camera renders offscreen at {}x{} while capturing", size.x, size.y);
             cine.target = Some(handle);
@@ -385,7 +401,7 @@ fn open_writer(dir: PathBuf) -> Writer {
     let poses = std::fs::File::create(dir.join("poses.csv")).ok().map(|f| {
         use std::io::Write;
         let mut w = std::io::BufWriter::new(f);
-        let _ = writeln!(w, "frame,t_us,cam_x,cam_y,cam_z,look_x,look_y,look_z,me_x,me_y,me_z,remotes(id x y z)...");
+        let _ = writeln!(w, "frame,t_us,cam_x,cam_y,cam_z,look_x,look_y,look_z,me_x,me_y,me_z,vis_x,vis_y,vis_z,fov_deg,remotes(id x y z)...");
         w
     });
     Writer { tx: Some(tx), threads, dir, written, poses, dropped: 0, requested: 0 }
@@ -394,6 +410,7 @@ fn open_writer(dir: PathBuf) -> Writer {
 /// Stops taking frames; a thread joins the writers and flags `finished` once all are on disk.
 fn close_writer(cine: &mut Cine) {
     let Some(mut w) = cine.writer.take() else { return };
+    crate::audio::out::set_cine_capture(None);
     w.tx = None;
     let done = Arc::new(AtomicBool::new(false));
     cine.finished = Some(done.clone());
@@ -413,6 +430,9 @@ fn finish(mut cine: ResMut<Cine>, mut exit: MessageWriter<AppExit>, cams: Query<
         // Back to the window once the path is over.
         for cam in &cams {
             commands.entity(cam).insert(RenderTarget::Window(WindowRef::Primary));
+            if cine_ui_mode() != CineUi::Hidden {
+                commands.entity(cam).remove::<bevy::ui::IsDefaultUiCamera>();
+            }
         }
         if let Ok(mut g) = CAPTURE_TARGET.lock() {
             *g = None;
@@ -434,6 +454,8 @@ pub(crate) fn drive(
     me: Query<(&Transform, &shared::PlayerInput, Option<&crate::camera::PivotOffset>), (With<LocalPlayer>, Without<OrbitCam>)>,
     mut cam: Query<(&mut Transform, &mut Projection), With<OrbitCam>>,
     remotes: Query<(Entity, &Transform), (With<crate::net::avatar::RemoteAvatar>, Without<OrbitCam>, Without<LocalPlayer>)>,
+    visuals: Query<&Transform, (With<crate::play::PlayerVisual>, Without<LocalPlayer>, Without<OrbitCam>, Without<crate::net::avatar::RemoteAvatar>)>,
+    bodies: Query<&Children, With<LocalPlayer>>,
     mut commands: Commands,
 ) {
     let Some(path) = cine.path.clone() else { return };
@@ -447,6 +469,15 @@ pub(crate) fn drive(
     // This frame's body (and its decaying correction offset, as the play camera's pivot), not the
     // stale `GlobalTransform`: see the module docs.
     let (me_pos, input_yaw) = me.single().map_or((Vec3::ZERO, 0.0), |(t, i, o)| (t.translation + o.map_or(Vec3::ZERO, |o| o.0), i.yaw));
+    // The rendered character's root (feet), this frame: the body's `PlayerVisual` child placed by the body's current
+    // transform. Its local offset carries the broom seat, attitude and the decaying correction (`net::VisualOffset`).
+    let vis_pos = me.single().ok().and_then(|(body, _, _)| {
+        let kids = bodies.single().ok()?;
+        kids.iter().find_map(|c| visuals.get(c).ok()).map(|v| body.transform_point(v.translation))
+    });
+    // trailer2 (dev, `OPENHL_CINE_TRACK_VISUAL=1`): `me` / `atme` / `pinme` keys aim at the rendered character instead of
+    // the physics body (mounted on a broom the rider sits well below the body, and was cut off at the frame edge).
+    let me_pos = if track_visual() { vis_pos.unwrap_or(me_pos) } else { me_pos };
     // Wrap-aware exponential smoothing of the heading; snapped on every cut.
     let shot_now = path.shots.iter().rposition(|s| s[0].t <= t).unwrap_or(0);
     let heading = match cine.heading {
@@ -479,8 +510,9 @@ pub(crate) fn drive(
         w.requested += 1;
         if let Some(csv) = w.poses.as_mut() {
             use std::io::Write;
+            let vis = vis_pos.unwrap_or(me_pos);
             let mut line = format!(
-                "{frame},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4}",
+                "{frame},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.3}",
                 (t.max(0.0) * 1e6) as u64,
                 pos.x,
                 pos.y,
@@ -490,7 +522,11 @@ pub(crate) fn drive(
                 look.z,
                 me_pos.x,
                 me_pos.y,
-                me_pos.z
+                me_pos.z,
+                vis.x,
+                vis.y,
+                vis.z,
+                fov.to_degrees()
             );
             let mut rs: Vec<(Entity, Vec3)> = remotes.iter().map(|(e, t)| (e, t.translation)).collect();
             rs.sort_by_key(|r| r.0.to_bits());
@@ -543,17 +579,46 @@ fn on_frame(ev: On<ScreenshotCaptured>, frames: Query<&CineFrame>, mut cine: Res
     }
 }
 
-/// Every root UI node is hidden while a path runs (a clean frame), unless `OPENHL_CINE_UI=1`.
-fn hide_ui(cine: Res<Cine>, mut roots: Query<&mut Visibility, (With<Node>, Without<ChildOf>)>, mut keep: Local<Option<bool>>) {
+/// `OPENHL_CINE_UI` (dev): what UI a running path keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CineUi {
+    /// Unset: every root UI node hidden (a clean frame).
+    Hidden,
+    /// `1`: all UI kept (and drawn into the capture image).
+    All,
+    /// `trade`: only HL's trade screen (`hlui::trade`, root named "HL trade screen"); HUD and the rest hidden.
+    Trade,
+}
+
+fn cine_ui_mode() -> CineUi {
+    static V: std::sync::OnceLock<CineUi> = std::sync::OnceLock::new();
+    *V.get_or_init(|| match std::env::var("OPENHL_CINE_UI").as_deref() {
+        Ok("1") => CineUi::All,
+        Ok("trade") => CineUi::Trade,
+        _ => CineUi::Hidden,
+    })
+}
+
+/// `OPENHL_CINE_TRACK_VISUAL=1` (dev): `me` keys follow the rendered character (see `drive`).
+fn track_visual() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OPENHL_CINE_TRACK_VISUAL").is_ok_and(|v| v == "1"))
+}
+
+/// Every root UI node is hidden while a path runs (a clean frame), unless `OPENHL_CINE_UI` keeps some (`CineUi`).
+fn hide_ui(cine: Res<Cine>, mut roots: Query<(&mut Visibility, Option<&Name>), (With<Node>, Without<ChildOf>)>) {
     if cine.path.is_none() {
         return;
     }
-    if *keep.get_or_insert_with(|| std::env::var("OPENHL_CINE_UI").is_ok_and(|v| v == "1")) {
+    let mode = cine_ui_mode();
+    if mode == CineUi::All {
         return;
     }
-    for mut v in &mut roots {
-        if *v != Visibility::Hidden {
-            *v = Visibility::Hidden;
+    for (mut v, name) in &mut roots {
+        let keep = mode == CineUi::Trade && name.is_some_and(|n| n.as_str() == "HL trade screen");
+        let want = if keep { Visibility::Inherited } else { Visibility::Hidden };
+        if *v != want {
+            *v = want;
         }
     }
 }
@@ -584,6 +649,17 @@ mod tests {
         let (s, pos, look, _) = p.sample(3.5, &c);
         assert_eq!(s, 1);
         assert!(pos.z > look.z && pos.y > look.y && (pos.distance(look) - 5.0).abs() < 1e-4, "{pos} {look}");
+    }
+
+    /// trailer2: `drive` (now also reading the local `PlayerVisual`) and `hide_ui` (names) initialise in a World
+    /// without conflicting accesses (Bevy panics at initialisation on a conflict).
+    #[test]
+    fn systems_initialise_without_conflicts() {
+        let mut world = World::new();
+        let mut d = IntoSystem::into_system(drive);
+        d.initialize(&mut world);
+        let mut h = IntoSystem::into_system(hide_ui);
+        h.initialize(&mut world);
     }
 
     #[test]

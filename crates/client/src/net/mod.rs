@@ -551,8 +551,6 @@ impl Plugin for NetClientPlugin {
             .add_plugins(crate::hlui::groups::GroupsNetPlugin)
             // Room of Requirement decorating and visits (bots too).
             .add_plugins(crate::ror::RorNetPlugin)
-            // Server content packs in the world: props (grey boxes without the pack), pack audio, icons.
-            .add_plugins(crate::packs::PacksWorldPlugin)
             // Client-only colliders (objects module) never touch the predicted player.
             .add_observer(tag_client_only_collider)
             .add_systems(
@@ -627,6 +625,12 @@ impl Plugin for NetClientPlugin {
                 )
                     .in_set(NetSet),
             );
+        // Server content packs in the world: props (grey boxes without the pack), pack audio, icons. Windowed clients
+        // only: its systems need the render asset stores (`Assets<StandardMaterial>`, meshes, images), which a headless
+        // bot does not have; added unconditionally, every headless bot panicked at startup (trailer3, 2026-12-01).
+        if !self.headless {
+            app.add_plugins(crate::packs::PacksWorldPlugin);
+        }
         if diag::enabled() {
             app.add_plugins(diag::NetDiagPlugin).add_systems(Last, log_tick_jumps);
         }
