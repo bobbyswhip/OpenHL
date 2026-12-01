@@ -30,13 +30,19 @@ jobs:
         with:
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+      # The client is one large crate: rustc ran out of memory on the hosted runner's 16 GB without this.
+      - uses: al-cheb/configure-pagefile-action@v1.4
+        with:
+          minimum-size: 24GB
+          maximum-size: 40GB
+          disk-root: "C:"
       - name: Empty game and home folders
         shell: bash
         run: mkdir -p .ci/no-game .ci/home
-      - name: Build client and server
-        run: cargo build --locked -p client -p server
+      - name: Build server
+        run: cargo build --locked --profile ci -p server
       - name: Test
-        run: cargo test --locked --no-fail-fast -p shared -p hlassets -p server -p plugin-host -p oodle_loader -p client
+        run: cargo test --locked --profile ci --no-fail-fast -p shared -p hlassets -p server -p plugin-host -p oodle_loader -p installer -p client
       - name: Build plugins
         run: cargo build --release --locked --manifest-path plugins/Cargo.toml --target wasm32-wasip2
       - name: Shipped client has no memtrace

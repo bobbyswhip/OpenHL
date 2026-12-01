@@ -99,3 +99,13 @@ debug = false
 
 [profile.dev.package.icu_segmenter_data]
 opt-level = 2
+
+# GitHub's hosted runners (4 cores, 16 GB): unoptimised and without debug info, so the build fits.
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = false
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 1

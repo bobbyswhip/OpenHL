@@ -59,6 +59,26 @@ off every commit (`git commit -s`, [DCO](https://developercertificate.org/)) and
 [Code of Conduct](CODE_OF_CONDUCT.md). Report security problems privately:
 [SECURITY.md](SECURITY.md).
 
+## Privacy
+
+OpenHL has no telemetry and no analytics.
+
+- The launcher fetches the public server list.
+- `OpenHL-Setup.exe` downloads releases from this repository.
+- When you join a server, your account name, password, character, chat and push-to-talk voice go
+  to that server and nowhere else. Whoever hosts the server can see them.
+- Bug reports are a text file you choose to send.
+
+## Code signing policy
+
+- Releases are built from this repository by GitHub Actions
+  ([release.yml](.github/workflows/release.yml)) from a `v<version>` tag, and published by hand
+  after a maintainer checks the draft.
+- Committers, reviewers and approvers: [@bobbyswhip](https://github.com/bobbyswhip). Changes from
+  anyone else are reviewed before they merge.
+- The 1.0.0 downloads are not signed yet, so Windows warns about an unknown publisher.
+  `SHA256SUMS.txt` in each release lists every file's checksum.
+
 ## Licences
 
 - OpenHL is licensed under the GNU Affero General Public License, version 3 or later
