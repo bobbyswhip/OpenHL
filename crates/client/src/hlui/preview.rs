@@ -1029,6 +1029,8 @@ mod tests {
     /// starved other tests' pool tasks (`world::levelfx` polls one for 250 ms).
     #[test]
     fn every_preview_screen_starts_headless() {
+        // Needs the game: the map and plate screens read the install.
+        let Ok(_) = hlassets::locate::find_install() else { return };
         let name = "hlui::preview::tests::preview_screens_in_this_process";
         let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--exact", name, "--test-threads=1"]).output().unwrap();
         let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
