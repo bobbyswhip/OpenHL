@@ -86,12 +86,19 @@ function api(req, res, url) {
     mock.links.set(link, { code, linked: false, until: Date.now() + 300000 });
     return json(201, { link, code, expires_s: 300 });
   }
-  if (req.method !== 'POST' || !['/v1/servers', '/v1/reports'].includes(url)) return json(404, { error: 'not_found', message: 'No such endpoint.' });
+  if (req.method !== 'POST' || !['/v1/servers', '/v1/reports', '/v1/ask'].includes(url)) return json(404, { error: 'not_found', message: 'No such endpoint.' });
   let body = '';
   req.on('data', (c) => { body += c; if (body.length > 4096) req.destroy(); });
   req.on('end', () => {
     let q;
     try { q = JSON.parse(body); } catch { return json(400, { error: 'bad_request', message: 'The request was not JSON.' }); }
+    if (url === '/v1/ask') {
+      const text = String(q.q || '');
+      if (!text.trim() || text.length > 500) return json(400, { error: text ? 'too_long' : 'bad_request', message: 'Questions are at most 500 characters.' });
+      if (/^busy/i.test(text)) return json(429, { error: 'rate_limited', message: 'Too many questions.', retry_s: 42 });
+      if (/^blocked/i.test(text)) return json(403, { error: 'blocked', message: 'Questions are turned off for you.' });
+      return json(200, { kind: 'answer', answer: `Test answer (fixture) to: ${text}`, sources: [{ title: 'Guide', url: '/guide/' }, { title: 'Not ours (must not link)', url: 'https://example.com/' }] });
+    }
     if (url === '/v1/servers') {
       const addr = String(q.addr || '');
       const a = ADDR.exec(addr);

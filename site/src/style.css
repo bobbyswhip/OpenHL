@@ -853,6 +853,27 @@ footer a { color: var(--gold-2); }
   .guide-doc td[data-label]::before { content: attr(data-label); flex: 0 0 40%; color: var(--muted); font-size: .85rem; }
 }
 
+/* ── Ask: the question box in the corner of every page ── */
+.ask-open { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 30; width: 3rem; height: 3rem; padding: 0; border: 1px solid var(--rule-gold); border-radius: 50%; background: rgba(10, 13, 12, 0.9); color: var(--gold); font: 600 1.35rem/1 var(--sans); cursor: pointer; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5); transition: border-color .2s var(--ease), box-shadow .2s var(--ease); }
+.ask-open:hover, .ask-open.on { border-color: var(--gold); box-shadow: 0 0 18px rgba(255, 208, 117, 0.35); }
+.ask { position: fixed; right: 1.25rem; bottom: 5rem; z-index: 30; display: flex; flex-direction: column; width: min(24rem, calc(100vw - 2rem)); max-height: min(34rem, calc(100vh - 7rem)); border: 1px solid var(--rule-gold); border-radius: 10px; background: rgba(15, 20, 19, 0.97); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.6); }
+.ask[hidden] { display: none; }
+.ask-log { flex: 1; min-height: 0; overflow-y: auto; padding: 1rem 1rem .25rem; }
+.ask-log:empty { padding: 0; }
+.ask-turn { margin-bottom: .75rem; }
+.ask-turn p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .95rem; line-height: 1.5; }
+.ask-turn.user p { width: fit-content; max-width: 88%; margin-left: auto; padding: .45rem .75rem; border-radius: 10px 10px 2px 10px; background: var(--card-hot); color: var(--bright); }
+.ask-turn.note p, .ask-turn.wait p { color: var(--muted); }
+.ask-turn .ask-src { display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin-top: .4rem; font-size: .82rem; }
+.ask-form { display: flex; gap: .5rem; padding: .75rem; }
+.ask-log:not(:empty) + .ask-form { border-top: 1px solid var(--rule); }
+.ask-form input { flex: 1; min-width: 0; min-height: 2.3rem; padding: 0 .75rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--ink-0); color: var(--bright); font: 400 .95rem/1 var(--sans); }
+.ask-form input:focus-visible { outline: 0; border-color: var(--gold); }
+@media (max-width: 56rem) {
+  .ask-open { right: 1rem; bottom: 1rem; }
+  .ask { right: 1rem; bottom: 4.6rem; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .motes { display: none; }

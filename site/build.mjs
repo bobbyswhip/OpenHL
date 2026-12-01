@@ -228,6 +228,10 @@ export async function build({ api } = {}) {
 <link rel="icon" href="${up}favicon.svg" type="image/svg+xml">
 <link rel="preload" href="${up}fonts/outfit-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="${up}style.css">
+<meta name="openhl-service" content="${esc(service)}">
+<meta name="openhl-site" content="${esc(String(config.site || ''))}">
+<meta name="openhl-source" content="${esc(source)}">
+<script type="module" src="${up}ask.js"></script>
 ${script && `<script type="module" src="${up}${script}"></script>\n`}</head>
 <body${body}>
 <div class="sky" aria-hidden="true"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i><i class="glow"></i><span class="motes">${'<i></i>'.repeat(12)}</span></div>
