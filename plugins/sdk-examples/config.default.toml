@@ -1,0 +1,17 @@
+# The SDK examples plugin (docs/plugins/README.md §5). Every rule is off until you set it.
+
+# Only these character names may join (empty: everyone).
+whitelist = []
+# Percent added to every shop purchase price (0: none).
+vendor_tax_pct = 0
+# Floo trips are free.
+free_floo = false
+# Chests can't be opened (the reason is shown to the player).
+chests_closed = false
+# Overrides the property combat.ko_secs (0: leave it alone).
+ko_secs = 0.0
+# /shop: items for sale as [item id, price in Galleons] (empty: no shop).
+shop = []
+# shop = [["Edurus", 20], ["Maxima", 25], ["WoundCleaning", 15]]
+# A duelling arena where PvP is on even inside a sanctuary: [x, y, z, radius] in world metres.
+# arena = [12.0, 0.0, -40.0, 20.0]

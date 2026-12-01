@@ -1,0 +1,42 @@
+[package]
+name = "ttslab"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Dev-only prototype: client-side NPC voice cloning (Pocket TTS via sherpa-onnx). Not wired into gameplay."
+
+# docs/research/client-side-tts.md "Prototype results". Run:
+#   cargo run -p ttslab --release --target-dir target/ttslab -- --threads 1
+[[bin]]
+name = "openhl-tts-test"
+path = "src/main.rs"
+
+[[bin]]
+name = "openhl-tts-eval"
+path = "src/bin/eval.rs"
+
+[[bin]]
+name = "openhl-convo-test"
+path = "src/bin/convo.rs"
+
+[dependencies]
+# Client-side reply text (pure Rust, CPU only; mkl/accelerate/cuda/metal all off by default).
+candle-core = "0.11.0"
+candle-transformers = "0.11.0"
+candle-nn = "0.11.0"
+tracing = "0.1"
+# fancy-regex instead of the default onig (C) backend; no esaxx C++ either.
+tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
+# Default feature `static`: the build script fetches sherpa-onnx's prebuilt *static* libs
+# (onnxruntime included) from the official GitHub release, so the exe needs no DLLs.
+sherpa-onnx = "=1.13.8"
+lewton = "0.10"
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+] }

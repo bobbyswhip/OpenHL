@@ -1,0 +1,28 @@
+// Leech (HL `BP_LeechForagable_C`): HL's `Leech_*_anm` (Animation/Creatures/Leech) on SK_Leech_Skeleton,
+// natively decoded. Base loops Idle_A; Idle_C..G layered at random; Collect when picked.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Environments/Forageables/Leech/SK_Leech_Skeleton.SK_Leech_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/forage/leech",
+    clips: [
+        (name: "idle_a", file: "Leech_Idle_A_anm.glb", looping: true),
+        (name: "idle_c", file: "Leech_Idle_C_anm.glb"),
+        (name: "idle_d", file: "Leech_Idle_D_anm.glb"),
+        (name: "idle_e", file: "Leech_Idle_E_anm.glb"),
+        (name: "idle_f", file: "Leech_Idle_F_anm.glb"),
+        (name: "idle_g", file: "Leech_Idle_G_anm.glb"),
+        (name: "collect", file: "Leech_Collect_anm.glb"),
+    ],
+    overlays: [
+        (name: "idle_c", clip: "idle_c", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "idle_d", clip: "idle_d", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "idle_e", clip: "idle_e", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "idle_f", clip: "idle_f", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "idle_g", clip: "idle_g", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "collect", clip: "collect", body: Full, blend_in: 0.1, blend_out: 0.3),
+    ],
+    initial: "Idle",
+    states: [
+        (name: "Idle", motion: Clip("idle_a")),
+    ],
+)

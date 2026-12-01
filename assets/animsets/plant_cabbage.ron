@@ -1,0 +1,30 @@
+// Chinese Chomping Cabbage thrown as a combat plant (HL `BP_ChompingCabbage_InvTool` spawns
+// `BP_ChompingCabbage_Enemy` on SK_ChompingCabbage_LOD0): HL's own `Cabbage_*_anm` clips, decoded
+// natively from the install by name (skel_native.rs). The client (`gathering/turrets.rs`) loops the
+// idle, plays the drop landing when it arrives, a jump bite (`Cabbage_Attack_Air_*`) each time the
+// server says it struck, and the idle shake before it goes. The root bone name is a guess (it only
+// matters for root-motion stripping: the bites hop in place).
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Plants/ChompingCabbage/SK_ChompingCabbage_LOD0_Skeleton.SK_ChompingCabbage_LOD0_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/plants/cabbage",
+    clips: [
+        (name: "idle_a", file: "Cabbage_Idle_A_anm.glb", looping: true),
+        (name: "land", file: "Cabbage_Drop_Land_Stay_anm.glb"),
+        (name: "attack_a", file: "Cabbage_Attack_Air_A_anm.glb"),
+        (name: "attack_b", file: "Cabbage_Attack_Air_B_anm.glb"),
+        (name: "attack_c", file: "Cabbage_Attack_Air_C_anm.glb"),
+        (name: "shake", file: "Cabbage_Idle_A_Shake_anm.glb"),
+    ],
+    overlays: [
+        (name: "land", clip: "land", body: Full, blend_in: 0.05, blend_out: 0.3),
+        (name: "attack_a", clip: "attack_a", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "attack_b", clip: "attack_b", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "attack_c", clip: "attack_c", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "shake", clip: "shake", body: Full, blend_in: 0.2, blend_out: 0.3),
+    ],
+    initial: "Idle",
+    states: [
+        (name: "Idle", motion: Clip("idle_a")),
+    ],
+)

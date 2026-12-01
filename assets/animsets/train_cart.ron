@@ -1,0 +1,20 @@
+// Carriage of the Hogwarts Express (world-life; server train.rs): HL's `SK_WEA_HE_Bogies_TenMeters_anm` (one cycle = ten metres of travel) looped on
+// SK_TrainWhole_Skeleton, resolved natively from the install by name. Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Environments/Train/SK_TrainWhole_Skeleton.SK_TrainWhole_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/we/train_cart",
+    clips: [
+        (name: "wheels", file: "SK_WEA_HE_Bogies_TenMeters_anm.glb", looping: true, root_motion: Keep, ref_speed: Some(30.003)),
+    ],
+    initial: "Run",
+    states: [
+        (name: "Run", motion: Blend1D(
+            // One clip cycle = ten metres of track: the phase advances with the train's speed (runtime.rs synced blend, stride = ref_speed * length).
+            param: GroundSpeed,
+            points: [("wheels", 0.0)],
+            sync: true,
+            max_rate: Some(6.0),
+        )),
+    ],
+)

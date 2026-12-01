@@ -1,0 +1,12 @@
+[plugin]
+id = "openhl-schedules"
+name = "NPC Schedules"
+version = "0.1.0"
+api = "0.1"
+authors = ["OpenHL contributors"]
+license = "AGPL-3.0-or-later"
+description = "HL's own timetable (from the player's game data) decides where every named character is, on the server's game clock."
+entry = "plugin.wasm"
+
+[permissions]
+capabilities = ["gamedb.read", "npc.control"]

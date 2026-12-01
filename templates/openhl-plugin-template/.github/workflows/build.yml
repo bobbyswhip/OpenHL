@@ -1,0 +1,14 @@
+name: build
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add wasm32-wasip2
+      # Until the SDK is on crates.io, check out OpenHL-rs next to this repo for `sdk_path`.
+      - run: sh dist.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin
+          path: dist/*.ohlp

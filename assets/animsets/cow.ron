@@ -1,0 +1,21 @@
+// Scottish cow (ambient wildlife).
+// HL's own `COW_BM_*` clips on SK_ScottishCow_Skeleton, resolved natively from the install by name (skel_native.rs).
+// Overlay 0 `forage`: HL's grazing / eating clip, played when the server stops the animal to graze.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Cows/ScottishCow/SK_ScottishCow_Skeleton.SK_ScottishCow_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/cow",
+    clips: [
+        (name: "idle",   file: "COW_BM_Standing_anm.glb", looping: true),
+        (name: "walk",   file: "COW_BM_Walk_anm.glb",     looping: true),
+        (name: "gallop", file: "COW_BM_Gallop_anm.glb",   looping: true),
+        (name: "forage", file: "COW_BM_Eating_Loop_anm.glb"),
+    ],
+    overlays: [
+        (name: "forage", clip: "forage", body: Full, blend_in: 0.3, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 1.1), ("gallop", 6.0)], sync: true, max_rate: Some(1.8))),
+    ],
+)

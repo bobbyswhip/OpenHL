@@ -1,0 +1,32 @@
+# openhl-schedules: config (docs/design/plugins.md §18.3).
+#
+# This plugin decides where every named character (students, professors, staff, ghosts,
+# villagers) is, from HL's own timetable in the player's game data. The server's built-in
+# scheduler does the same job until you hand over by setting, in server.toml:
+#
+#   [properties]
+#   npc.native_scheduler = false
+#
+# (or `/prop set npc.native_scheduler false` at the console).
+
+# Students are in bed (absent) before `wake` and after `bedtime` (game time, HHMM; each clique
+# within `npc.bed_stagger_mins` of them). Unset: the server's `npc.wake` / `npc.bedtime`.
+# wake = 700
+# bedtime = 2130
+
+# Students' free time at HL's own student places in staggered blocks, weekend Hogsmeade visits
+# (the server's default). false: any castle FreeTime / Mingle place, re-drawn each game hour.
+hl_freetime = true
+
+# One student in this many joins each club / excursion.
+club_share = 5
+
+# Per-character rows that win over HL's timetable. `days` empty = every day.
+# [[override]]
+# character = "ProfessorWeasley"
+# days = ["Mon", "Wed"]
+# from = 900
+# to = 1100
+# location = "HOG_Class_Transfiguration"
+# activity = "Office hours"
+# kind = "Class"

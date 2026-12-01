@@ -1,0 +1,50 @@
+// Venomous / woodlouse spider (M4b enemies; HL's `/Game/Animation/Creatures/Insects/Spider/SPD_*`).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Insects/Spiders/SK_Spider_Skeleton.SK_Spider_Skeleton",
+    root_bone: "RigRoot",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/spider",
+    clips: [
+        (name: "idle",  file: "SPD_BM_Idle_anm.glb",           looping: true),
+        (name: "walk",  file: "SPD_BM_Walk_Loop_Fwd_anm.glb",  looping: true),
+        (name: "run",   file: "SPD_BM_Run_Loop_Fwd_anm.glb",   looping: true),
+        (name: "bite",  file: "SPD_Cmbt_Atk_Bite_anm.glb"),
+        (name: "spit",  file: "SPD_Cmbt_Atk_Spit_anm.glb"),
+        (name: "rear",  file: "SPD_BM_Idle_Break_01_anm.glb"),
+        (name: "hit",   file: "SPD_Rct_Hit_Fwd_anm.glb"),
+        (name: "hit_front", file: "SPD_Rct_Hit_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "SPD_Rct_Hit_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "SPD_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "SPD_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "death", file: "SPD_Rct_Death_v04_anm.glb"),
+        // Enemy AI: a hatchling's birth (HL `ABL_Spider_Spawn_Baby` `BirthSpawn` → `SPD_Cmbt_Atk_Egg_Spawn_A`).
+        (name: "birth", file: "SPD_Cmbt_Atk_Egg_Spawn_A_anm.glb", root_motion: StripAll),
+        // Enemy AI: the burrow strike (HL `ABL_Spider_Attack_BurrowStrike`: dig in, burst out).
+        (name: "burrow_in", file: "SPD_Cmbt_Atk_Burrow_Start_anm.glb", root_motion: StripAll),
+        (name: "burrow_out", file: "SPD_Cmbt_Atk_Burrow_Strike_anm.glb", root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "bite",  body: Full, blend_in: 0.06, blend_out: 0.25),
+        (name: "attack1", clip: "spit",  body: Full, blend_in: 0.06, blend_out: 0.25),
+        (name: "taunt",   clip: "rear",  body: Full, blend_in: 0.1, blend_out: 0.25),
+        (name: "hit",     clip: "hit",   body: Full, blend_in: 0.05, blend_out: 0.2),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "ko",      clip: "death", body: Full, blend_in: 0.08, blend_out: 0.4),
+        (name: "spawn",   clip: "birth", body: Full, blend_in: 0.02, blend_out: 0.3),
+        (name: "burrow",        clip: "burrow_in",  body: Full, blend_in: 0.05, blend_out: 0.1),
+        (name: "burrow_strike", clip: "burrow_out", body: Full, blend_in: 0.02, blend_out: 0.3),
+    ],
+    initial: "Locomotion",
+    states: [
+        // Server spider gaits: walk 1.5, jog 4.5, sprint 7 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.5), ("run", 4.5)],
+            sync: true,
+            max_rate: Some(1.8),
+        )),
+    ],
+)

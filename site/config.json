@@ -1,0 +1,5 @@
+{
+  "realms": "mock/realms.json",
+  "releases": "releases",
+  "source": "https://github.com/bobbyswhip/OpenHL-rs"
+}

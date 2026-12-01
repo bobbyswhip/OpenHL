@@ -1,0 +1,63 @@
+// Dugbog (docs/design/enemies.md): HL's own `Dgbg_*` clips on its own 104-bone rig
+// (confirmed decodable, docs/design/M4b-enemies.md backlog item 8), resolved natively from
+// the install by name (skel_native.rs; nothing exported or committed).
+// Overlays `attack<N>` follow the server's attack actions (enemies.rs `strike_of`): 0 bite,
+// 1 lunge, 2 tongue whip, 3 the camouflaged ambush lunge; `taunt` its alert hiss, `hit` a
+// spell/melee hit, `ko` the defeat (held on the last frame), `hide` its held camouflage.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Dugbog/SK_Dugbog_Skeleton.SK_Dugbog_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/dugbog",
+    clips: [
+        (name: "idle",   file: "Dgbg_Cmbt_Idle_anm.glb",            looping: true),
+        (name: "walk",   file: "Dgbg_BM_Walk_Fwd_Loop_anm.glb",     looping: true),
+        (name: "run",    file: "Dgbg_BM_Run_Fwd_Loop_anm.glb",      looping: true),
+        (name: "bite",   file: "Dgbg_Cmbt_Atk_LungeBite_anm.glb"),
+        (name: "lunge",  file: "Dgbg_Cmbt_Atk_Lunge_anm.glb"),
+        (name: "tongue", file: "Dgbg_Cmbt_Atk_TongueStrike_anm.glb"),
+        (name: "ambush", file: "Dgbg_Cmbt_Hide_Lunge_Start_anm.glb"),
+        (name: "taunt",  file: "Dgbg_Cmbt_Taunt_01_anm.glb"),
+        (name: "hit",    file: "Dgbg_Rct_Hit_Fnt_anm.glb", root_motion: StripAll),
+        (name: "hit_front", file: "Dgbg_Rct_Hit_Fnt_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "Dgbg_Rct_Hit_Bck_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "Dgbg_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "Dgbg_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_front", file: "Dgbg_Rct_Stumble_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_back", file: "Dgbg_Rct_Stumble_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_left", file: "Dgbg_Rct_Stumble_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_right", file: "Dgbg_Rct_Stumble_Lft_anm.glb", root_motion: StripAll),
+        (name: "death",  file: "Dgbg_Rct_Death_anm.glb",   root_motion: StripAll),
+        // 2026-10-15 creature gap pass: its camouflage (server `Lurk::Hidden`), held by the client while
+        // `CS_LURK` is set (`creatures.ron` `lurk: Some("hide")`); a held one-shot freezes on its last frame.
+        (name: "hide",   file: "Dgbg_Cmbt_Hide_anm.glb", root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "bite",   body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "attack1", clip: "lunge",  body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "attack2", clip: "tongue", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack3", clip: "ambush", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "taunt",   clip: "taunt",  body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",    body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_heavy_front", clip: "hit_heavy_front", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_back", clip: "hit_heavy_back", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_left", clip: "hit_heavy_left", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_right", clip: "hit_heavy_right", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "death",  body: Full, blend_in: 0.1,  blend_out: 0.4),
+        (name: "hide",    clip: "hide",   body: Full, blend_in: 0.4,  blend_out: 0.12),
+    ],
+    initial: "Locomotion",
+    states: [
+        // The server's dugbog gaits (enemies.rs): walk 1.2, jog/run 3.0 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.2), ("run", 3.0)],
+            sync: true,
+            max_rate: Some(1.6),
+        )),
+    ],
+)

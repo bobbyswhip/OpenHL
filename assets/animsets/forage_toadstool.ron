@@ -1,0 +1,38 @@
+// Leaping toadstools (HL `BP_LeapingToadstool_C`): HL's `LeapingToadstools_*_anm` on
+// SK_Foragable_Leaping_Toadstools_Skeleton, natively decoded. They rest (the proximity clip's first
+// frame, held) until a player nears; then Proximity start/loop, and they leap (Leap_A..F) now and
+// then; Collect when picked (gathering/living.rs).
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Environments/Forageables/LeapingToadstools/SK_Foragable_Leaping_Toadstools_Skeleton.SK_Foragable_Leaping_Toadstools_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/forage/toadstool",
+    clips: [
+        (name: "prox_start", file: "LeapingToadstools_Proximity_Start_anm.glb"),
+        (name: "prox_loop", file: "LeapingToadstools_Proximity_Loop_anm.glb", looping: true),
+        (name: "prox_end", file: "LeapingToadstools_Proximity_End_anm.glb"),
+        (name: "leap_a", file: "LeapingToadstools_Leap_A_anm.glb"),
+        (name: "leap_b", file: "LeapingToadstools_Leap_B_anm.glb"),
+        (name: "leap_c", file: "LeapingToadstools_Leap_C_anm.glb"),
+        (name: "leap_d", file: "LeapingToadstools_Leap_D_anm.glb"),
+        (name: "leap_e", file: "LeapingToadstools_Leap_E_anm.glb"),
+        (name: "leap_f", file: "LeapingToadstools_Leap_F_anm.glb"),
+        (name: "collect", file: "LeapingToadstools_Collect_anm.glb"),
+    ],
+    overlays: [
+        (name: "prox_start", clip: "prox_start", body: Full, blend_in: 0.15, blend_out: 0.2, then: Some("prox_loop")),
+        (name: "prox_loop", clip: "prox_loop", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "prox_end", clip: "prox_end", body: Full, blend_in: 0.15, blend_out: 0.4),
+        (name: "leap_a", clip: "leap_a", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "leap_b", clip: "leap_b", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "leap_c", clip: "leap_c", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "leap_d", clip: "leap_d", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "leap_e", clip: "leap_e", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "leap_f", clip: "leap_f", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "collect", clip: "collect", body: Full, blend_in: 0.1, blend_out: 0.3),
+    ],
+    initial: "Rest",
+    states: [
+        // Held on the first frame of the start clip: HL's resting pose.
+        (name: "Rest", motion: Clip("prox_start"), speed: 0.0),
+    ],
+)

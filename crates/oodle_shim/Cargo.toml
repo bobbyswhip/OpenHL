@@ -1,0 +1,21 @@
+[package]
+# Replaces repak's own `oodle_loader` via `[patch]` in the workspace root. Decompresses with
+# the built-in pure-Rust decoder (oozextract) on every OS; an Oodle DLL is used only when one is
+# explicitly loaded (`OPENHL_OODLE`). No network code. docs/design/portability.md.
+name = "oodle_loader"
+version = "0.2.3"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+libloading = "0.9"
+# Pure-Rust Kraken/Mermaid/Selkie/Leviathan decoder (labelled MIT; a port of powzix/ooz, which is
+# GPL-3.0-or-later: see THIRD_PARTY.md "Oodle" before distributing). Exact pin: verified
+# byte-identical against oo2core 2.9.10 on HL's blocks (`openhl assets oodle`).
+oozextract = { version = "=0.5.5", default-features = false }
+
+# SSE2 Huffman-table reversal + prefetch (SSE2 is baseline on x86_64; the feature is cfg'd out on
+# other arches, e.g. Apple Silicon, where the portable path runs).
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64"))'.dependencies]
+oozextract = { version = "=0.5.5", default-features = false, features = ["x86_sse"] }

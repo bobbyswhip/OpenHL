@@ -1,0 +1,16 @@
+// Hare (M4b wildlife; HL's `RABB_BM_*` on SK_Rabbit_Skeleton).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Rabbit/SK_Rabbit_Skeleton.SK_Rabbit_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/rabbit",
+    clips: [
+        (name: "idle",   file: "RABB_BM_Standing_anm.glb", looping: true),
+        (name: "walk",   file: "RABB_BM_Walk_anm.glb",     looping: true),
+        (name: "gallop", file: "RABB_BM_Gallop_anm.glb",   looping: true),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 0.9), ("gallop", 6.5)], sync: true, max_rate: Some(1.8))),
+    ],
+)

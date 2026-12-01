@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "installer"
+description = "OpenHL-Setup.exe: installs, updates and uninstalls OpenHL for one Windows user (docs/design/release-layout.md)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "OpenHL-Setup"
+path = "src/main.rs"
+
+# Every crate below is already in Cargo.lock at this version (no new crates).
+[dependencies]
+anyhow = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+# The player archive (deflate only, like crates/plugin-host).
+zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
+# Ed25519 verification of the release manifest (only when a public key is built in).
+ring = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Networking_WinHttp",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }

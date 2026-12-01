@@ -1,0 +1,63 @@
+// Tomb Protector Grunt / Minion (docs/design/enemies.md §7, Pensieve guardians): HL's own
+// `TMBG_*` clips, shared by the `tombprotector_grunt` (melee + ranged) and `tombprotector_minion`
+// client kinds (one base mesh, one "Plus"/bigger mesh — same rig, same moveset vocabulary). Both
+// meshes and every `TMBG_*` clip bind to the shared human `Biped_Skeleton` (anim_probe-confirmed).
+// Overlays (enemies.rs `strike_of`): 0 the sword swing (GruntMelee), 1 the jump-stab lunge
+// (GruntMelee + Minion), 2 the sword throw (GruntRanged), 3 the jab (Minion), 4 the axe/sword
+// smash (Minion); `taunt`/`hit`/`ko` as usual; `protego` held while `CombatState::protego` is up
+// (`EnemyDef::defends`), the confirmed real shield-deflect clip.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/tombprotector_grunt",
+    clips: [
+        (name: "idle",   file: "TMBG_Cmbt_Idle_anm.glb",          looping: true),
+        (name: "walk",   file: "TMBG_Cmbt_Walk_Loop_Fwd_anm.glb", looping: true),
+        (name: "swing",  file: "TMBG_Cmbt_Atk_Slash_Fwd_anm.glb"),
+        (name: "jump",   file: "TMBG_Cmbt_Atk_JumpStab_Jump_anm.glb"),
+        (name: "throw",  file: "TMBG_Cmbt_Atk_Sword_Throw_anm.glb"),
+        (name: "jab",    file: "TMBG_Cmbt_Atk_Jab_Fwd_anm.glb"),
+        (name: "smash",  file: "TMBG_Cmbt_Atk_Sword_OvrHdSwing_anm.glb"),
+        (name: "block",  file: "TMBG_Rct_Protego_Deflect_anm.glb"),
+        (name: "taunt",  file: "TMBG_Alert_2Cmbt_PreStrike_anm.glb"),
+        (name: "hit",    file: "TMBG_Rct_Hit_Fnt_anm.glb",  root_motion: StripAll),
+        (name: "hit_front", file: "TMBG_Rct_Hit_Fnt_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "TMBG_Rct_Hit_Bck_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "TMBG_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "TMBG_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_front", file: "TMBG_Rct_Stumble_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_back", file: "TMBG_Rct_Stumble_Fnt_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_left", file: "TMBG_Rct_Stumble_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_right", file: "TMBG_Rct_Stumble_Lft_anm.glb", root_motion: StripAll),
+        (name: "death",  file: "TMBG_Rct_Death_anm.glb",    root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "swing", body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "attack1", clip: "jump",  body: Full, blend_in: 0.05, blend_out: 0.2),
+        (name: "attack2", clip: "throw", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack3", clip: "jab",   body: Full, blend_in: 0.05, blend_out: 0.2),
+        (name: "attack4", clip: "smash", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "taunt",   clip: "taunt", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",   body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_heavy_front", clip: "hit_heavy_front", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_back", clip: "hit_heavy_back", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_left", clip: "hit_heavy_left", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_right", clip: "hit_heavy_right", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "death", body: Full, blend_in: 0.1,  blend_out: 0.4),
+        (name: "protego", clip: "block", body: Full, blend_in: 0.1,  blend_out: 0.2),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.5)],
+            sync: true,
+            max_rate: Some(2.8),
+        )),
+    ],
+)

@@ -1,0 +1,61 @@
+// Goblin Chieftain (docs/design/enemies.md): the "commander" archetype — see goblin_melee.ron
+// for the shared-rig notes. Overlays: 0 the AoE hammer slam (Confringo-themed), 1 a jumping
+// slam, 2 an overhead slam, 3 the thrown dagger; `taunt`/`hit`/`ko` as usual.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/goblin_chieftain",
+    clips: [
+        (name: "idle",   file: "Gob_BM_Idle_anm.glb",            looping: true),
+        (name: "walk",   file: "Gob_BM_Walk_Loop_Fwd_anm.glb",   looping: true),
+        (name: "jog",    file: "Gob_BM_Jog_Loop_Fwd_anm.glb",    looping: true),
+        (name: "aoe",    file: "Gob_Chief_Cmbt_Atk_AOE_anm.glb"),
+        (name: "slam",   file: "Gob_Chief_Cmbt_Atk_Melee_02_anm.glb"),
+        (name: "over",   file: "Gob_Chief_Cmbt_Atk_Melee_Near_anm.glb"),
+        (name: "throw",  file: "Gob_Cmbt_Atk_Knife_Throw_01_anm.glb"),
+        (name: "taunt",  file: "Gob_Cmbt_Taunt_01_anm.glb"),
+        (name: "hit",    file: "Gob_Rct_Hit_Fwd_anm.glb",       root_motion: StripAll),
+        (name: "hit_front", file: "Gob_Rct_Hit_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "Gob_Rct_Hit_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "Gob_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "Gob_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_front", file: "Gob_Rct_Stumble_Bck_4m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_back", file: "Gob_Rct_Stumble_Fwd_4m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_left", file: "Gob_Rct_Stumble_Rht_4m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_right", file: "Gob_Rct_Stumble_Lft_4m_anm.glb", root_motion: StripAll),
+        (name: "death",  file: "Gob_Rct_Death_Fwd_01_anm.glb",  root_motion: StripAll),
+        // Enemy AI counters (HL `ABL_Goblin_Counter_RollAttack_Left/Right`: a roll and a thrown knife).
+        (name: "counter_l", file: "Gob_Cmbt_Atk_Counter_Lft_ThrowKnife_anm.glb", root_motion: StripAll),
+        (name: "counter_r", file: "Gob_Cmbt_Atk_Counter_Rht_ThrowKnife_anm.glb", root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "aoe",   body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack1", clip: "slam",  body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack2", clip: "over",  body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack3", clip: "throw", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "taunt",   clip: "taunt", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",   body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_heavy_front", clip: "hit_heavy_front", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_back", clip: "hit_heavy_back", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_left", clip: "hit_heavy_left", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_right", clip: "hit_heavy_right", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "death", body: Full, blend_in: 0.1,  blend_out: 0.4),
+        // `shared::enemy::special_overlay` (enemy AI counters).
+        (name: "counter_l", clip: "counter_l", body: Full, blend_in: 0.04, blend_out: 0.3),
+        (name: "counter_r", clip: "counter_r", body: Full, blend_in: 0.04, blend_out: 0.3),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.4), ("jog", 4.0)],
+            sync: true,
+            max_rate: Some(1.7),
+        )),
+    ],
+)

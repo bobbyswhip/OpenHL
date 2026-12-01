@@ -1,0 +1,18 @@
+[plugin]
+id = "{{project-name}}"
+name = "{{plugin_name}}"
+version = "0.1.0"
+api = "0.1"
+authors = ["{{authors}}"]
+license = "MIT OR Apache-2.0"
+description = "What it does, in one line."
+entry = "plugin.wasm"
+
+[permissions]
+# Ask only for what you use; the server owner grants these in server.toml.
+capabilities = ["ui.send", "commands.register"]
+
+[[commands]]
+name = "{{project-name}}"
+usage = "/{{project-name}}"
+description = "Say hello"

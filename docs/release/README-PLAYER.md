@@ -1,0 +1,139 @@
+# OpenHL: player guide
+
+OpenHL is a multiplayer game built on your own copy of Hogwarts Legacy. The package holds only
+OpenHL's code and data. Everything you see and hear is read from your Hogwarts Legacy install
+while you play, so you need the game installed. OpenHL does not change your install.
+
+## What you need
+
+| | |
+|---|---|
+| OS | Windows 10 or 11, 64-bit. Linux and macOS builds are not available yet (see Known issues). |
+| Hogwarts Legacy | Installed from Steam or Epic, or copied to any folder. It must be fully installed and updated. |
+| GPU | DirectX 12 or Vulkan. On laptops, set OpenHL to the high-performance GPU. |
+| RAM | 32 GB recommended. The client uses about 8–11 GB in the castle and grounds, and closes itself if the PC drops under 4 GB of free RAM (see Known issues). 16 GB has not been tested. |
+| Disk | About 200 MB for OpenHL itself, plus a cache on the drive that holds `%LOCALAPPDATA%`: about 3 GB after the first launch (most of it HL's music), growing as you explore. In testing, the whole cache was 8.4 GB after a long tour of the castle, Hogsmeade and the overland, music included (see Disk use below). OpenHL needs at least 5 GB free to start preparing. |
+
+Nothing else needs installing: no runtimes, no .NET, no VC++ redistributable, and nothing is
+downloaded.
+
+## Install
+
+1. Unzip `OpenHL-<version>-windows-x64-player.zip` anywhere, for example `Documents\OpenHL`.
+   Keep the files together: `openhl.exe` needs the `assets` folder next to it, and moving
+   paintings need `tools\binkhelper`.
+2. Double-click `openhl.exe`. There is no installer.
+
+To uninstall, delete the folder and `%LOCALAPPDATA%\OpenHL`.
+
+## Finding Hogwarts Legacy
+
+OpenHL looks for the game in this order:
+
+1. The folder you picked last time.
+2. Steam: every Steam library on the PC.
+3. Epic: the Epic Games Launcher's install list.
+
+If it can't find the game, it asks you for the folder. Pick the Hogwarts Legacy folder (the one
+with `HogwartsLegacy.exe`). A folder inside it or above it works too, such as `Phoenix`, or
+`steamapps\common`. OpenHL works out the right folder and remembers it. If you pick the wrong
+folder, it says why in a plain sentence.
+
+When Hogwarts Legacy updates, OpenHL notices and prepares a fresh cache for the new game version
+by itself.
+
+## First launch
+
+The first launch reads your game files and builds a cache. A progress bar and a line of text
+show what it is doing. On the test PC (NVMe SSD) it was playable about 2.5 minutes after the first
+start. HL's music is converted in the background during the first minute or so of play. Later
+launches start in seconds.
+
+If you close the game while it prepares, nothing breaks: the next launch carries on where it
+stopped.
+
+After an OpenHL update that changes the cache format, the next launch says "Updating your
+game-file cache for this OpenHL version (one time)", and then "Re-preparing the castle and
+grounds for this OpenHL version, one time only". That launch takes about as long as a first
+launch. Afterwards, the old cache is removed in the background.
+
+## Disk use
+
+Everything OpenHL writes goes to `%LOCALAPPDATA%\OpenHL`: settings, characters, cache, logs and
+bug reports. To move it, set the `OPENHL_HOME` environment variable to another folder.
+
+- The cache holds converted meshes and small texture stubs. Full-size textures are streamed from
+  your install as you play, so the cache stays small (cache format 14). Full-size textures are never stored.
+- The cache is capped at 20 GB: past that, the least recently used meshes are removed and rebuilt
+  from your install when needed. A long tour measured about 8.4 GB. To change the cap, set
+  `OPENHL_RT_CACHE_GB` (for example `OPENHL_RT_CACHE_GB=10`).
+- Old cache versions are removed automatically.
+- You can delete the cache at any time while the game is closed. It is rebuilt from your install
+  as needed. To do it from OpenHL, run `openhl prepare --clear-cache` in the OpenHL folder.
+- `openhl prepare --purge` removes leftovers from older versions now, instead of in the
+  background.
+
+## When something goes wrong
+
+- **Bug report:** double-click `make-report.cmd`. It writes one text file and opens its folder;
+  send us that file. It contains your OpenHL version, PC specs (OS, CPU, RAM, GPU), where
+  Hogwarts Legacy is installed and its version, the cache folders, your settings, the newest
+  crash files and the end of the newest logs. Your Windows user folder is shortened to `~`. It
+  never includes your characters, account, passwords, keys, known servers or voice settings.
+- **Crashes:** a crash writes `%LOCALAPPDATA%\OpenHL\logs\crash-<time>.txt`, which the bug report
+  includes.
+- **Missing textures, or a crash right after loading:** close the game and run
+  `openhl prepare --repair` in the OpenHL folder. It checks the cache, moves damaged files aside
+  and they are rebuilt next time. `openhl prepare --verify` only checks.
+- **"Wrong version" in the server list:** your OpenHL and that server's are different versions.
+  Use the version the server's host uses. `openhl --version` prints yours.
+- **The game closed itself with a message about free RAM:** close other programs (browsers,
+  launchers) and try again. This guard stops OpenHL from freezing the PC.
+- **"Not enough free space":** free some space on the drive it names, or set `OPENHL_HOME` to a
+  folder on a bigger drive.
+
+## Chat and voice
+
+- **Text chat:** press Enter, type, press Enter to send (Esc cancels). Your line is heard by
+  players near you. A line that starts with `/` is a command; press Tab to complete it.
+  To talk to people anywhere on the server:
+  - `/w <name> <message>` whispers to one player (`/whisper` and `/msg` work too). Names
+    ignore capitals, and the start of a name is enough if only one player matches
+    (Tab completes it).
+  - `/r <message>` replies to the last player who whispered you.
+  - `/h <message>` talks to everyone in your house.
+  - `/g <message>` talks to everyone on the server (a server can close global chat).
+- **Voice chat uses your microphone.** Hold **V** to talk (push-to-talk is the default, so
+  nothing is sent until you press it). Your voice is sent through the game server to players near
+  you, and only to them. It is not recorded, and it is not turned into text.
+- **To change or turn it off:** press F1 (or open Settings and choose Voice Chat). There you can
+  pick the microphone, change the key, switch to voice activation, or set Voice Chat to Off. The settings are saved in `voice.ron` in `%LOCALAPPDATA%\OpenHL`. Starting the game
+  with `--no-voicechat` also disables it for that session.
+- If there is no microphone, the game runs as normal and you can still hear other players.
+
+## Playing on a server
+
+Open the server list, add the server's address, and join. The first time you log in to a server,
+OpenHL remembers that server's certificate and warns you if it ever changes. If a host reset
+their server, its certificate changes and OpenHL refuses to send your password. Check with the
+host that the reset was intended. The server list then shows "Certificate changed" for it: select
+it and press **Forget certificate** (the sign-in screen offers the same button). A confirmation
+shows the new certificate's fingerprint, which the host's server prints when it starts; after you
+confirm, your next log-in trusts the new certificate. **Remove server** takes a server off the list
+(add its address again to bring it back), including "This PC", the entry for a server you host on
+your own computer. **Play offline / host on this PC** on the sign-in screen plays without an account.
+
+If the connection drops, the Disconnected panel says why and offers **Reconnect** (joins the same
+server again), **Server list** (also Esc) and **Quit game**.
+
+Your characters, inventory and progress live on the server, so you can log in from any PC.
+
+Joining takes a moment: the server places you only once its collision around your spawn is
+loaded. On a server that has just started for the first time, this took about 20 s in testing
+(17 s on the server, then 2 s on the client). The loading screen stays up meanwhile; that is
+normal, not a hang. If the server is still starting, OpenHL asks again (up to 3 times within a
+minute) before it reports that it couldn't connect.
+
+## Hosting a server
+
+See [README-SERVER.md](README-SERVER.md).

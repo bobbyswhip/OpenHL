@@ -1,0 +1,50 @@
+// Graphorn (M3b): ground-only mount (research A.3: no `Graphorn_Flying` in
+// `EMountTypes`), blended by speed. Gallop 1542.8 u/s is HL's own confirmed number
+// (highest of any ground mount); walk/trot are estimated (research A.3: HL's walk
+// value was ambiguous between two numbers and no trot number was found) — see
+// crates/shared/src/flight.rs's MOUNT_GRAPHORN_* comments for the exact reasoning.
+// Clips: confirmed present in the install (`openhl assets find Graphorn`), resolved
+// natively by name (skel_native.rs / hlassets::export::skelcache::package_for).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Graphorn/SK_Graphorn_Skeleton.SK_Graphorn_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m3b/graphorn",
+
+    clips: [
+        (name: "idle",   file: "GRAP_BM_Standing_anm.glb", looping: true),
+        (name: "walk",   file: "GRAP_BM_Walk_anm.glb",     looping: true),
+        (name: "trot",   file: "GRAP_BM_Trot_anm.glb",     looping: true),
+        (name: "gallop", file: "GRAP_BM_Gallop_anm.glb",   looping: true),
+        (name: "fall",   file: "GRAP_BM_Fall_Loop_anm.glb", looping: true),
+        // Traversal polish: paired with the rider's Hu_Ride_*_Mount_To_Standing /
+        // Dismount_From_Standing around one shared root (root motion kept).
+        (name: "mount",    file: "GRAP_BM_Mount_To_Standing_anm.glb",      root_motion: Keep),
+        (name: "dismount", file: "GRAP_BM_Dismount_From_Standing_anm.glb", root_motion: Keep),
+        (name: "charge",   file: "GRAP_CMBT_Ride_Charging_Attack_anm.glb", looping: true),
+    ],
+
+    initial: "Ground",
+    states: [
+        (name: "Ground", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 3.0), ("trot", 4.5), ("gallop", 15.428)],
+            sync: true,
+        )),
+        (name: "Fall", motion: Clip("fall")),
+        (name: "Mount",    motion: Clip("mount")),
+        (name: "Dismount", motion: Clip("dismount")),
+        (name: "Charge",   motion: Clip("charge")),
+    ],
+
+    transitions: [
+        // Traversal polish (before the generic rules: first match wins).
+        (from: ["Ground", "Fall", "Dismount"], to: "Mount", when: [PhaseIs(Mount)], blend: 0.1),
+        (from: ["Mount"], to: "Ground", when: [TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["Ground", "Mount"], to: "Dismount", when: [PhaseIs(Dismount)], blend: 0.1),
+        (from: ["Ground"], to: "Charge", when: [PhaseIs(Charge)], blend: 0.1),
+        (from: ["Charge"], to: "Ground", when: [PhaseIs(None)], blend: 0.2),
+        (from: ["Ground"], to: "Fall", when: [Airborne, VerticalSpeedBelow(-3.0)], blend: 0.3),
+        (from: ["Fall"], to: "Ground", when: [Grounded], blend: 0.2),
+    ],
+)

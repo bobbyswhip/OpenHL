@@ -1,0 +1,28 @@
+[plugin]
+id = "openhl-pvp-rules"
+name = "PvP Rules & Safezones"
+version = "0.1.0"
+api = "0.1"
+authors = ["OpenHL contributors"]
+license = "AGPL-3.0-or-later"
+description = "PvP stays unrestricted by default; sanctuaries (safezones) the owner can switch on, with HL zone banners and hints."
+entry = "plugin.wasm"
+
+[permissions]
+capabilities = ["zones.define", "ui.send", "commands.register", "storage.kv", "gamedb.read"]
+
+[[commands]]
+name = "pvp"
+usage = "/pvp [status|where]"
+description = "Whether PvP is on where you stand; `where` prints your region key (for sanctuary config)."
+
+[[commands]]
+name = "safezone"
+usage = "/safezone list | add <id> <radius-m> [name...] | remove <id>"
+description = "List, add (a sphere at your feet) or remove sanctuaries."
+permission = "pvp-rules.admin"
+
+[[permission-nodes]]
+node = "pvp-rules.admin"
+default = "admin"
+description = "Define and remove sanctuaries."

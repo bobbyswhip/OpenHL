@@ -1,0 +1,37 @@
+// rc181 painted character (crates/client/src/objects/portrait.rs): the idle clips HL's
+// `SDA_Animations_Portrait_Librarian` gives station `BP_Station_CustomPortraitLibrarian2_1p_C` (`SA.Chronology.Chapter2`).
+// HL picks one again at every loop end; here they play in turn (the long idles repeat, as HL's
+// Probability 0.9 / 0.2 / 0.2 / 1.0 weights them).
+// Names and paths only. Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/portrait",
+    clips: [
+        (name: "c0", file: "anim_Librarian_PAINT_STND_Idle_v01_anm.glb", looping: false, root_motion: Keep),
+        (name: "c1", file: "anim_Librarian_PAINT_STND_Idle_ssshh_v03_anm.glb", looping: false, root_motion: Keep),
+        (name: "c2", file: "anim_Librarian_PAINT_STND_Idle_ssshh_v01_anm.glb", looping: false, root_motion: Keep),
+        (name: "c3", file: "anim_Librarian_PAINT_STND_Idle_v02_anm.glb", looping: false, root_motion: Keep),
+    ],
+    initial: "i0",
+    states: [
+        (name: "i0", motion: Clip("c0")),
+        (name: "i1", motion: Clip("c3")),
+        (name: "i2", motion: Clip("c0")),
+        (name: "i3", motion: Clip("c1")),
+        (name: "i4", motion: Clip("c3")),
+        (name: "i5", motion: Clip("c0")),
+        (name: "i6", motion: Clip("c3")),
+        (name: "i7", motion: Clip("c2")),
+    ],
+    transitions: [
+        (from: ["i0"], to: "i1", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i1"], to: "i2", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i2"], to: "i3", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i3"], to: "i4", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i4"], to: "i5", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i5"], to: "i6", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i6"], to: "i7", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+        (from: ["i7"], to: "i0", when: [TimeRemainingBelow(0.5)], blend: 0.5),
+    ],
+)

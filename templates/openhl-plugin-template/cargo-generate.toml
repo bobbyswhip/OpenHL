@@ -1,0 +1,8 @@
+# cargo generate --path <OpenHL-rs>/templates/openhl-plugin-template --name my-plugin
+[template]
+cargo_generate_version = ">=0.21"
+ignore = ["dist", "target"]
+
+[placeholders]
+plugin_name = { type = "string", prompt = "Display name (shown in /plugins)?", default = "My Plugin" }
+sdk_path = { type = "string", prompt = "Path to OpenHL-rs/plugins/openhl-plugin-sdk (until the SDK is on crates.io)?", default = "../OpenHL-rs/plugins/openhl-plugin-sdk" }

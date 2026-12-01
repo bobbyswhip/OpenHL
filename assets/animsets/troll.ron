@@ -1,0 +1,49 @@
+// Troll (M4b enemies, docs/design/M4b-enemies.md). HL's trolls share Biped_Skeleton with
+// the humans but have their own clips (`/Game/Animation/Creatures/Trolls/Trl_*`), resolved
+// natively from the install by name (skel_native.rs; no export step).
+// Overlays `attack<N>` follow the server's attack actions (enemies.rs `strike_of`), `taunt`
+// its alert roar, `hit` a spell hit, `ko` the defeat (held on the last frame).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/troll",
+    clips: [
+        (name: "idle",   file: "Trl_BM_LF_Idle_anm.glb",                  looping: true),
+        (name: "walk",   file: "Trl_BM_Walk_Loop_Fwd_Wander_anm.glb",     looping: true),
+        (name: "jog",    file: "Trl_Cmbt_Jog_Loop_Fwd_anm.glb",           looping: true),
+        (name: "swing",  file: "Trl_Cmbt_Atk_Swing_Fwd_anm.glb"),
+        (name: "slam",   file: "Trl_Cmbt_Atk_Overhead_Slam_anm.glb"),
+        (name: "charge", file: "Trl_Cmbt_Atk_Overhead_Slam_Jog_anm.glb"),
+        // (The `Trl_Cmbt_Roar/Rct_Hit/Rct_Death_*_Face` clips are facial only: 36 tracks.)
+        (name: "roar",   file: "Trl_Cmbt_Taunt_Fwd_05_anm.glb"),
+        (name: "hit",    file: "Trl_Rct_Stumble_Bck_02_anm.glb", root_motion: StripAll),
+        (name: "hit_front", file: "Trl_Rct_Stumble_Bck_02_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "Trl_Rct_Stumble_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "Trl_Rct_Stumble_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "Trl_Rct_Stumble_Lft_anm.glb", root_motion: StripAll),
+        (name: "death",  file: "Trl_Rct_KnckDn_Bck_anm.glb",     root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "swing",  body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "attack1", clip: "slam",   body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "attack2", clip: "charge", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "taunt",   clip: "roar",   body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",    body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "ko",      clip: "death",  body: Full, blend_in: 0.1, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        // The server's troll gaits (enemies.rs): walk 1.3, jog 3.4, sprint 6 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.3), ("jog", 3.4)],
+            sync: true,
+            max_rate: Some(1.8),
+        )),
+    ],
+)

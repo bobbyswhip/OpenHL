@@ -1,0 +1,27 @@
+[plugin]
+id = "sdk-examples"
+name = "SDK examples"
+version = "0.1.0"
+api = "0.1"
+authors = ["OpenHL contributors"]
+license = "MIT OR Apache-2.0"
+description = "The plugin author guide's examples (docs/plugins/README.md), compiled: a join whitelist, a shop tax, free Floo trips, closed chests, a property override, a shop window and a PvP arena zone."
+entry = "plugin.wasm"
+
+[permissions]
+capabilities = ["commands.register", "properties.write:combat.ko_secs", "ui.send", "economy.gold", "inventory.give", "zones.define"]
+
+[[commands]]
+name = "examples"
+usage = "/examples"
+description = "What the SDK examples plugin is doing on this server."
+
+[[commands]]
+name = "shop"
+usage = "/shop"
+description = "Open the example shop (when config.toml lists items)."
+
+[[commands]]
+name = "confirm"
+usage = "/confirm"
+description = "Open an example two-button confirm dialog (yes / no); the choice comes back as a toast."

@@ -1,0 +1,54 @@
+# Builds a tagged release and uploads it as a DRAFT GitHub release in the layout of
+# docs/design/release-layout.md. A maintainer checks the draft and publishes it by hand.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_MIN_STACK: "67108864"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+
+      - name: Tag matches the workspace version
+        shell: bash
+        run: |
+          v=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME does not match version $v"; exit 1; }
+
+      # Player and server bundles (openhl.exe, openhl-server.exe, assets, plugins, licences).
+      # binkhelper needs Unreal Engine and is not built here: the bundle then ships without it.
+      - name: Build bundles
+        shell: pwsh
+        run: ./tools/release/build-release.ps1 -Out "$env:RUNNER_TEMP\bundle"
+
+      # Builds OpenHL-Setup.exe and runs `OpenHL-Setup.exe --pack` over the staged bundle.
+      - name: Release assets
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          ./tools/release/release-layout.ps1 -Bundle "$env:RUNNER_TEMP\bundle\$v" -Out "$env:RUNNER_TEMP\assets"
+
+      # Expected assets: OpenHL-Setup.exe, OpenHL-windows-x64.json, OpenHL-<version>-windows-x64-player.zip,
+      # OpenHL-<version>-windows-x64-server.zip, SHA256SUMS.txt (+ OpenHL-windows-x64.json.sig, signed
+      # offline: the private key never enters CI).
+      - name: Draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = (Get-ChildItem -File "$env:RUNNER_TEMP\assets").FullName
+          gh release create $env:GITHUB_REF_NAME --draft --title "OpenHL $($env:GITHUB_REF_NAME.TrimStart('v'))" --generate-notes @assets

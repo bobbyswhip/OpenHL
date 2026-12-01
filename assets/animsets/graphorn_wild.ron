@@ -1,0 +1,45 @@
+// Graphorn in the wild (docs/design/potions-gathering.md, server `beasts.rs`): HL's own `GRAP_BM_*`
+// clips on SK_Graphorn_Skeleton, resolved natively from the install by name (skel_native.rs; nothing exported
+// or committed). Overlays follow the server's beast actions: 0 `forage` (HL's foraging idle),
+// 1 `alert` (an aggressive species staring a player down). Schema: crates/client/src/anim/def.rs.
+// 2026-10-15 hostile beasts: a provoked adult Graphorn is fought by the enemy brain (server
+// `enemies::graphorn_attacks`): actions 2 gore A, 3 gore B, 4 charge (red), 5 pounce (red)
+// (`creatures.ron` names them), `taunt` its warning, `hit` / `ko` HL's reactions (no death in HL:
+// it is stunned down, `GRAP_RCT_Stunned_Into` -> `_Loop`). All `GRAP_*` on SK_Graphorn_Skeleton.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Graphorn/SK_Graphorn_Skeleton.SK_Graphorn_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/beasts/graphorn_wild",
+    clips: [
+        (name: "idle", file: "GRAP_BM_Standing_anm.glb", looping: true),
+        (name: "walk", file: "GRAP_BM_Walk_anm.glb", looping: true),
+        (name: "trot", file: "GRAP_BM_Trot_anm.glb", looping: true),
+        (name: "gallop", file: "GRAP_BM_Gallop_anm.glb", looping: true),
+        (name: "forage", file: "GRAP_BM_Foraging_anm.glb"),
+        (name: "alert", file: "GRAP_BM_Alert_anm.glb"),
+        (name: "gore_a",  file: "GRAP_CMBT_Close_Melee_Front_A_anm.glb"),
+        (name: "gore_b",  file: "GRAP_CMBT_Close_Melee_Front_B_anm.glb"),
+        (name: "charge",  file: "GRAP_CMBT_Charging_Melee_Attack_anm.glb"),
+        (name: "pounce",  file: "GRAP_CMBT_Mid_Pounce_Attack_anm.glb"),
+        (name: "warning", file: "GRAP_CMBT_Warning_anm.glb"),
+        (name: "react",   file: "GRAP_RCT_Protective_Pose_anm.glb", root_motion: StripAll),
+        (name: "stunned", file: "GRAP_RCT_Stunned_Into_anm.glb", root_motion: StripAll),
+        (name: "stunned_loop", file: "GRAP_RCT_Stunned_Loop_anm.glb", looping: true, root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "forage", clip: "forage", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "alert",  clip: "alert",  body: Full, blend_in: 0.2, blend_out: 0.4),
+        (name: "gore_a", clip: "gore_a", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "gore_b", clip: "gore_b", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "charge", clip: "charge", body: Full, blend_in: 0.1, blend_out: 0.35),
+        (name: "pounce", clip: "pounce", body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "taunt",  clip: "warning", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",    clip: "react",  body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",     clip: "stunned", body: Full, blend_in: 0.1, blend_out: 0.3, then: Some("ko_loop")),
+        (name: "ko_loop", clip: "stunned_loop", body: Full, blend_in: 0.2, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 1.3), ("trot", 3.5), ("gallop", 7.0)], sync: true, max_rate: Some(1.8))),
+    ],
+)

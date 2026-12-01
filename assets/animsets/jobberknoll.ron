@@ -1,0 +1,24 @@
+// Jobberknoll in the wild (docs/design/potions-gathering.md, server `beasts.rs`): HL's own `JOBB_BM_*`
+// clips on SK_Jobberknoll_Skeleton, resolved natively from the install by name (skel_native.rs; nothing exported
+// or committed). Overlays follow the server's beast actions: 0 `forage` (HL's foraging idle),
+// 1 `alert` (an aggressive species staring a player down). Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Birds/Jobberknoll/SK_Jobberknoll_Skeleton.SK_Jobberknoll_Skeleton",
+    root_bone: "Root",
+    clip_dir: "${OPENHL_HOME}/scratch/beasts/jobberknoll",
+    clips: [
+        (name: "idle", file: "JOBB_BM_Standing_anm.glb", looping: true),
+        (name: "walk", file: "JOBB_BM_Walk_anm.glb", looping: true),
+        (name: "gallop", file: "JOBB_BM_Gallop_anm.glb", looping: true),
+        (name: "forage", file: "JOBB_BM_Foraging_anm.glb"),
+        (name: "alert", file: "JOBB_BM_Alert_anm.glb"),
+    ],
+    overlays: [
+        (name: "forage", clip: "forage", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "alert",  clip: "alert",  body: Full, blend_in: 0.2, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 0.7), ("gallop", 3.0)], sync: true, max_rate: Some(1.8))),
+    ],
+)

@@ -1,0 +1,25 @@
+// The flying broom prop (`SK_FlyingClassBroom_01`, crates/client/src/net/broom.rs). The broom
+// plays HL's own prop clips (`/Game/Animation/Props/Broom/`), as it does in HL. They are not
+// only bristle sway: in every one of them `broomSocket` (the bone of the rider's
+// `playerAttachSocket`) sits 15 cm lower and 20 cm further back along the shaft than in the
+// bind pose. The rider clips are authored against that seat. With the bind-pose seat, the
+// rider floated above the shaft and the hands gripped the air (owner report, trailer v1).
+// The seat-to-shaft relation is the same in every broom clip, so the blend below never moves
+// the hands off the handle. The clips decode from the install on first use (skel_native).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Props/FlyingBroom/SK_FlyingBroom_Skeleton.SK_FlyingBroom_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m3b/broom_anims",
+    clips: [
+        (name: "hover", file: "Broom_Hover_Idle_anm.glb", looping: true),
+        (name: "fly",   file: "Broom_Fly_Cntr_anm.glb",   looping: true),
+    ],
+    initial: "Ride",
+    states: [
+        // HL: `Broom_Hover_Blendspace` while hovering, `Broom_Fly_Blendspace` in flight. The
+        // speeds are the rider's hover and passive points (biped.ron `BroomFly`).
+        (name: "Ride", motion: Blend1D(param: Speed, points: [("hover", 0.0), ("fly", 15.0)], sync: false)),
+    ],
+    transitions: [],
+)

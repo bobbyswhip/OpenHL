@@ -1,0 +1,21 @@
+// Squirrel (ambient wildlife).
+// HL's own `SQUI_BM_*` clips on SK_Squirrel_Skeleton, resolved natively from the install by name (skel_native.rs).
+// Overlay 0 `forage`: HL's grazing / eating clip, played when the server stops the animal to graze.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Squirrel/SK_Squirrel_Skeleton.SK_Squirrel_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/squirrel",
+    clips: [
+        (name: "idle",   file: "SQUI_BM_Standing_anm.glb", looping: true),
+        (name: "walk",   file: "SQUI_BM_Walk_anm.glb",     looping: true),
+        (name: "gallop", file: "SQUI_BM_Gallop_anm.glb",   looping: true),
+        (name: "forage", file: "SQUI_BM_Eating_anm.glb"),
+    ],
+    overlays: [
+        (name: "forage", clip: "forage", body: Full, blend_in: 0.3, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 0.8), ("gallop", 5.5)], sync: true, max_rate: Some(1.8))),
+    ],
+)

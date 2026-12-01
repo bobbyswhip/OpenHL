@@ -1,0 +1,2 @@
+# Copied to the owner's config.toml on first run (under <OPENHL_HOME>/server/plugins/<id>/).
+greeting = "Welcome, {name}!"

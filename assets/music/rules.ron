@@ -1,0 +1,103 @@
+// M5b music rules (docs/design/M5b-music.md): OUR game state -> HL's own Wwise
+// states. Which music plays is then decided by HL's own interactive-music graph
+// (music_graph.json, exported from the player's install by `hlconv music`) through
+// its decision trees, starting at `root` - the same way the game picks it.
+//
+// Ids/names only; no audio lives in the repo.
+// - State group and value names hash to their Wwise ids (FNV-1 of the lower-cased
+//   name), so any correct name works even where the export could not recover it.
+//   "#<id>" is a raw id (for values the export has not named yet).
+// - Maps apply in order base < area < time_of_day < activity (later wins).
+// - Seeded from the recovered names (hlconv music -> music_names.json) and checked
+//   with `openhl music --resolve ...`; `openhl music --tag <id> <text>` edits `tags`.
+#![enable(implicit_some)]
+(
+    // HL's top-level music switch container (the bank's only root).
+    root: "#269109809",
+
+    base: {},
+
+    // First match wins. `region`: glob on the world.json region key (or the
+    // --level key); `kind`: world.json region kind; `map_region`: nearest
+    // MapHogwartsRegions entry (castle only). Empty fields match anything.
+    areas: [
+        // rc84: castle interiors are `hwi_*` regions of kind "interior"; before this block none
+        // matched, so the common rooms, classrooms and halls got no Location_General and HL's root
+        // fell to the overland suite (with its 150 s silent rests). Values are HL's own, from the
+        // castle switch (#631992907) and the root's Location branch.
+        (area: "castle: Great Hall", region: "hwi_greathall*", states: {"Location_General": "Hogwarts", "Location": "HOG_GreatHall"}),
+        (area: "castle: Gryffindor common room", region: "hwi_gryffindor*", states: {"Location_General": "Hogwarts", "Location": "GryffindorCommonRoom"}),
+        (area: "castle: Ravenclaw common room", region: "hwi_ravenclaw*", states: {"Location_General": "Hogwarts", "Location": "HOG_RavenclawTower"}),
+        (area: "castle: Hufflepuff common room", region: "hwi_hufflepuffbasement*", states: {"Location_General": "Hogwarts", "Location": "HOG_HufflepuffBasement"}),
+        (area: "castle: Slytherin common room", region: "hwi_slytherin*", states: {"Location_General": "Hogwarts", "Location": "HOG_Slytherin"}),
+        (area: "castle: Kitchens", region: "hwi_kitchens*", states: {"Location_General": "Hogwarts", "Location": "HOG_Kitchens"}),
+        (area: "castle: Greenhouses", region: "hwi_greenhouse*", states: {"Location_General": "Hogwarts", "Location": "Greenhouses"}),
+        (area: "castle: Undercroft", region: "hwi_undercroft*", states: {"Location_General": "Hogwarts", "Location": "Undercroft_Interior"}),
+        (area: "castle: Restricted Section", region: "hwi_libraryrestricted*", states: {"Location_General": "Hogwarts", "Location": "LibraryRestricted_Interior"}),
+        (area: "castle: Map Chamber", region: "hwi_sanctum*", states: {"Location_General": "Hogwarts", "Location": "Hogwarts_MapChamber"}),
+        (area: "castle", region: "hwi_*", states: {"Location_General": "Hogwarts"}),
+        (area: "castle: Great Hall", kind: "meal", states: {"Location_General": "Hogwarts", "Location": "HOG_GreatHall"}),
+        // Hogsmeade (`hm_*`: kinds "town" / "town_interior"): HL's village switch (#846341005)
+        // keys on the shop (Location) or a generic Indoor.
+        (area: "Hogsmeade: Three Broomsticks", region: "hm_streamthreebroomsticksint*", states: {"Location_General": "Hogsmeade", "Location": "Hogsmeade_ThreeBroomsticks"}),
+        (area: "Hogsmeade: Hog's Head", region: "hm_streamhogsheadint*", states: {"Location_General": "Hogsmeade", "Location": "Hogsmeade_Hogshead"}),
+        (area: "Hogsmeade: Zonko's", region: "hm_streamzonkosint*", states: {"Location_General": "Hogsmeade", "Location": "Hogsmeade_Zonkos"}),
+        (area: "Hogsmeade: Ollivanders", region: "hm_streamolivandersint*", states: {"Location_General": "Hogsmeade", "Location": "Hogsmeade_Ollivanders"}),
+        (area: "Hogsmeade: Honeydukes", region: "hm_streamhoneydukes*int*", states: {"Location_General": "Hogsmeade", "Location": "Hogsmeade_Honeydukes"}),
+        (area: "Hogsmeade: Honeydukes", region: "hm_streamhoneydukescellar", states: {"Location_General": "Hogsmeade", "Location": "Hogsmeade_Honeydukes"}),
+        (area: "Hogsmeade: shop", kind: "town_interior", states: {"Location_General": "Hogsmeade", "#1551906231": "Indoor"}),
+        (area: "Hogsmeade: graveyard", region: "hm_stream_sub_graveyard", states: {"Location_General": "Hogsmeade", "Location": "TheGraveyard", "Music_HogsmeadeDistance_State": "InTown"}),
+        (area: "Hogsmeade", region: "hm_*", states: {"Location_General": "Hogsmeade", "Music_HogsmeadeDistance_State": "InTown"}),
+        (area: "Hogsmeade", kind: "town", states: {"Location_General": "Hogsmeade", "Music_HogsmeadeDistance_State": "InTown"}),
+        // Castle rooms with their own music under HL's castle switch (#631992907).
+        (area: "castle: Ravenclaw Tower", region: "hw_ravenclawtower", states: {"Location_General": "Hogwarts", "Location": "RavenclawTower"}),
+        (area: "castle: Gryffindor Tower", region: "hw_gryffindortower*", states: {"Location_General": "Hogwarts", "Location": "GryffindorCommonRoom"}),
+        (area: "castle: Boathouse", region: "hw_boathouse", states: {"Location_General": "Hogwarts", "Location": "Boathouse"}),
+        // Outside the walls: HL's exterior/overland exploration suite (#91921301 day, #275663731 night).
+        (area: "grounds", region: "hw_grounds", states: {"Location_General": "Hogwarts_EXTERIOR"}),
+        (area: "grounds", region: "hw_woodenbridge", states: {"Location_General": "Hogwarts_EXTERIOR"}),
+        (area: "grounds", region: "hw_boathousestairway", states: {"Location_General": "Hogwarts_EXTERIOR"}),
+        (area: "grounds", region: "hw_owlery", states: {"Location_General": "Hogwarts_EXTERIOR"}),
+        // Everything else inside the castle: HL's castle suite (#674513128 day, #504028708 night, #243413714 winter).
+        (area: "castle", kind: "castle_wing", states: {"Location_General": "Hogwarts"}),
+        (area: "castle", region: "hw_*", states: {"Location_General": "Hogwarts"}),
+        (area: "castle", region: "courtyard", states: {"Location_General": "Hogwarts"}),
+        (area: "Hogsmeade", region: "*hogsmeade*", states: {"Location_General": "Hogsmeade", "Music_HogsmeadeDistance_State": "InTown"}),
+        (area: "Forbidden Forest", region: "*forbidden*", states: {"Location_General": "DarkForest"}),
+        (area: "Overland", kind: "overland_tile", states: {"Location_General": "Hogwarts_EXTERIOR"}),
+    ],
+
+    time_of_day: {
+        "day": {"TimeOfDay": "Day"},
+        "night": {"TimeOfDay": "NIGHT"},
+    },
+
+    // Set by gameplay components (audio::MusicCombat / MusicFlying / MusicMounted /
+    // MusicStealth, resource MusicMenu), or forced with --music-activity / F9.
+    activities: {
+        "explore": {},
+        // HL's combat switch (#940675135) keys on location + enemy type (Enemies).
+        "combat": {"EnemyProximity": "Close"},
+        // Broom (#360036585 -> #474000604 day, #528479110 night); flying is never "in the castle".
+        "flying": {"Location_General": "None", "AvatarMount": "Broom_Flying"},
+        "mounted": {"Location_General": "None", "AvatarMount": "Hippogriff_Flying"},
+        // HL only has stealth cues next to enemies; otherwise exploration continues.
+        "stealth": {"#635437547": "stealth"},
+        "menu": {"#635437547": "ui"},
+    },
+
+    // Listening notes per container id (openhl music --tag).
+    tags: {
+        "91921301": "exterior/overland exploration suite, day",
+        "275663731": "exterior/overland exploration suite, night",
+        "674513128": "castle exploration suite, day",
+        "504028708": "castle exploration suite, night",
+        "243413714": "castle exploration suite, winter",
+        "474000604": "broom flight, day",
+        "528479110": "broom flight, night",
+        "749197255": "hippogriff flight",
+        "954926855": "combat, generic",
+        "536020735": "main menu",
+        "401753254": "Forbidden Forest",
+    },
+)

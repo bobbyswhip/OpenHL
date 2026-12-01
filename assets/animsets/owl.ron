@@ -1,0 +1,35 @@
+// Barn owl (M4b wildlife; birds share the fwooper's skeleton and `FWOO_BM_*` clips).
+// The server circles owls above their spot (`grounded` false = flying).
+// 2026-10-15 creature gap pass: HL's own alert, flinch and stun clips fill the set (`alert` = the
+// server's wildlife action 1, `hit`, `ko` -> `ko_loop`), so a spooked or struck animal never snaps
+// or falls to the bind pose. HL's ambient animals have no death clips: a knock-out is its stun.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Birds/Fwooper/SK_Fwooper_Skeleton.SK_Fwooper_Skeleton",
+    root_bone: "Root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/owl",
+    clips: [
+        (name: "stand", file: "FWOO_BM_Standing_anm.glb",       looping: true),
+        (name: "fly",   file: "FWOO_BM_Fly_Loop_anm.glb",       looping: true),
+        (name: "glide", file: "FWOO_BM_Fly_Glide_Loop_anm.glb", looping: true),
+        (name: "alert", file: "FWOO_BM_Alert_anm.glb"),
+        (name: "react", file: "FWOO_RCT_React_anm.glb", root_motion: StripAll),
+        (name: "stunned", file: "FWOO_RCT_Stunned_Into_anm.glb", root_motion: StripAll),
+        (name: "stunned_loop", file: "FWOO_RCT_Stunned_Loop_anm.glb", looping: true, root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "alert",   clip: "alert",   body: Full, blend_in: 0.2,  blend_out: 0.35, end: Some(2.0)),
+        (name: "hit",     clip: "react",   body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "stunned", body: Full, blend_in: 0.1,  blend_out: 0.3, then: Some("ko_loop")),
+        (name: "ko_loop", clip: "stunned_loop", body: Full, blend_in: 0.2, blend_out: 0.4),
+    ],
+    initial: "Perch",
+    states: [
+        (name: "Perch", motion: Clip("stand")),
+        (name: "Fly", motion: Blend1D(param: Speed, points: [("fly", 0.0), ("glide", 8.0)], sync: false)),
+    ],
+    transitions: [
+        (from: ["Perch"], to: "Fly", when: [Airborne], blend: 0.3),
+        (from: ["Fly"], to: "Perch", when: [Grounded], blend: 0.3),
+    ],
+)

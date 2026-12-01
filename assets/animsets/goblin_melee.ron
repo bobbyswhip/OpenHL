@@ -1,0 +1,68 @@
+// Goblin Melee (docs/design/enemies.md, Ranrok's loyalists): HL's own `Gob_*` clips on the
+// shared human `Biped_Skeleton` (anim_probe-confirmed: every `Gob_*` clip binds to it), resolved natively from the install by name
+// (skel_native.rs; nothing exported or committed). Each goblin archetype gets its own small
+// animset (its moveset differs too much to share one overlay table across kinds) but all six
+// point at the same skeleton and the same locomotion/hit/death clips.
+// Overlays `attack<N>` follow the server's attack actions (enemies.rs `strike_of`): 0 the katar
+// melee swing, 1 the thrown dagger, 2 the spinning AoE swing, 3 a point-blank jab; `taunt` its
+// alert shout, `hit` a spell/melee hit, `ko` the defeat (held on the last frame).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/goblin_melee",
+    clips: [
+        (name: "idle",  file: "Gob_BM_Idle_anm.glb",            looping: true),
+        (name: "walk",  file: "Gob_BM_Walk_Loop_Fwd_anm.glb",   looping: true),
+        (name: "jog",   file: "Gob_BM_Jog_Loop_Fwd_anm.glb",    looping: true),
+        (name: "melee", file: "Gob_Cmbt_Atk_Melee_Near_Katar_anm.glb"),
+        (name: "throw", file: "Gob_Cmbt_Atk_Knife_Throw_01_anm.glb"),
+        (name: "spin",  file: "Gob_Cmbt_Atk_Swrd_Spin_01_anm.glb"),
+        (name: "jab",   file: "Gob_Cmbt_Atk_Melee_Near_Swrd_anm.glb"),
+        (name: "taunt", file: "Gob_Cmbt_Taunt_01_anm.glb"),
+        (name: "hit",   file: "Gob_Rct_Hit_Fwd_anm.glb",       root_motion: StripAll),
+        (name: "hit_front", file: "Gob_Rct_Hit_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "Gob_Rct_Hit_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "Gob_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "Gob_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_front", file: "Gob_Rct_Stumble_Bck_4m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_back", file: "Gob_Rct_Stumble_Fwd_4m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_left", file: "Gob_Rct_Stumble_Rht_4m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_right", file: "Gob_Rct_Stumble_Lft_4m_anm.glb", root_motion: StripAll),
+        (name: "death", file: "Gob_Rct_Death_Fwd_01_anm.glb",  root_motion: StripAll),
+        // Enemy AI counters (HL `ABL_Goblin_Counter_RollAttack_Left/Right`: a roll and a thrown knife).
+        (name: "counter_l", file: "Gob_Cmbt_Atk_Counter_Lft_ThrowKnife_anm.glb", root_motion: StripAll),
+        (name: "counter_r", file: "Gob_Cmbt_Atk_Counter_Rht_ThrowKnife_anm.glb", root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "melee", body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "attack1", clip: "throw", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack2", clip: "spin",  body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack3", clip: "jab",   body: Full, blend_in: 0.05, blend_out: 0.2),
+        (name: "taunt",   clip: "taunt", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",   body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_heavy_front", clip: "hit_heavy_front", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_back", clip: "hit_heavy_back", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_left", clip: "hit_heavy_left", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_right", clip: "hit_heavy_right", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "death", body: Full, blend_in: 0.1,  blend_out: 0.4),
+        // `shared::enemy::special_overlay` (enemy AI counters).
+        (name: "counter_l", clip: "counter_l", body: Full, blend_in: 0.04, blend_out: 0.3),
+        (name: "counter_r", clip: "counter_r", body: Full, blend_in: 0.04, blend_out: 0.3),
+    ],
+    initial: "Locomotion",
+    states: [
+        // The server's goblin gaits (enemies.rs): walk 1.4, jog 4.0 m/s (sprint 6.5 stretches
+        // the jog clip's playback rate, same pattern as `troll.ron`).
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.4), ("jog", 4.0)],
+            sync: true,
+            max_rate: Some(1.7),
+        )),
+    ],
+)

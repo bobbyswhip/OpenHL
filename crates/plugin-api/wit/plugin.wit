@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (C) 2026 OpenHL contributors
+//
+// The OpenHL server plugin API (docs/design/plugins.md). Plugins are WebAssembly components that
+// target `world plugin`. This file is the single source of truth: the server's host
+// (crates/plugin-host) and every SDK (crates/plugin-sdk for Rust; wit-bindgen / componentize-* for
+// other languages) are generated from it.
+//
+// v0.1 (the 2026-10-13 release subset). Differences from the design's sketches, on purpose:
+// - Entities are plain ids validated by the host on every call (`entity-id` = the server's combat
+//   id of a body; `npc-id` = HL CharacterID). WIT resources come in 0.2.
+// - `event` lists only the events the server fires; a guest never receives a kind it didn't
+//   subscribe to.
+//
+// Compatibility: WIT variants and enums are closed, so a new case changes the type a guest
+// imports and plugins built against the old file no longer instantiate. 0.1 is FROZEN
+// (2026-10-07); later events arrive batched in a new minor (0.2), and from 1.0 as new interfaces
+// (`events-v2` with its own `subscribe-v2` / `on-event-v2`), never as new cases
+// (docs/design/plugins.md §19.2, §24).
+
+package openhl:plugin@0.1.0;
+
+interface types {
+    record vec3 { x: f32, y: f32, z: f32 }
+
+    /// A body on the server (player, NPC, creature): its combat id.
+    type entity-id = u64;
+    /// A named NPC: its HL CharacterID.
+    type npc-id = string;
+
+    enum priority { lowest, low, normal, high, highest, monitor }
+
+    variant error {
+        /// The id names nothing (any more).
+        stale,
+        /// A capability the server owner didn't grant, or a permission node.
+        denied(string),
+        /// A bad argument.
+        invalid(string),
+        /// The subsystem is off on this server (no game DB, --no-db, ...), or not in this phase
+        /// (e.g. world calls during on-load).
+        unavailable(string),
+        /// The plugin's tick budget is spent; try next tick.
+        budget,
+    }
+
+    /// Display text: a literal, or an HL localisation key the client resolves.
+    variant text { lit(string), loc(string) }
+
+    variant prop-value {
+        b(bool),
+        i(s64),
+        f(f64),
+        s(string),
+        list-f(list<f64>),
+        list-s(list<string>),
+    }
+
+    /// HL's four houses.
+    enum house { gryffindor, hufflepuff, ravenclaw, slytherin }
+}
+
+interface events {
+    use types.{vec3, entity-id, npc-id, priority, text};
+
+    enum event-kind {
+        server-started,
+        server-stopping,
+        player-pre-login,
+        player-join,
+        player-quit,
+        player-region-change,
+        player-zone-enter,
+        player-zone-leave,
+        player-chat,
+        player-ui,
+        entity-damage,
+        entity-ko,
+        world-minute,
+        world-time-set,
+        world-weather-change,
+        world-season-change,
+        npc-activity-change,
+        timer-fired,
+        player-teleport,
+        player-floo,
+        object-interact,
+        vendor-open,
+        vendor-buy,
+        vendor-sell,
+        player-command,
+    }
+
+    /// Host-side filter: an event that doesn't match never reaches the guest (no call cost).
+    record filter {
+        players-only: bool,
+        zones: list<string>,
+        windows: list<string>,
+    }
+
+    record pre-login { name: string, character-id: s64, account: string, bot: bool, first-join: bool }
+    record player-join { player: entity-id, name: string, character-id: s64, first-join: bool, pos: vec3 }
+    record player-quit { player: entity-id, name: string }
+    record region-change { player: entity-id, %from: option<string>, to: option<string> }
+    record zone-change { player: entity-id, zone: string }
+    record chat { player: entity-id, channel: string, text: string }
+    record chat-mut { text: option<string> }
+
+    enum ui-action-kind { click, submit, select, close }
+    record ui-event { player: entity-id, window: string, widget: string, action: ui-action-kind, value: string }
+
+    enum damage-cause { spell, combo, finisher, melee, explosion, takedown, reflect }
+    record damage {
+        victim: entity-id,
+        attacker: option<entity-id>,
+        victim-is-player: bool,
+        attacker-is-player: bool,
+        cause: damage-cause,
+        spell: option<string>,
+        base: f32,
+        amount: f32,
+        blocked: bool,
+        pos: vec3,
+    }
+    record damage-mut { amount: option<f32> }
+
+    record ko { victim: entity-id, killer: option<entity-id>, victim-is-player: bool, killer-is-player: bool, pos: vec3 }
+    record minute { day: u32, weekday: u8, hhmm: u16 }
+    record weather { %from: string, to: string }
+    record season { season: string, holiday: option<string> }
+    record npc-activity { npc: npc-id, location: option<string>, activity: string }
+    record timer { id: u32, token: u64 }
+
+    /// What started a long jump (`player-teleport`). Floo trips and dungeon doors fire their own
+    /// events first (`player-floo`); their final landing is not a second `player-teleport`.
+    enum teleport-cause {
+        /// A console or player command (`/tp`), a plugin's `host.teleport`, or the fall guard
+        /// putting a player back on safe ground.
+        teleport,
+        floo,
+        dungeon,
+        /// Knocked out: carried to the Hospital Wing.
+        respawn,
+        /// Caught after curfew: escorted to the common room.
+        curfew,
+    }
+    /// `from` and `to` are feet positions in world metres.
+    record teleport { player: entity-id, %from: vec3, to: vec3, cause: teleport-cause }
+    record teleport-mut { to: option<vec3> }
+    /// A Floo trip between two HL Floo points (their names, e.g. "FT_HW_GreatHall"). `cost` is the
+    /// Floo Powder it takes (0 on the free curfew trip home).
+    record floo { player: entity-id, %from: string, to: string, cost: u32 }
+    record floo-mut { cost: option<u32> }
+    /// The interact key on a world object in reach. `family`: chest, collectible, demiguise,
+    /// trial_lumos, trial_pulley, ... (the object table's family). Overland objects only in 0.1.
+    record interact { player: entity-id, object: string, family: string, pos: vec3 }
+    record vendor-open { player: entity-id, vendor: string }
+    /// One purchase or sale line. `unit-price` is in Galleons; the total is `qty * unit-price`.
+    record vendor-trade { player: entity-id, vendor: string, item: string, qty: u32, unit-price: u32 }
+    record vendor-trade-mut { qty: option<u32>, unit-price: option<u32> }
+    /// A player's `/command` line (with the slash), before it is routed. Cancel to swallow it
+    /// (the reason, if any, is the reply); modify to rewrite it.
+    record player-command { player: entity-id, line: string }
+    record player-command-mut { line: option<string> }
+
+    variant event {
+        server-started,
+        server-stopping,
+        player-pre-login(pre-login),
+        player-join(player-join),
+        player-quit(player-quit),
+        player-region-change(region-change),
+        player-zone-enter(zone-change),
+        player-zone-leave(zone-change),
+        player-chat(chat),
+        player-ui(ui-event),
+        entity-damage(damage),
+        entity-ko(ko),
+        world-minute(minute),
+        world-time-set(minute),
+        world-weather-change(weather),
+        world-season-change(season),
+        npc-activity-change(npc-activity),
+        timer-fired(timer),
+        player-teleport(teleport),
+        player-floo(floo),
+        object-interact(interact),
+        vendor-open(vendor-open),
+        vendor-buy(vendor-trade),
+        vendor-sell(vendor-trade),
+        player-command(player-command),
+    }
+
+    variant event-mut {
+        player-chat(chat-mut),
+        entity-damage(damage-mut),
+        player-teleport(teleport-mut),
+        player-floo(floo-mut),
+        vendor-buy(vendor-trade-mut),
+        vendor-sell(vendor-trade-mut),
+        player-command(player-command-mut),
+    }
+
+    variant outcome {
+        pass,
+        cancel(option<string>),
+        uncancel,
+        modify(event-mut),
+    }
+
+    record delivery { sub: u32, cancelled: bool, ev: event }
+
+    /// Subscribe a handler; returns its subscription id (passed back in every delivery).
+    subscribe: func(kind: event-kind, prio: priority, ignore-cancelled: bool, f: option<filter>) -> u32;
+    unsubscribe: func(sub: u32);
+}
+
+interface host {
+    use types.{vec3, entity-id, npc-id, error, text, prop-value, house};
+
+    // ---- logging ----
+    enum level { trace, debug, info, warn, error }
+    log: func(l: level, msg: string);
+
+    // ---- players and bodies (reads come from a <=1-frame snapshot) ----
+    record player-info {
+        id: entity-id,
+        name: string,
+        character-id: s64,
+        pos: vec3,
+        region: option<string>,
+        dungeon: option<string>,
+        health: f32,
+        max-health: f32,
+        house: option<house>,
+        bot: bool,
+    }
+    players: func() -> list<player-info>;
+    player: func(id: entity-id) -> option<player-info>;
+    player-by-name: func(name: string) -> option<player-info>;
+    has-permission: func(id: entity-id, node: string) -> bool;
+    /// Long jump through the server's travel pipeline (curtain + hold-until-loaded). perm: player.teleport
+    teleport: func(id: entity-id, to: vec3, yaw: f32) -> result<_, error>;
+    /// perm: player.kick
+    kick: func(id: entity-id, reason: string) -> result<_, error>;
+    /// Audited gold change (refuses to go below 0); returns the new balance. perm: economy.gold
+    add-gold: func(id: entity-id, delta: s64, reason: string) -> result<u64, error>;
+    /// Audited item grant/removal; returns how many moved. perm: inventory.give / inventory.take
+    give-item: func(id: entity-id, item: string, qty: u32, reason: string) -> result<u32, error>;
+    take-item: func(id: entity-id, item: string, qty: u32, reason: string) -> result<u32, error>;
+    gold: func(id: entity-id) -> option<u64>;
+
+    // ---- NPCs (the NPC runtime moves bodies; plugins assign goals) ----
+    record npc-info { id: npc-id, name: string, kind: string, house: option<house>, year: u8, student: bool, embodied: bool, activity: string, location: option<string> }
+    npcs: func() -> list<npc-info>;
+    record assignment {
+        npc: npc-id,
+        /// HL LocationID; none = asleep / absent.
+        location: option<string>,
+        /// Shown on the NPC (e.g. "Charms (Year 3)").
+        activity: string,
+        /// HL station class preference, e.g. "desk" for professors.
+        station-pref: option<string>,
+    }
+    /// Sets NPC schedule assignments (only the changed ones need sending). perm: npc.control
+    assign-npcs: func(batch: list<assignment>) -> result<u32, error>;
+
+    // ---- world ----
+    record clock { day: u32, weekday: u8, hhmm: u16, scale: f32 }
+    now: func() -> clock;
+    tick: func() -> u32;
+    weather: func() -> string;
+    region-at: func(at: vec3) -> option<string>;
+    /// Converts a point in HL's game data (Unreal cm, Z-up, as in the game DB's `LocationX/Y/Z`
+    /// columns) to server world metres.
+    ue-to-world: func(ue-cm: vec3) -> vec3;
+    record location { id: string, pos: vec3, yaw: f32 }
+    /// An HL location (point + yaw) by id.
+    hl-location: func(id: string) -> option<location>;
+    /// Read-only SELECT over the player's own game data DB (server side). perm: gamedb.read
+    record rows { columns: list<string>, rows: list<list<prop-value>> }
+    gamedb-query: func(sql: string, params: list<prop-value>) -> result<rows, error>;
+
+    // ---- zones (flags like pvp=deny are enforced natively, no plugin call per hit) ----
+    variant shape {
+        sphere(tuple<vec3, f32>),
+        box(tuple<vec3, vec3>),
+        /// A world region key, `*` glob allowed (e.g. "hw_*").
+        region(string),
+    }
+    record zone {
+        id: string,
+        name: string,
+        shape: shape,
+        priority: s32,
+        %flags: list<tuple<string, string>>,
+        banner: bool,
+    }
+    /// perm: zones.define
+    define-zone: func(z: zone) -> result<_, error>;
+    remove-zone: func(id: string);
+    zones-at: func(at: vec3) -> list<string>;
+
+    // ---- commands ----
+    record command-spec { name: string, usage: string, description: string, permission: option<string>, console: bool }
+    register-command: func(spec: command-spec) -> result<_, error>;
+
+    // ---- chat + UI (rendered by the client with HL's own widgets) ----
+    variant target { player(entity-id), all, zone(string) }
+    /// perm: chat.send (all/zone also ui.broadcast)
+    send-chat: func(to: target, text: string) -> result<_, error>;
+    toast: func(to: target, t: text) -> result<_, error>;
+    hint: func(to: entity-id, id: string, title: text, body: text) -> result<_, error>;
+    zone-banner: func(to: entity-id, title: text, subtitle: text) -> result<_, error>;
+    enum beacon-icon { quest, objective, player, danger, generic }
+    record beacon { id: string, pos: vec3, follow: option<entity-id>, label: text, icon: beacon-icon, max-distance: option<f32>, ttl-secs: option<f32> }
+    beacon-set: func(to: entity-id, b: beacon) -> result<_, error>;
+    beacon-clear: func(to: entity-id, id: string);
+    record button { id: string, label: text }
+    confirm: func(to: entity-id, window: string, title: text, body: text, buttons: list<button>) -> result<_, error>;
+    record item-cell { id: string, item: string, count: u32, price: option<u32>, enabled: bool }
+    enum frame { vendor, popup }
+    record window { id: string, title: text, frame: frame, body: option<text>, cells: list<item-cell>, columns: u8, text-input: option<tuple<string, text, u16>> }
+    open-window: func(to: entity-id, w: window) -> result<_, error>;
+    variant patch-op {
+        set-title(text),
+        set-text(tuple<string, text>),
+        set-cell(item-cell),
+        remove-cell(string),
+        set-enabled(tuple<string, bool>),
+        set-input(text),
+    }
+    patch-window: func(to: entity-id, window: string, ops: list<patch-op>) -> result<_, error>;
+    close-window: func(to: entity-id, window: string);
+
+    // ---- scheduler ----
+    variant when { ticks(u32), millis(u32), game-minutes(u32) }
+    /// Fires `timer-fired { id, token }`; repeating when `every` is set.
+    schedule: func(first: when, every: option<when>, token: u64) -> u32;
+    cancel-timer: func(id: u32);
+
+    // ---- storage (persisted in the server DB; reads are cached, writes are write-behind) ----
+    kv-get: func(key: string) -> option<list<u8>>;
+    kv-set: func(key: string, value: list<u8>) -> result<_, error>;
+    kv-delete: func(key: string);
+    kv-keys: func(prefix: string) -> list<string>;
+    /// Per-character data container (namespaced by this plugin). Persisted with the character.
+    data-get: func(player: entity-id, key: string) -> option<prop-value>;
+    data-set: func(player: entity-id, key: string, value: option<prop-value>) -> result<_, error>;
+
+    // ---- config + properties ----
+    /// The plugin's effective config.toml text.
+    config: func() -> string;
+    /// Any registered property's effective value.
+    get-property: func(key: string) -> option<prop-value>;
+    /// Plugin-layer override. perm: properties.write:<glob>
+    set-property: func(key: string, value: prop-value) -> result<_, error>;
+    clear-property: func(key: string);
+
+    // ---- services (inter-plugin) ----
+    /// perm: services.provide
+    provide-service: func(name: string) -> result<_, error>;
+    call-service: func(name: string, method: string, payload: list<u8>) -> result<list<u8>, error>;
+}
+
+world plugin {
+    import types;
+    import events;
+    import host;
+
+    use types.{prop-value};
+    use events.{delivery, outcome};
+
+    /// Declare: properties are read here; no subscriptions or world access yet.
+    export on-load: func() -> result<_, string>;
+    /// Subscribe, register commands and services, define zones.
+    export on-enable: func() -> result<_, string>;
+    /// reason: "stop" | "reload" | "dependency" | "failed".
+    export on-disable: func(reason: string);
+    /// One synchronous delivery (cancellable/mutable events).
+    export on-event: func(d: delivery) -> outcome;
+    /// A batch (hot events and notifications), in production order; one outcome per delivery.
+    export on-batch: func(ds: list<delivery>) -> list<outcome>;
+    /// `sender`: an entity id, or none for the console. Ok = reply text, err = usage/error text.
+    export on-command: func(sender: option<u64>, name: string, args: list<string>) -> result<string, string>;
+    export on-service: func(name: string, method: string, payload: list<u8>) -> result<list<u8>, string>;
+}

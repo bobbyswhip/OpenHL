@@ -1,0 +1,578 @@
+// Biped (players and human NPCs) animation set. Names and paths only: the
+// clips are the player's own converted files (tools/hlconv), never committed.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/m1",
+    foot_bones: ["LeftFoot", "RightFoot"],
+    // M4c voices: the facial rig baked into Biped_Skeleton itself (not a separate head skeleton) —
+    // confirmed live from a lip-sync AnimSequence's own `Skeleton` reference (`hlconv vo`) and
+    // `hlconv export //Game/RiggedObjects/Characters/Biped_Skeleton`'s bone list. Every lip-sync clip
+    // is additive over the whole 260-bone skeleton (baked-onto-refpose by CUE4Parse's ACL decoder), so
+    // masking body-state clips out of this group is what keeps them from ever touching the face, and
+    // is what a lip-sync clip's additive layer is scoped to (crates/client/src/voice).
+    face_bones: [
+        "face", "jaw", "mouth_bag", "teeth_upr", "teeth_lwr",
+        "tongue_jaw", "tongue_01", "tongue_02", "tongue_03", "tongue_04", "tongue_05", "tongue_06",
+        "eye_left", "eye_right",
+        "eye_lid_right", "eye_lid_out_right", "eye_lid_in_right",
+        "eye_lid_left", "eye_lid_out_left", "eye_lid_in_left",
+        "brow_out_left", "brow_in_left", "brow_in_right", "brow_out_right",
+        "lip_corners", "lip_upper", "lip_lower", "lip_upper2", "lip_lower2",
+        "lip_upper_right", "lip_lower_right", "lip_upper_left", "lip_lower_left", "lip_left", "lip_right",
+        "nose",
+    ],
+
+    clips: [
+        // ref_speed omitted = measured from the root bone's travel at load
+        // (walk: 5.1 m over 3.4 s = 1.5 m/s), then the travel is stripped.
+        (name: "idle",   file: "anim_Hu_BM_LF_Idle_anm.glb",         looping: true),
+        (name: "walk",   file: "anim_Hu_BM_Walk_Loop_Fwd_anm.glb",   looping: true),
+        (name: "jog",    file: "anim_Hu_BM_Jog_Loop_Fwd_anm.glb",    looping: true),
+        (name: "sprint", file: "anim_Hu_BM_Sprint_Loop_Fwd_anm.glb", looping: true),
+        (name: "jump",   file: "anim_Hu_BM_Jump_LF_anm.glb"),
+        (name: "fall",   file: "anim_Hu_BM_Fall_Loop_v2_anm.glb",    looping: true),
+        (name: "land",   file: "anim_Hu_BM_Land_Soft_v2_anm.glb"),
+        // M6 combat (overlays below). `hlconv export /Game/Animation/Human/<name>`.
+        (name: "cast_light",    file: "anim_Hu_Cmbt_Atk_Cast_Fwd_Lht_01_anm.glb"),
+        (name: "cast_heavy",    file: "anim_Hu_Cmbt_Atk_Cast_Fwd_Hvy_02_anm.glb"),
+        (name: "protego_start", file: "anim_Hu_Cmbt_Protego_Start_anm.glb"),
+        (name: "protego_loop",  file: "anim_Hu_Cmbt_Protego_Loop_anm.glb",  looping: true),
+        (name: "hit_fwd",       file: "anim_Hu_Rct_Hit_Fwd_anm.glb"),
+        // HL's own per-spell casts and reactions (docs/design/spell-vfx.md §7): spell tool
+        // ExecutionClassMap → ABL_* ability → AnimationArchitect tag → ADA_Student_Male /
+        // ADA_Human asset. `cargo run -p hlassets --example niagara_probe -- castanims` prints
+        // the chain; these are its results.
+        (name: "cast_hvy_spin",       file: "anim_Hu_Cmbt_Atk_Cast_Fwd_Hvy_01_Spin_anm.glb"),
+        (name: "cast_charge_expelli", file: "anim_Hu_Cmbt_Atk_Charge_Expelliarmus_anm.glb"),
+        (name: "cast_charge_depulso", file: "anim_Hu_Cmbt_Atk_Charge_Depulso_anm.glb"),
+        (name: "cast_charge_expulso", file: "anim_Hu_Cmbt_Atk_Charge_Expulso_anm.glb"),
+        (name: "cast_diffindo_swipe", file: "anim_Hu_Cmbt_Atk_Diffindo_Swipe_R2L_anm.glb"),
+        (name: "cast_flipendo_fwd",   file: "anim_Hu_BM_Spell_Flipendo_Fwd_anm.glb"),
+        (name: "cast_disillusion",    file: "anim_Hu_BM_Spell_Disillusion_Enter_anm.glb"),
+        (name: "cast_am_finisher",    file: "anim_Hu_AM_Spell_Black_Particle_Explode_anm.glb"),
+        (name: "rct_stumble",         file: "anim_Hu_Rct_Stumble_Fwd_anm.glb"),
+        (name: "rct_knockdown",       file: "anim_Hu_Rct_Knockdown_Fwd_Start_anm.glb"),
+        (name: "rct_splat",           file: "anim_Hu_Rct_Knockdown_Fwd_Land_anm.glb"),
+        (name: "rct_levitate",        file: "anim_Hu_Rct_Levitate_Start_anm.glb"),
+        (name: "rct_petrificus",      file: "anim_Hu_Rct_Spell_Petrificus_Start_anm.glb"),
+        // G03: HL's own spell-specific reactions (Accio's yank, Descendo's ground slam, Glacius'
+        // frozen stumble) instead of the generic small hit / knockdown.
+        (name: "rct_accio",           file: "anim_Hu_Rct_Accio_Start_anm.glb"),
+        (name: "rct_descendo",        file: "anim_Hu_Rct_Descendo_Grnd_Start_anm.glb"),
+        (name: "rct_stumble_frozen",  file: "anim_Hu_Rct_Stumble_Fwd_Frozen_01_anm.glb"),
+        // Spell gameplay (2026-10-15, docs/design/spell-gameplay.md): HL's held reactions on a target
+        // (`/Game/Pawn/Student/Abilities/Reactions/ABL_*` → these clips), driven by the replicated
+        // `CombatState` statuses (`net::status`): start, loop while the status lasts, then the end.
+        (name: "rct_levitate_loop",   file: "anim_Hu_Rct_Levitate_Loop_anm.glb", looping: true),
+        (name: "rct_levitate_land",   file: "anim_Hu_Rct_Levitate_Land_anm.glb"),
+        (name: "rct_accio_loop",      file: "anim_Hu_Rct_Accio_Loop_anm.glb", looping: true),
+        (name: "rct_accio_splat",     file: "anim_Hu_Rct_Accio_Splat_anm.glb"),
+        (name: "rct_descendo_loop",   file: "anim_Hu_Rct_Descendo_Grnd_Loop_anm.glb", looping: true),
+        (name: "rct_descendo_end",    file: "anim_Hu_Rct_Descendo_Grnd_End_anm.glb"),
+        (name: "rct_petrif_loop",     file: "anim_Hu_Rct_Spell_Petrificus_Loop_anm.glb", looping: true),
+        (name: "rct_petrif_end",      file: "anim_Hu_Rct_Spell_Petrificus_End_anm.glb"),
+        (name: "rct_frozen_shakeoff", file: "anim_Hu_Rct_Frozen_ShakeOff_anm.glb"),
+        (name: "rct_writhe",          file: "anim_Hu_Rct_Ragdoll_Writhe_Loop_anm.glb", looping: true),
+        (name: "rct_crucio_end",      file: "anim_DW_Cmbt_Rct_Crucio_End_01_anm.glb"),
+        (name: "rct_disarmed",        file: "anim_DW_Rct_Stumble_Bwd_Disarmed_anm.glb"),
+        (name: "rct_send_loop",       file: "anim_Hu_Rct_Send_Bwd_Loop_anm.glb", looping: true),
+        (name: "rct_send_splat",      file: "anim_Hu_Rct_Send_Bwd_SplatGround_anm.glb"),
+        (name: "rct_send_getup",      file: "anim_Hu_Rct_Send_Bwd_Getup_anm.glb"),
+        (name: "rct_flip",            file: "anim_Hu_Rct_Flip_Bwd_01_anm.glb"),
+        (name: "rct_death",           file: "anim_DW_Rct_Death_Bwd_01_anm.glb"),
+        // Combat feel (docs/design/combat-feel.md): HL's light combo steps 2-3 + finisher
+        // (`ABL_WandCast_LightCombo2/3` → `CmbtWandAtkLight_Fwd_02/03`) and the heavy parry
+        // (`ABL_ProtegoParry_Heavy`). Missing clips fall back via the `a|b` overlay names.
+        (name: "cast_light_2",   file: "anim_Hu_Cmbt_Atk_Cast_Fwd_Lht_02_anm.glb"),
+        (name: "cast_light_3",   file: "anim_Hu_Cmbt_Atk_Cast_Fwd_Lht_03_anm.glb"),
+        (name: "cast_light_fin", file: "anim_Hu_Cmbt_Atk_Cast_Fwd_Lht_03_Uppercut_anm.glb"),
+        (name: "protego_parry_hvy", file: "anim_Hu_Cmbt_Protego_Parry_Fwd_Heavy_anm.glb"),
+        // Spell feel G4 (2026-10-18): the caster's side of a landed Force spell, HL
+        // `ABL_SpellImpact_Accio` (`CmbtAtkCast_Accio_Pull`, reels the target in) and
+        // `ABL_SpellImpact_Descendo` (`CmbtWandAtk_Slam_Down`).
+        (name: "cast_accio_pull_clip", file: "anim_Hu_Cmbt_Atk_Cast_AccioPull_anm.glb"),
+        (name: "cast_slam_down_clip",  file: "anim_Hu_Cmbt_Atk_Cast_Slam_Dwn_anm.glb"),
+        // Spell feel G14: the utility spells' own HL casts (`BP_LumosSpell` → Lumos start,
+        // `BP_ReparoSpell` → `ABL_Reparo_AOE`, `BP_VanishmentSpell` / `BP_ConjurationSpell` →
+        // the Conjuring partial-body abilities, Revelio's own `Hu_BM_Spell_Revelio`).
+        (name: "cast_lumos_clip",   file: "anim_Hu_Cmbt_Lumos_Start_anm.glb"),
+        (name: "cast_reparo_clip",  file: "anim_Hu_Cmbt_Atk_AOE_Repairo_Start_anm.glb"),
+        (name: "cast_vanish_clip",  file: "anim_Hu_BM_Conjure_Object_Vanish_anm.glb"),
+        (name: "cast_conjure_clip", file: "anim_Hu_BM_Conjure_Enter_anm.glb"),
+        (name: "cast_revelio_clip", file: "anim_Hu_BM_Spell_Revelio_anm.glb"),
+        // HL's player dodge roll (`ABL_DodgeRoll` → `AA.AnimPlayerName.DodgeRoll[Left|Right]`).
+        (name: "roll_fwd",       file: "anim_Hu_Cmbt_DdgeRll_Fwd_anm.glb", root_motion: StripAll),
+        (name: "roll_lft",       file: "anim_Hu_Cmbt_DdgeRll_Lft_anm.glb", root_motion: StripAll),
+        (name: "roll_rht",       file: "anim_Hu_Cmbt_DdgeRll_Rht_anm.glb", root_motion: StripAll),
+        (name: "dodge_l",       file: "anim_Hu_Rct_Dodge_Lft_anm.glb"),
+        (name: "dodge_r",       file: "anim_Hu_Rct_Dodge_Rht_anm.glb"),
+        // Enemy AI (dark wizards, docs/design/enemies.md §17): HL's apparate out / in
+        // (`ABL_DW_ApparateOut` → `Hu_Travel_Apparate_Out`, `ApparateIn` → `DW_Cmbt_Spawn_Apparate_In`)
+        // and counter-attacks (`ABL_DarkWizard_Counter_RollAttack_Left/Right`, `Counter_Attack_Fwd`).
+        (name: "dw_apparate_out",  file: "anim_Hu_Travel_Apparate_Out_anm.glb", root_motion: StripAll),
+        (name: "dw_apparate_in",   file: "anim_DW_Cmbt_Spawn_Apparate_In_anm.glb", root_motion: StripAll),
+        (name: "dw_counter_l",     file: "anim_DW_Cmbt_Atk_Counter_Dodge_Lft_anm.glb", root_motion: StripAll),
+        (name: "dw_counter_r",     file: "anim_DW_Cmbt_Atk_Counter_Dodge_Rht_anm.glb", root_motion: StripAll),
+        (name: "dw_counter_fwd",   file: "anim_DW_Cmbt_Atk_Counter_Fwd_anm.glb", root_motion: StripAll),
+        (name: "knockdown",     file: "anim_Hu_Rct_Knockdown_Bwd_Start_anm.glb"),
+        (name: "knocked_out",   file: "anim_Hu_Rct_Knockdown_Bwd_SplatHold_anm.glb", looping: true),
+        // Potions & plants (docs/design/potions-gathering.md): HL's inventory drink / throw.
+        (name: "drink",         file: "anim_Hu_BM_Inv_Drink_anm.glb", root_motion: StripAll),
+        (name: "drink_throw",   file: "anim_Hu_BM_Inv_Drink_Throw_anm.glb", root_motion: StripAll),
+        // Floo fast travel (docs/design/floo-map.md "Animations"): HL's own travel clips
+        // (`openhl assets find floo` -> `/Game/Animation/Human/Hu_Travel_Floo_*`), confirmed real
+        // alongside a dedicated `ADA_FlooPowder` animation-architect asset and the
+        // `/Game/VFX/Particles/Magic/FlooPowder/` niagara set this reuses the green-flame look
+        // from (`client::floo::travel::spawn_flame`). `floo_enter` covers HL's whole "step up,
+        // throw the pinch, step into the flame" beat as one clip (no separately named throw sub-
+        // clip was found); `floo_idle` is the small flame-licking loop HL plays while held, which
+        // lines up with the server's two-phase hold lasting an unpredictable amount of time.
+        (name: "floo_enter", file: "anim_Hu_Travel_Floo_Enter_anm.glb", root_motion: StripAll),
+        (name: "floo_idle",  file: "anim_Hu_Travel_Floo_Idle_anm.glb",  looping: true, root_motion: StripAll),
+        (name: "floo_exit",  file: "anim_Hu_Travel_Floo_Exit_anm.glb",  root_motion: StripAll),
+        // M3b broom rider (HL's "NoStirrups" set; the rider's root sits on the
+        // broom's playerAttachSocket, as the broom's own clips pose it: broom.ron,
+        // crates/client/src/net/broom.rs).
+        (name: "broom_mount",     file: "anim_Hu_Broom_Mount_Hover_anm.glb"),
+        (name: "broom_hover",     file: "anim_Hu_Broom_FlyNoStirrups_Hover_Idle_anm.glb",    looping: true),
+        (name: "broom_hover_fwd", file: "anim_Hu_Broom_Flynostirrups_Hover_Fly_Fwd_anm.glb", looping: true),
+        (name: "broom_fly",       file: "anim_Hu_Broom_FlyNoStirrups_Idle_Fwd_anm.glb",      looping: true),
+        // The turbo clip holds its root off the origin (UE locks it, anim/def.rs `Lock`).
+        (name: "broom_turbo",     file: "anim_Hu_Broom_FlyNoStirrups_Turbo_Fwd_anm.glb",     looping: true, root_motion: Lock),
+        // M3b hippogriff rider (HL's Hu_Ride_HIPP_*: authored in step with the
+        // creature's HIPP_BM_* clips, rider root = creature root; net/mount.rs).
+        (name: "ride_idle",    file: "anim_Hu_Ride_HIPP_Standing_anm.glb",               looping: true),
+        (name: "ride_walk",    file: "anim_Hu_Ride_HIPP_Walk_anm.glb",                   looping: true),
+        (name: "ride_trot",    file: "anim_Hu_Ride_HIPP_Trot_anm.glb",                   looping: true),
+        (name: "ride_gallop",  file: "anim_Hu_Ride_HIPP_Gallop_anm.glb",                 looping: true),
+        (name: "ride_takeoff", file: "anim_Hu_Ride_HIPP_Takeoff_From_Standing_Up_anm.glb"),
+        (name: "ride_hover",   file: "anim_Hu_Ride_HIPP_Fly_Hover_anm.glb",              looping: true),
+        (name: "ride_fly",     file: "anim_Hu_Ride_HIPP_Fly_Cycle_anm.glb",              looping: true),
+        (name: "ride_glide",   file: "anim_Hu_Ride_HIPP_Fly_Glide_Loop_anm.glb",         looping: true),
+        (name: "ride_land",    file: "anim_Hu_Ride_HIPP_Landing_From_Hover_anm.glb"),
+        // M3b graphorn rider (ground-only mount, research A.3; HL's Hu_Ride_Grap_*,
+        // rider root = creature root, net/mount.rs).
+        (name: "grap_ride_idle",   file: "anim_Hu_Ride_Grap_Standing_anm.glb", looping: true),
+        (name: "grap_ride_walk",   file: "anim_Hu_Ride_Grap_Walk_anm.glb",     looping: true),
+        (name: "grap_ride_trot",   file: "anim_Hu_Ride_Grap_Trot_anm.glb",     looping: true),
+        (name: "grap_ride_gallop", file: "anim_Hu_Ride_Grap_Gallop_anm.glb",   looping: true),
+        // M3b thestral rider (ground + flight, research A.4: same mount-component shape
+        // as the hippogriff; HL's Hu_Ride_THES_*).
+        (name: "thes_ride_idle",    file: "anim_Hu_Ride_THES_Standing_anm.glb",       looping: true),
+        (name: "thes_ride_walk",    file: "anim_Hu_Ride_THES_Walk_anm.glb",           looping: true),
+        (name: "thes_ride_trot",    file: "anim_Hu_Ride_THES_Trot_anm.glb",           looping: true),
+        (name: "thes_ride_gallop",  file: "anim_Hu_Ride_THES_Gallop_anm.glb",         looping: true),
+        (name: "thes_ride_takeoff", file: "anim_Hu_Ride_THES_Takeoff_From_Standing_Up_anm.glb"),
+        (name: "thes_ride_hover",   file: "anim_Hu_Ride_THES_Fly_Hover_Loop_anm.glb", looping: true),
+        (name: "thes_ride_fly",     file: "anim_Hu_Ride_THES_Fly_Loop_anm.glb",       looping: true),
+        (name: "thes_ride_glide",   file: "anim_Hu_Ride_THES_Fly_Glide_Loop_anm.glb", looping: true),
+        (name: "thes_ride_land",    file: "anim_Hu_Ride_THES_Fly_Landing_From_Hover_anm.glb"),
+        // M4a NPC seats (`crates/server/src/seats.rs`): HL's own station clips, resolved
+        // natively from the install by name (no separate export step; see skel_native.rs /
+        // hlassets::export::skelcache::package_for, which strips the "anim_" prefix and
+        // looks the rest up in the package name index).
+        (name: "sit_enter", file: "anim_HUM_STN_SIT_Bench_Enter_F_anm.glb"),
+        (name: "sit_loop",  file: "anim_STU_STN_SIT_Desk_BeforeClass_BookRead_anm.glb", looping: true),
+        (name: "sit_exit",  file: "anim_HUM_STN_SIT_Bench_Exit_F_anm.glb"),
+        // M3b swim (research Part A.7): HL's own biped swim loops, blended by speed
+        // the same way BroomFly is (server::swim decides the mode, not a button).
+        (name: "swim_idle", file: "anim_Hu_Swim_Idle_anm.glb",      looping: true),
+        (name: "swim_slow", file: "anim_Hu_Swim_Slow_Fwd_anm.glb",  looping: true),
+        (name: "swim_fwd",  file: "anim_Hu_Swim_Fwd_anm.glb",       looping: true),
+        // Traversal polish (docs/design/M3b-movement-modes.md "As built — traversal polish"):
+        // broom mount from the air / at a run, touchdown, stepping off, jumping off high up.
+        (name: "broom_mount_air",    file: "anim_Hu_Broom_Mount_Hover_fAir_anm.glb"),
+        (name: "broom_mount_run",    file: "anim_Hu_Broom_Mount_Fly_fJog_anm.glb"),
+        (name: "broom_land",         file: "anim_Hu_Broom_Mount_Hover_Land_anm.glb"),
+        (name: "broom_dismount",     file: "anim_Hu_Broom_NoStirrups_Dismount_anm.glb"),
+        (name: "broom_dismount_air", file: "anim_Hu_Broom_Dismount_JumpAir_anm.glb"),
+        // Landings by touchdown speed, landing on the run, the sprinting jump.
+        (name: "land_med",    file: "anim_Hu_BM_Land_Med_v2_anm.glb"),
+        (name: "land_hard",   file: "anim_Hu_BM_Land_Hard_v2_anm.glb"),
+        (name: "land_run",    file: "anim_Hu_BM_Land_2Jog_v4_anm.glb"),
+        (name: "land_sprint", file: "anim_Hu_BM_Land_2Sprint_v2_anm.glb"),
+        (name: "jump_sprint", file: "anim_Hu_BM_Jump_Sprint_LU_anm.glb"),
+        // rc95 traversal (shared::traversal): HL's step-up, climbs and vault; the body moves by the
+        // shared curve, so the clips' root travel is stripped.
+        (name: "trav_stepup",     file: "anim_Hu_Climb__5m_LF_Jog_anm.glb", root_motion: StripAll),
+        (name: "trav_climb",      file: "anim_Hu_Climb_1m_LF_anm.glb",      root_motion: StripAll),
+        (name: "trav_climb_high", file: "anim_Hu_Climb_3m_LF_anm.glb",      root_motion: StripAll),
+        (name: "trav_vault",      file: "anim_Hu_Vault_1m_LF_anm.glb",      root_motion: StripAll),
+        // Wading: HL's Hu_BM_MoveLoopWithWadingFwd_Blendspace plays this at full wading.
+        (name: "water_walk",  file: "anim_Hu_BM_Water_Walk_Loop_Fwd_anm.glb", looping: true),
+        // Door push (Hu_Door_Push_Open_{Lft,Rht}: ABL_OpenDoor{Left,Right}Hand's partial-body push).
+        (name: "door_push_l", file: "anim_Hu_Door_Push_Open_Lft_anm.glb", root_motion: StripAll),
+        (name: "door_push_r", file: "anim_Hu_Door_Push_Open_Rht_anm.glb", root_motion: StripAll),
+        // Mount / dismount (paired with the creature's <KIND>_BM_Mount_To_Standing /
+        // Dismount_From_Standing around one shared root: root motion kept, so the rider climbs
+        // on / steps off by animation) and the graphorn's charging ram.
+        (name: "hipp_mount",    file: "anim_Hu_Ride_HIPP_Mount_To_Standing_anm.glb",      root_motion: Keep),
+        (name: "hipp_dismount", file: "anim_Hu_Ride_HIPP_Dismount_From_Standing_anm.glb", root_motion: Keep),
+        (name: "thes_mount",    file: "anim_Hu_Ride_Thes_Mount_To_Standing_anm.glb",      root_motion: Keep),
+        (name: "thes_dismount", file: "anim_Hu_Ride_Thes_Dismount_From_Standing_anm.glb", root_motion: Keep),
+        (name: "grap_mount",    file: "anim_Hu_Ride_Grap_Mount_To_Standing_anm.glb",      root_motion: Keep),
+        (name: "grap_dismount", file: "anim_Hu_Ride_Grap_Dismount_From_Standing_anm.glb", root_motion: Keep),
+        (name: "grap_charge",   file: "anim_Hu_Ride_Grap_Charging_Attack_anm.glb", looping: true),
+        // Idle fidgets (anim::runtime::idle_fidgets): HL's LF idle breaks, which start and end in
+        // the `idle` stance (Hu_BM_LF_Idle): weight shifts, a breath, glances, a shoulder roll.
+        (name: "fidget_1", file: "anim_Hu_BM_IdleBreak_LF_Adjust_Weight_v1_anm.glb"),
+        (name: "fidget_2", file: "anim_Hu_BM_IdleBreak_LF_Adjust_Weight_v2_anm.glb"),
+        (name: "fidget_3", file: "anim_Hu_BM_IdleBreak_LF_DeepBreath_anm.glb"),
+        (name: "fidget_4", file: "anim_Hu_BM_IdleBreak_LF_Look_LR_Sbtl_v1_anm.glb"),
+        (name: "fidget_5", file: "anim_Hu_BM_IdleBreak_LF_Look_LR_Interest_anm.glb"),
+        (name: "fidget_6", file: "anim_Hu_BM_IdleBreak_LF_Adjust_Shldrs_anm.glb"),
+        (name: "fidget_7", file: "anim_Hu_BM_IdleBreak_LF_BrushArm_anm.glb"),
+        // Player social actions (crate::social, shared::social): HL's own clips, every one on
+        // Biped_Skeleton (checked with `openhl assets skel`). Emotes: the SocialExtras "Avatar" clips
+        // (made for the player), station cheer / clap / laugh, the world-event bow / dance /
+        // fireworks celebration, the combat taunt.
+        (name: "emote_wave",      file: "anim_HUM_STN_SOC_Ghost_Wave_Avatar_R_v02_anm.glb"),
+        (name: "emote_cheer",     file: "anim_Stu_STN_Stand_Cheer_v01_anm.glb"),
+        (name: "emote_clap",      file: "anim_HUF_STN_STND_FS_Cheering_Low_Clap_v01_anm.glb"),
+        (name: "emote_bow",       file: "anim_GhostM_WEA_Stand_Bow01_anm.glb"),
+        (name: "emote_laugh",     file: "anim_Stu_STN_Stnd_Laugh_v01_anm.glb"),
+        (name: "emote_salute",    file: "anim_HUM_STN_SOC_Ghost_LazySalute_Avatar_anm.glb"),
+        (name: "emote_greet",     file: "anim_HUM_STN_SOC_Ghost_RespectGreet_Avatar_anm.glb"),
+        (name: "emote_celebrate", file: "anim_Hu_WE_Fireworks_Crowd_01_Celebrate_anm.glb"),
+        (name: "emote_taunt",     file: "anim_Hu_Cmbt_Taunt_Challenge_anm.glb"),
+        (name: "emote_dance",     file: "anim_GhostM_WEA_Stand_Dance_anm.glb"),
+        // Interaction clips everyone sees: HL's loot chest open, pick-up and open-object (levers,
+        // Merlin trial pulleys).
+        (name: "interact_chest",  file: "anim_Hu_BM_Loot_OpenChestW2hands_LF_anm.glb"),
+        (name: "interact_pickup", file: "anim_Hu_BM_Loot_PickUp_anm.glb"),
+        (name: "interact_lever",  file: "anim_Hu_BM_Loot_OpenObject_Open_anm.glb"),
+        // A seated player's idle (held once `sit_enter` has played): HL's plain bench idle.
+        (name: "sit_player_idle", file: "anim_HU_STN_SIT_Bench_Idle_ANM.glb", looping: true),
+    ],
+
+    // M6: overlays layered over the state machine (crate::anim::AnimOverlay).
+    // Upper = spine and up (legs keep the locomotion); Full = all but the face.
+    upper_body_root: Some("Spine"),
+    overlays: [
+        (name: "cast",       clip: "cast_light",    body: Upper, speed: 1.3, blend_in: 0.06, blend_out: 0.3, end: Some(1.3)),
+        (name: "cast_heavy", clip: "cast_heavy",    body: Upper, speed: 1.2, blend_in: 0.08, blend_out: 0.35, end: Some(1.5)),
+        (name: "protego",    clip: "protego_start", body: Upper, blend_in: 0.05, then: Some("protego_hold")),
+        (name: "protego_hold", clip: "protego_loop", body: Upper, blend_in: 0.05),
+        (name: "hit",        clip: "hit_fwd",       body: Full,  blend_in: 0.04, blend_out: 0.2),
+        // Per-spell casts / reactions (net::combat picks `cast_<spell>|cast…`, `hit_<kind>|hit`).
+        (name: "cast_hvy_spin",   clip: "cast_hvy_spin",       body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_expelli",    clip: "cast_charge_expelli", body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_depulso",    clip: "cast_charge_depulso", body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_expulso",    clip: "cast_charge_expulso", body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_diffindo",   clip: "cast_diffindo_swipe", body: Upper, blend_in: 0.05, blend_out: 0.3),
+        (name: "cast_flipendo",   clip: "cast_flipendo_fwd",   body: Upper, blend_in: 0.05, blend_out: 0.3),
+        (name: "cast_disillusion", clip: "cast_disillusion",   body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_am_finisher", clip: "cast_am_finisher",   body: Full,  blend_in: 0.08, blend_out: 0.4),
+        (name: "hit_stumble",     clip: "rct_stumble",         body: Full,  blend_in: 0.04, blend_out: 0.25),
+        // HL's Knockdown_*_Start is the launch plus an open-ended falling tail (its root drops
+        // ~28 m over the clip's 2.6-3.3 s: HL's movement ignores root-motion Z and its Land state
+        // takes over at touchdown). We cut it where its own root curve comes back to the floor
+        // (Fwd 0.600 s, Bwd 0.584 s) and chain HL's Land / SplatHold, as HL does on landing.
+        (name: "hit_knockdown",   clip: "rct_knockdown",       body: Full,  blend_in: 0.04, blend_out: 0.35, end: Some(0.6), then: Some("hit_splat")),
+        (name: "hit_splat",       clip: "rct_splat",           body: Full,  blend_in: 0.04, blend_out: 0.35),
+        (name: "hit_levioso",     clip: "rct_levitate",        body: Full,  blend_in: 0.05, blend_out: 0.4),
+        (name: "hit_petrificus",  clip: "rct_petrificus",      body: Full,  blend_in: 0.04, blend_out: 0.4),
+        (name: "hit_accio",       clip: "rct_accio",           body: Full,  blend_in: 0.04, blend_out: 0.3),
+        (name: "hit_descendo",    clip: "rct_descendo",        body: Full,  blend_in: 0.03, blend_out: 0.35),
+        (name: "hit_frozen",      clip: "rct_stumble_frozen",  body: Full,  blend_in: 0.04, blend_out: 0.3),
+        // Spell gameplay: status holds (`net::status::status_hold`) and their ends. A held one-shot
+        // (`status_frozen`) freezes on its last frame: HL's Glacius ice holds the pose.
+        (name: "status_levitated",      clip: "rct_levitate",        body: Full, blend_in: 0.06, blend_out: 0.3, then: Some("status_levitated_loop")),
+        (name: "status_levitated_loop", clip: "rct_levitate_loop",   body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "status_levitate_land",  clip: "rct_levitate_land",   body: Full, blend_in: 0.08, blend_out: 0.35),
+        (name: "status_pulled",         clip: "rct_accio",           body: Full, blend_in: 0.04, blend_out: 0.25, then: Some("status_pulled_loop")),
+        (name: "status_pulled_loop",    clip: "rct_accio_loop",      body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "status_pulled_land",    clip: "rct_accio_splat",     body: Full, blend_in: 0.05, blend_out: 0.3),
+        (name: "status_slammed",        clip: "rct_descendo",        body: Full, blend_in: 0.03, blend_out: 0.3, then: Some("status_slammed_loop")),
+        (name: "status_slammed_loop",   clip: "rct_descendo_loop",   body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "status_slammed_end",    clip: "rct_descendo_end",    body: Full, blend_in: 0.08, blend_out: 0.35),
+        (name: "status_petrified",      clip: "rct_petrificus",      body: Full, blend_in: 0.04, blend_out: 0.3, then: Some("status_petrified_loop")),
+        (name: "status_petrified_loop", clip: "rct_petrif_loop",     body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "status_petrified_end",  clip: "rct_petrif_end",      body: Full, blend_in: 0.06, blend_out: 0.35),
+        (name: "status_frozen",         clip: "rct_stumble_frozen",  body: Full, blend_in: 0.04, blend_out: 0.2),
+        (name: "status_frozen_end",     clip: "rct_frozen_shakeoff", body: Full, blend_in: 0.05, blend_out: 0.3),
+        (name: "status_tortured",       clip: "rct_writhe",          body: Full, blend_in: 0.1, blend_out: 0.3),
+        (name: "status_tortured_end",   clip: "rct_crucio_end",      body: Full, blend_in: 0.1, blend_out: 0.35),
+        (name: "status_disarmed",       clip: "rct_disarmed",        body: Full, blend_in: 0.04, blend_out: 0.3),
+        (name: "status_sent",           clip: "rct_send_loop",       body: Full, blend_in: 0.04, blend_out: 0.2),
+        (name: "status_sent_land",      clip: "rct_send_splat",      body: Full, blend_in: 0.05, blend_out: 0.3, then: Some("status_sent_getup")),
+        (name: "status_sent_getup",     clip: "rct_send_getup",      body: Full, blend_in: 0.1, blend_out: 0.35),
+        (name: "status_flipped",        clip: "rct_flip",            body: Full, blend_in: 0.04, blend_out: 0.3),
+        (name: "status_dead",           clip: "rct_death",           body: Full, blend_in: 0.06, blend_out: 0.4),
+        // Combat feel: Basic Cast chain, Protego counter (HL's retaliation spin) and parry.
+        (name: "cast_l2",        clip: "cast_light_2",   body: Upper, speed: 1.3, blend_in: 0.05, blend_out: 0.3, end: Some(1.3)),
+        (name: "cast_l3",        clip: "cast_light_3",   body: Upper, speed: 1.3, blend_in: 0.05, blend_out: 0.3, end: Some(1.3)),
+        (name: "cast_finisher",  clip: "cast_light_fin", body: Upper, speed: 1.2, blend_in: 0.05, blend_out: 0.35),
+        (name: "cast_counter",   clip: "cast_hvy_spin",  body: Upper, speed: 1.2, blend_in: 0.05, blend_out: 0.3),
+        (name: "protego_parry",  clip: "protego_parry_hvy", body: Upper, blend_in: 0.04, blend_out: 0.3),
+        // Spell feel G4 / G14: caster impact clips and utility casts (net::combat `CasterOverlay`).
+        (name: "caster_accio_pull",    clip: "cast_accio_pull_clip", body: Upper, blend_in: 0.05, blend_out: 0.3),
+        (name: "caster_descendo_slam", clip: "cast_slam_down_clip",  body: Upper, blend_in: 0.04, blend_out: 0.3),
+        (name: "cast_lumos",   clip: "cast_lumos_clip",   body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_reparo",  clip: "cast_reparo_clip",  body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_vanish",  clip: "cast_vanish_clip",  body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_conjure", clip: "cast_conjure_clip", body: Upper, blend_in: 0.06, blend_out: 0.3),
+        (name: "cast_revelio", clip: "cast_revelio_clip", body: Upper, blend_in: 0.06, blend_out: 0.3),
+        // The roll's first 0.8 s (HL's `DodgeFinished` 0.648 s at 1.03×) over the dash.
+        (name: "roll_f", clip: "roll_fwd", body: Full, speed: 1.03, blend_in: 0.04, blend_out: 0.25, end: Some(0.85)),
+        (name: "roll_l", clip: "roll_lft", body: Full, speed: 1.03, blend_in: 0.04, blend_out: 0.25, end: Some(0.85)),
+        (name: "roll_r", clip: "roll_rht", body: Full, speed: 1.03, blend_in: 0.04, blend_out: 0.25, end: Some(0.85)),
+        (name: "dodge_l",    clip: "dodge_l",       body: Full,  speed: 1.6, blend_in: 0.04, blend_out: 0.2, end: Some(0.8)),
+        (name: "dodge_r",    clip: "dodge_r",       body: Full,  speed: 1.8, blend_in: 0.04, blend_out: 0.2, end: Some(1.0)),
+        // Enemy AI (`shared::enemy::special_overlay`): a dark wizard's apparate and counters.
+        (name: "apparate_out", clip: "dw_apparate_out", body: Full, blend_in: 0.05, blend_out: 0.15),
+        (name: "apparate_in",  clip: "dw_apparate_in",  body: Full, blend_in: 0.02, blend_out: 0.3),
+        (name: "counter_l",    clip: "dw_counter_l",    body: Full, blend_in: 0.04, blend_out: 0.3),
+        (name: "counter_r",    clip: "dw_counter_r",    body: Full, blend_in: 0.04, blend_out: 0.3),
+        (name: "counter_fwd",  clip: "dw_counter_fwd",  body: Full, blend_in: 0.05, blend_out: 0.3),
+        (name: "ko",         clip: "knockdown",     body: Full,  blend_in: 0.08, blend_out: 0.3, end: Some(0.584), then: Some("ko_hold")),
+        (name: "ko_hold",    clip: "knocked_out",   body: Full,  blend_in: 0.05, blend_out: 0.4),
+        // Potions & plants (gathering::ui::drink_cues): every player's drink / throw.
+        (name: "drink",       clip: "drink",       body: Upper, blend_in: 0.1, blend_out: 0.3),
+        (name: "drink_throw", clip: "drink_throw", body: Upper, blend_in: 0.1, blend_out: 0.3),
+        // Floo fast travel (`client::floo::travel::watch_fx`): departure plays `floo_enter` once,
+        // then chains into the `floo_idle` loop for however long the server's two-phase hold
+        // lasts (`then`, the same pattern `ko` -> `ko_hold` uses); arrival overwrites whichever of
+        // those is still playing with `floo_exit`, which then falls back to locomotion like `hit`.
+        (name: "floo_enter", clip: "floo_enter", body: Full, blend_in: 0.1,  blend_out: 0.2, then: Some("floo_idle")),
+        (name: "floo_idle",  clip: "floo_idle",  body: Full, blend_in: 0.1,  blend_out: 0.2),
+        (name: "floo_exit",  clip: "floo_exit",  body: Full, blend_in: 0.05, blend_out: 0.3),
+        // Door push (crate::traverse): HL plays it at 0.72 when jogging, 0.133 s blend in.
+        (name: "door_push_l", clip: "door_push_l", body: Upper, speed: 0.72, blend_in: 0.133, blend_out: 0.3),
+        (name: "door_push_r", clip: "door_push_r", body: Upper, speed: 0.72, blend_in: 0.133, blend_out: 0.3),
+        // Idle fidgets: played now and then while standing idle with nothing else layered.
+        (name: "idle_fidget_1", clip: "fidget_1", body: Full, blend_in: 0.35, blend_out: 0.45),
+        (name: "idle_fidget_2", clip: "fidget_2", body: Full, blend_in: 0.35, blend_out: 0.45),
+        (name: "idle_fidget_3", clip: "fidget_3", body: Full, blend_in: 0.35, blend_out: 0.45),
+        (name: "idle_fidget_4", clip: "fidget_4", body: Full, blend_in: 0.35, blend_out: 0.45),
+        (name: "idle_fidget_5", clip: "fidget_5", body: Full, blend_in: 0.35, blend_out: 0.45),
+        (name: "idle_fidget_6", clip: "fidget_6", body: Full, blend_in: 0.35, blend_out: 0.45),
+        (name: "idle_fidget_7", clip: "fidget_7", body: Full, blend_in: 0.35, blend_out: 0.45),
+        // Player social actions (crate::social): one-shot emotes and interaction clips (moving cuts
+        // `emote_*` / `interact_*`, anim::runtime::idle_fidgets); long station loops end early.
+        (name: "emote_wave",      clip: "emote_wave",      body: Full, blend_in: 0.2, blend_out: 0.35),
+        (name: "emote_cheer",     clip: "emote_cheer",     body: Full, blend_in: 0.25, blend_out: 0.4, end: Some(5.0)),
+        (name: "emote_clap",      clip: "emote_clap",      body: Full, blend_in: 0.25, blend_out: 0.4, end: Some(5.0)),
+        (name: "emote_bow",       clip: "emote_bow",       body: Full, blend_in: 0.2, blend_out: 0.35),
+        (name: "emote_laugh",     clip: "emote_laugh",     body: Full, blend_in: 0.25, blend_out: 0.4, end: Some(5.0)),
+        (name: "emote_salute",    clip: "emote_salute",    body: Full, blend_in: 0.2, blend_out: 0.35),
+        (name: "emote_greet",     clip: "emote_greet",     body: Full, blend_in: 0.2, blend_out: 0.35),
+        (name: "emote_celebrate", clip: "emote_celebrate", body: Full, blend_in: 0.25, blend_out: 0.4, end: Some(6.0)),
+        (name: "emote_taunt",     clip: "emote_taunt",     body: Full, blend_in: 0.2, blend_out: 0.35),
+        (name: "emote_dance",     clip: "emote_dance",     body: Full, blend_in: 0.3, blend_out: 0.45, end: Some(12.0)),
+        (name: "interact_chest",  clip: "interact_chest",  body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "interact_pickup", clip: "interact_pickup", body: Full, blend_in: 0.12, blend_out: 0.3),
+        (name: "interact_lever",  clip: "interact_lever",  body: Full, blend_in: 0.15, blend_out: 0.3),
+        // Held while a player sits (crate::social::sit_holds), over the SitLoop state.
+        (name: "sit_player_idle", clip: "sit_player_idle", body: Full, blend_in: 0.5, blend_out: 0.3),
+    ],
+
+    initial: "Locomotion",
+    states: [
+        // Blend points are the controller's speeds (M2 §3: HL's own numbers).
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.56), ("jog", 4.5), ("sprint", 5.8)],
+            sync: true,
+            max_rate: Some(1.6),
+        )),
+        (name: "JumpStart", motion: Clip("jump")),
+        (name: "Fall",      motion: Clip("fall")),
+        (name: "Land",      motion: Clip("land")),
+        // Traversal polish: sprint jump, landings by touchdown speed / on the run, wading.
+        (name: "JumpSprint", motion: Clip("jump_sprint")),
+        (name: "LandMed",    motion: Clip("land_med")),
+        (name: "LandHard",   motion: Clip("land_hard")),
+        (name: "LandRun",    motion: Clip("land_run")),
+        (name: "LandSprint", motion: Clip("land_sprint")),
+        (name: "TravStepUp",    motion: Clip("trav_stepup")),
+        (name: "TravClimb",     motion: Clip("trav_climb")),
+        (name: "TravClimbHigh", motion: Clip("trav_climb_high")),
+        (name: "TravVault",     motion: Clip("trav_vault")),
+        (name: "Wade", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("water_walk", 1.09)],
+            sync: true,
+            max_rate: Some(1.4),
+        )),
+        // Broom: mount from the air / at a run, touchdown + step off, jump off high up.
+        (name: "BroomMountAir",    motion: Clip("broom_mount_air")),
+        (name: "BroomMountRun",    motion: Clip("broom_mount_run")),
+        (name: "BroomLand",        motion: Clip("broom_land")),
+        (name: "BroomDismount",    motion: Clip("broom_dismount")),
+        (name: "BroomDismountAir", motion: Clip("broom_dismount_air")),
+        // Mounts: climb on / step off per kind, the graphorn's ram.
+        (name: "RideMountHipp",    motion: Clip("hipp_mount")),
+        (name: "RideDismountHipp", motion: Clip("hipp_dismount")),
+        (name: "RideMountThes",    motion: Clip("thes_mount")),
+        (name: "RideDismountThes", motion: Clip("thes_dismount")),
+        (name: "RideMountGrap",    motion: Clip("grap_mount")),
+        (name: "RideDismountGrap", motion: Clip("grap_dismount")),
+        (name: "RideChargeGrap",   motion: Clip("grap_charge")),
+        // M3b broom: mount clip, then a speed blend (hover 0 / hover-forward 7 /
+        // passive 15 / turbo 28 m/s: HL's broom gait top speeds).
+        (name: "BroomMount", motion: Clip("broom_mount")),
+        (name: "BroomFly",   motion: Blend1D(
+            param: Speed,
+            points: [("broom_hover", 0.0), ("broom_hover_fwd", 7.0), ("broom_fly", 15.0), ("broom_turbo", 28.0)],
+            sync: false,
+        )),
+        // M3b hippogriff rider: the same states and speed points as hippogriff.ron,
+        // so rider and mount stay in step.
+        (name: "RideGround", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("ride_idle", 0.0), ("ride_walk", 1.5), ("ride_trot", 3.6), ("ride_gallop", 11.34)],
+            sync: true,
+        )),
+        (name: "RideTakeoff", motion: Clip("ride_takeoff")),
+        (name: "RideFly", motion: Blend1D(
+            param: Speed,
+            points: [("ride_hover", 0.0), ("ride_fly", 12.0), ("ride_glide", 18.0)],
+            sync: false,
+        )),
+        (name: "RideLand", motion: Clip("ride_land")),
+        // M3b graphorn rider: ground-only, same speed points as graphorn.ron.
+        (name: "RideGroundGrap", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("grap_ride_idle", 0.0), ("grap_ride_walk", 2.5), ("grap_ride_trot", 4.9), ("grap_ride_gallop", 15.428)],
+            sync: true,
+        )),
+        // M3b thestral rider: the same states and speed points as thestral.ron.
+        (name: "RideGroundThes", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("thes_ride_idle", 0.0), ("thes_ride_walk", 1.5), ("thes_ride_trot", 3.6), ("thes_ride_gallop", 11.34)],
+            sync: true,
+        )),
+        (name: "RideTakeoffThes", motion: Clip("thes_ride_takeoff")),
+        (name: "RideFlyThes", motion: Blend1D(
+            param: Speed,
+            points: [("thes_ride_hover", 0.0), ("thes_ride_fly", 12.0), ("thes_ride_glide", 18.0)],
+            sync: false,
+        )),
+        (name: "RideLandThes", motion: Clip("thes_ride_land")),
+        // M4a NPC seats: sit down once, hold the loop, stand up once.
+        (name: "SitEnter", motion: Clip("sit_enter")),
+        (name: "SitLoop",  motion: Clip("sit_loop")),
+        (name: "SitExit",  motion: Clip("sit_exit")),
+        // M3b swim (rc94): idle 0 / slow 1.56 / fast 3.0 m/s, HL's two swim speeds (flight::HL_SWIM_*).
+        (name: "Swim", motion: Blend1D(
+            param: Speed,
+            points: [("swim_idle", 0.0), ("swim_slow", 1.56), ("swim_fwd", 3.0)],
+            sync: false,
+        )),
+    ],
+
+    transitions: [
+        // rc95 traversal: into the clip from anything on foot; back to walking when the phase ends.
+        (from: [], to: "TravStepUp",    when: [PhaseIs(StepUp)],    blend: 0.08),
+        (from: [], to: "TravClimb",     when: [PhaseIs(Climb)],     blend: 0.08),
+        (from: [], to: "TravClimbHigh", when: [PhaseIs(ClimbHigh)], blend: 0.08),
+        (from: [], to: "TravVault",     when: [PhaseIs(Vault)],     blend: 0.06),
+        (from: ["TravStepUp", "TravClimb", "TravClimbHigh"], to: "Locomotion", when: [PhaseIs(None), Grounded], blend: 0.2),
+        (from: ["TravVault"], to: "Locomotion", when: [PhaseIs(None), Grounded], blend: 0.2),
+        (from: ["TravStepUp", "TravClimb", "TravClimbHigh", "TravVault"], to: "Fall", when: [PhaseIs(None), Airborne], blend: 0.15),
+        // Traversal polish (first match wins, so these come before the generic rules below).
+        // Mounting: the climb-on clip, then the ride (the phase roots the body meanwhile).
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "RideMountHipp", when: [Mounted, MountIs(Hippogriff), PhaseIs(Mount)], blend: 0.12),
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "RideMountThes", when: [Mounted, MountIs(Thestral), PhaseIs(Mount)], blend: 0.12),
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "RideMountGrap", when: [Mounted, MountIs(Graphorn), PhaseIs(Mount)], blend: 0.12),
+        (from: ["RideMountHipp"], to: "RideGround", when: [Mounted, MountIs(Hippogriff), TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["RideMountThes"], to: "RideGroundThes", when: [Mounted, MountIs(Thestral), TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["RideMountGrap"], to: "RideGroundGrap", when: [Mounted, MountIs(Graphorn), TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["RideMountHipp", "RideMountThes", "RideMountGrap"], to: "Locomotion", when: [OnFoot, Grounded, PhaseIs(None)], blend: 0.25),
+        // Dismounting (the mode is already Ground; the creature walks off on its own clip).
+        (from: ["RideGround", "RideLand", "RideMountHipp"], to: "RideDismountHipp", when: [OnFoot, MountIs(Hippogriff), PhaseIs(Dismount)], blend: 0.1),
+        (from: ["RideGroundThes", "RideLandThes", "RideMountThes"], to: "RideDismountThes", when: [OnFoot, MountIs(Thestral), PhaseIs(Dismount)], blend: 0.1),
+        (from: ["RideGroundGrap", "RideChargeGrap", "RideMountGrap"], to: "RideDismountGrap", when: [OnFoot, MountIs(Graphorn), PhaseIs(Dismount)], blend: 0.1),
+        (from: ["RideDismountHipp", "RideDismountThes", "RideDismountGrap"], to: "Locomotion", when: [OnFoot, TimeRemainingBelow(0.2)], blend: 0.25),
+        (from: ["RideDismountHipp", "RideDismountThes", "RideDismountGrap"], to: "Locomotion", when: [OnFoot, PhaseIs(None), GroundSpeedAbove(0.5)], blend: 0.25),
+        // The graphorn's charging ram.
+        (from: ["RideGroundGrap"], to: "RideChargeGrap", when: [Mounted, MountIs(Graphorn), PhaseIs(Charge)], blend: 0.1),
+        (from: ["RideChargeGrap"], to: "RideGroundGrap", when: [Mounted, MountIs(Graphorn), PhaseIs(None)], blend: 0.2),
+        (from: ["RideChargeGrap"], to: "Locomotion", when: [OnFoot, Grounded, PhaseIs(None)], blend: 0.25),
+        // Broom: mount from a jump / fall, mount at a run, touchdown and step off, jump off.
+        (from: ["JumpStart", "JumpSprint", "Fall"], to: "BroomMountAir", when: [OnBroom], blend: 0.1),
+        (from: ["Locomotion", "LandRun", "LandSprint"], to: "BroomMountRun", when: [OnBroom, GroundSpeedAbove(2.5)], blend: 0.12),
+        (from: ["BroomMountAir", "BroomMountRun"], to: "BroomFly", when: [OnBroom, TimeRemainingBelow(0.2)], blend: 0.2),
+        (from: ["BroomMount", "BroomFly", "BroomMountAir", "BroomMountRun"], to: "BroomLand", when: [OnFoot, PhaseIs(BroomLand)], blend: 0.15),
+        (from: ["BroomLand"], to: "BroomDismount", when: [OnFoot, TimeRemainingBelow(0.25)], blend: 0.2),
+        (from: ["BroomLand", "BroomDismount"], to: "Locomotion", when: [OnFoot, PhaseIs(None), GroundSpeedAbove(0.5), StateTimeAbove(0.2)], blend: 0.25),
+        (from: ["BroomDismount"], to: "Locomotion", when: [OnFoot, TimeRemainingBelow(0.3)], blend: 0.3),
+        (from: ["BroomMount", "BroomFly", "BroomMountAir", "BroomMountRun"], to: "BroomDismountAir", when: [OnFoot, Airborne], blend: 0.1),
+        (from: ["BroomDismountAir"], to: "Fall", when: [Airborne, TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["BroomDismountAir"], to: "Land", when: [Grounded], blend: 0.1),
+        (from: ["BroomMountAir", "BroomMountRun"], to: "Locomotion", when: [OnFoot, Grounded], blend: 0.25),
+        // Wading in and out (HL's wading blendspace at full depth plays the water walk).
+        (from: ["Locomotion"], to: "Wade", when: [OnFoot, Grounded, WadingAbove(0.5)], blend: 0.3),
+        (from: ["Wade"], to: "Locomotion", when: [WadingBelow(0.4)], blend: 0.3),
+        // Sprint jump, then landings by touchdown speed and on the run.
+        (from: ["Locomotion", "Land", "LandRun", "LandSprint"], to: "JumpSprint", when: [Airborne, VerticalSpeedAbove(0.5), GroundSpeedAbove(5.0)], blend: 0.1),
+        (from: ["JumpSprint"], to: "Fall", when: [Airborne, VerticalSpeedBelow(-3.0)], blend: 0.35),
+        (from: ["JumpStart", "JumpSprint", "Fall"], to: "LandHard", when: [Grounded, LandImpactAbove(13.0)], blend: 0.06),
+        (from: ["JumpStart", "JumpSprint", "Fall"], to: "LandMed", when: [Grounded, LandImpactAbove(8.0)], blend: 0.08),
+        (from: ["JumpStart", "JumpSprint", "Fall"], to: "LandSprint", when: [Grounded, GroundSpeedAbove(5.0)], blend: 0.08),
+        (from: ["JumpStart", "JumpSprint", "Fall"], to: "LandRun", when: [Grounded, GroundSpeedAbove(2.5)], blend: 0.08),
+        (from: ["LandHard"], to: "Locomotion", when: [PhaseIs(None), GroundSpeedAbove(0.5), StateTimeAbove(1.0)], blend: 0.3),
+        (from: ["LandHard"], to: "Locomotion", when: [TimeRemainingBelow(0.3)], blend: 0.3),
+        (from: ["LandMed"], to: "Locomotion", when: [GroundSpeedAbove(0.5), StateTimeAbove(0.25)], blend: 0.25),
+        (from: ["LandMed", "LandRun", "LandSprint"], to: "Locomotion", when: [TimeRemainingBelow(0.25)], blend: 0.25),
+        (from: ["LandRun", "LandSprint"], to: "Fall", when: [Airborne, VerticalSpeedBelow(-2.0)], blend: 0.3),
+        // M3b hippogriff (while mounted only rules naming Mounted / MountFlying apply;
+        // MountIs(Hippogriff) keeps a graphorn/thestral ride out of these rider clips).
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "RideGround", when: [Mounted, MountIs(Hippogriff)], blend: 0.2),
+        (from: ["RideGround", "RideLand"], to: "RideTakeoff", when: [MountFlying, MountIs(Hippogriff)], blend: 0.2),
+        (from: ["RideTakeoff"], to: "RideFly", when: [MountFlying, MountIs(Hippogriff), TimeRemainingBelow(0.3)], blend: 0.3),
+        (from: ["RideTakeoff", "RideFly"], to: "RideLand", when: [Mounted, MountIs(Hippogriff), Grounded], blend: 0.2),
+        (from: ["RideLand"], to: "RideGround", when: [Mounted, MountIs(Hippogriff), TimeRemainingBelow(0.4)], blend: 0.4),
+        (from: ["RideGround", "RideTakeoff", "RideFly", "RideLand"], to: "Locomotion", when: [OnFoot, Grounded], blend: 0.25),
+        (from: ["RideGround", "RideTakeoff", "RideFly", "RideLand"], to: "Fall", when: [OnFoot, Airborne], blend: 0.25),
+        // M3b graphorn: ground-only, so there is no flying transition for it at all.
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "RideGroundGrap", when: [Mounted, MountIs(Graphorn)], blend: 0.2),
+        (from: ["RideGroundGrap"], to: "Locomotion", when: [OnFoot, Grounded], blend: 0.25),
+        (from: ["RideGroundGrap"], to: "Fall", when: [OnFoot, Airborne], blend: 0.25),
+        // M3b thestral: the same shape as the hippogriff's rules, gated to its own kind.
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "RideGroundThes", when: [Mounted, MountIs(Thestral)], blend: 0.2),
+        (from: ["RideGroundThes", "RideLandThes"], to: "RideTakeoffThes", when: [MountFlying, MountIs(Thestral)], blend: 0.2),
+        (from: ["RideTakeoffThes"], to: "RideFlyThes", when: [MountFlying, MountIs(Thestral), TimeRemainingBelow(0.3)], blend: 0.3),
+        (from: ["RideTakeoffThes", "RideFlyThes"], to: "RideLandThes", when: [Mounted, MountIs(Thestral), Grounded], blend: 0.2),
+        (from: ["RideLandThes"], to: "RideGroundThes", when: [Mounted, MountIs(Thestral), TimeRemainingBelow(0.4)], blend: 0.4),
+        (from: ["RideGroundThes", "RideTakeoffThes", "RideFlyThes", "RideLandThes"], to: "Locomotion", when: [OnFoot, Grounded], blend: 0.25),
+        (from: ["RideGroundThes", "RideTakeoffThes", "RideFlyThes", "RideLandThes"], to: "Fall", when: [OnFoot, Airborne], blend: 0.25),
+        // M4a NPC seats: enter → loop (once the enter clip is nearly done) → exit (the
+        // moment the seat is given up) → back to locomotion (once exit finishes).
+        (from: ["Locomotion"], to: "SitEnter", when: [Seated], blend: 0.15),
+        (from: ["SitEnter"], to: "SitLoop", when: [Seated, TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["SitEnter", "SitLoop"], to: "SitExit", when: [Standing], blend: 0.15),
+        (from: ["SitExit"], to: "Locomotion", when: [Standing, TimeRemainingBelow(0.15)], blend: 0.25),
+        // M3b swim: server-driven (`Swimming` == `Locomotion::mode` is `Swim`), so the
+        // gate lets it interrupt anything on foot; leaving reuses the OnFoot exits.
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "Swim", when: [Swimming], blend: 0.3),
+        (from: ["Swim"], to: "Locomotion", when: [OnFoot, Grounded], blend: 0.3),
+        (from: ["Swim"], to: "Fall", when: [OnFoot, Airborne], blend: 0.3),
+        // M3b broom (while flying only rules naming OnBroom are considered).
+        (from: ["Locomotion", "JumpStart", "Fall", "Land", "Wade", "JumpSprint", "LandMed", "LandHard", "LandRun", "LandSprint"], to: "BroomMount", when: [OnBroom], blend: 0.12),
+        (from: ["BroomMount"], to: "BroomFly", when: [OnBroom, TimeRemainingBelow(0.2)], blend: 0.2),
+        (from: ["BroomMount", "BroomFly"], to: "Fall", when: [OnFoot, Airborne], blend: 0.25),
+        (from: ["BroomMount", "BroomFly"], to: "Locomotion", when: [OnFoot, Grounded], blend: 0.25),
+        // RC26 (render-134 F, owner "my animation didn't play for 15 s on my broom"): back on the
+        // broom during the touchdown / step-off / jump-off clips (a remount, or a server/rollback
+        // mode flip). Mid-flight only OnBroom rules are considered, and none left these states, so
+        // the rig held the dismount clip's last frame for the whole flight (SMOKEF: 10 s+).
+        (from: ["BroomLand", "BroomDismount"], to: "BroomMount", when: [OnBroom], blend: 0.12),
+        (from: ["BroomDismountAir"], to: "BroomMountAir", when: [OnBroom], blend: 0.1),
+        // Take-off.
+        (from: ["Locomotion", "Land"], to: "JumpStart", when: [Airborne, VerticalSpeedAbove(0.5)], blend: 0.12),
+        // Walked off a ledge.
+        (from: ["Locomotion", "Land"], to: "Fall", when: [Airborne, VerticalSpeedBelow(-2.0)], blend: 0.3),
+        // Past the apex, or the take-off clip ran out.
+        (from: ["JumpStart"], to: "Fall", when: [Airborne, VerticalSpeedBelow(0.0)], blend: 0.35),
+        (from: ["JumpStart"], to: "Fall", when: [Airborne, ClipFinished], blend: 0.3),
+        // Touch-down.
+        (from: ["JumpStart", "Fall"], to: "Land", when: [Grounded], blend: 0.08),
+        // Moving on after landing, or the landing finished.
+        (from: ["Land"], to: "Locomotion", when: [GroundSpeedAbove(0.5), StateTimeAbove(0.15)], blend: 0.25),
+        (from: ["Land"], to: "Locomotion", when: [TimeRemainingBelow(0.3)], blend: 0.3),
+    ],
+)

@@ -1,0 +1,27 @@
+// Ashwinder egg nest (HL `BP_AshwinderEgg_Nest_C`): HL's `Ashwinder_Eggs_*_anm` on
+// SK_Potion_AshwinderEggs_Master_Skeleton (natively decoded). Base loops Idle_A, the client layers
+// Idle_B..E at random and plays Collect when picked (gathering/living.rs).
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Environments/Forageables/AshwinderEggs/SK_Potion_AshwinderEggs_Master_Skeleton.SK_Potion_AshwinderEggs_Master_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/forage/ashwinder",
+    clips: [
+        (name: "idle_a", file: "Ashwinder_Eggs_Idle_A_anm.glb", looping: true),
+        (name: "idle_b", file: "Ashwinder_Eggs_Idle_B_anm.glb"),
+        (name: "idle_c", file: "Ashwinder_Eggs_Idle_C_anm.glb"),
+        (name: "idle_d", file: "Ashwinder_Eggs_Idle_D_anm.glb"),
+        (name: "idle_e", file: "Ashwinder_Eggs_Idle_E_anm.glb"),
+        (name: "collect", file: "Ashwinder_Eggs_Collect_anm.glb"),
+    ],
+    overlays: [
+        (name: "idle_b", clip: "idle_b", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_c", clip: "idle_c", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_d", clip: "idle_d", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_e", clip: "idle_e", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "collect", clip: "collect", body: Full, blend_in: 0.1, blend_out: 0.3),
+    ],
+    initial: "Idle",
+    states: [
+        (name: "Idle", motion: Clip("idle_a")),
+    ],
+)

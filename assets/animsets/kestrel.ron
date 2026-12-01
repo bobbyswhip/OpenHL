@@ -1,0 +1,22 @@
+// Kestrel (ambient wildlife; SK_Kestrel rides SK_Jobberknoll_Skeleton): HL's `JOBB_BM_*` clips, resolved natively
+// from the install by name. The server orbits them high above their area (`grounded` false = flying); wing-beats at
+// slow speeds, HL's glide loop once they cruise. Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Birds/Jobberknoll/SK_Jobberknoll_Skeleton.SK_Jobberknoll_Skeleton",
+    root_bone: "Root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/kestrel",
+    clips: [
+        (name: "stand", file: "JOBB_BM_Standing_anm.glb",       looping: true),
+        (name: "fly",   file: "JOBB_BM_Fly_Loop_anm.glb",       looping: true),
+        (name: "glide", file: "JOBB_BM_Fly_Glide_Loop_anm.glb", looping: true),
+    ],
+    initial: "Perch",
+    states: [
+        (name: "Perch", motion: Clip("stand")),
+        (name: "Fly", motion: Blend1D(param: Speed, points: [("fly", 0.0), ("glide", 6.0)], sync: false)),
+    ],
+    transitions: [
+        (from: ["Perch"], to: "Fly", when: [Airborne], blend: 0.3),
+        (from: ["Fly"], to: "Perch", when: [Grounded], blend: 0.3),
+    ],
+)

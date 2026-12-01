@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# First-party server plugins + the Rust plugin SDK (docs/design/plugins.md §19). A separate
+# workspace: plugins build for wasm32-wasip2 only (`.cargo/config.toml` here), never with the
+# game's host flags.
+[workspace]
+resolver = "3"
+members = ["openhl-plugin-sdk", "hello-world", "sdk-examples", "openhl-pvp-rules", "openhl-schedules"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+openhl-plugin-sdk = { path = "openhl-plugin-sdk" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"

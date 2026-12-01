@@ -1,0 +1,15 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.8",
+	"Category": "",
+	"Description": "OpenHL-rs binkhelper: fixed-purpose Bink 2 -> raw frames/PCM decoder (no content).",
+	"DisableEnginePluginsByDefault": true,
+	"Modules": [
+		{
+			"Name": "BinkHelper",
+			"Type": "Runtime",
+			"LoadingPhase": "Default"
+		}
+	],
+	"Plugins": []
+}

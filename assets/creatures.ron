@@ -1,0 +1,82 @@
+// M4b creature art (docs/design/M4b-enemies.md): what the client draws for a replicated
+// `shared::enemy::Creature` of each `kind` (the server picks kinds from HL's EnemyDefinition /
+// creature ids, enemies.rs / wildlife.rs). Names only: each mesh is HL's skeletal mesh of that
+// package name, decoded from the player's own install with its materials on first use
+// (crates/client/src/skel_native.rs, `props://`); nothing is exported or committed.
+//
+// - meshes: HL skeletal mesh package names, one per `Creature::variant` (clamped);
+// - animset: the `assets/animsets/<name>.ron` that drives it;
+// - bar_height: the enemy health bar's height above the feet (m);
+// - wand: carries HL's wand in SKT_RightHand (dark wizards);
+// - actions / taunt: overlays for the server's attack actions and alert (default `attack<N>` / `taunt`);
+// - lurk: overlay held while it lies in wait (`CS_LURK`; none = not drawn meanwhile).
+[
+    (kind: "darkwizard", meshes: ["SK_GenericDarkWizard_09", "SK_GenericDarkWizard_12", "SK_GenericDarkWizard_14"], animset: "biped", bar_height: 2.15, wand: true,
+        // The biped set has no creature attacks: a melee swing / spit plays the heavy cast, no taunt.
+        actions: ["cast_heavy", "cast"], taunt: Some("")),
+    // Named boss (docs/design/enemies.md §7): his own unique mesh, same biped rig/animset as the
+    // generic dark wizards.
+    (kind: "rookwood", meshes: ["SK_AM_DarkWizardCharacter_VictorRookwood_Master"], animset: "biped", bar_height: 2.15, wand: true,
+        actions: ["cast_heavy", "cast"], taunt: Some("")),
+    // HL's seven troll masters (all on Biped_Skeleton, each with its own materials), picked per HL id by
+    // the server (`enemies::troll_mesh`): 0 Forest, 1 Armored, 2 Armored_2, 3 Armored_3, 4 Death,
+    // 5 Mountain (also HL's Crate troll: `DA_Troll_Crate` dresses the Mountain master), 6 River.
+    (kind: "troll",  meshes: ["SK_Troll_Forest_CMB_Master", "SK_Troll_ArmoredTroll_CMB_Master", "SK_Troll_ArmoredTroll_2_Master", "SK_Troll_ArmoredTroll_3_Master", "SK_Troll_Death_CMB_Master", "SK_Troll_Mountain_CMB_Master", "SK_Troll_River_CMB_Master"], animset: "troll",  bar_height: 4.6),
+    (kind: "wolf",   meshes: ["SK_TimberWolf"],                    animset: "wolf",   bar_height: 1.5),
+    (kind: "spider", meshes: ["SK_Spider_Venomous_Biting_Master"], animset: "spider", bar_height: 1.6),
+    (kind: "acromantula", meshes: ["SK_Spider_Acromantula"], animset: "acromantula", bar_height: 2.4),
+    // HL's hatchlings (`SpiderVenomousBaby` / `SpiderWoodlouseBaby`): summoned by acromantulas, hatched
+    // from destroyed egg sacs (docs/design/enemies.md §17). The spider rig and set.
+    (kind: "spiderling", meshes: ["SK_Spider_Venomous_Hatchling_Master"], animset: "spider", bar_height: 0.8),
+    (kind: "inferi", meshes: ["SK_Inferi_Body01_Master", "SK_Inferi_Body02_Master", "SK_Inferi_Body03_Master", "SK_Inferi_Body04_Master", "SK_Inferi_Body05_Master", "SK_Inferi_Body06_Master"], animset: "inferi", bar_height: 2.1),
+    (kind: "dugbog", meshes: ["SK_Dugbog", "SK_CoastalSmallDugbog", "SK_MarshSmallDugbog"], animset: "dugbog", bar_height: 1.4, lurk: Some("hide")),
+    // Goblins (Ranrok's loyalists): each archetype is its own mesh + animset (enemies.rs `family`).
+    (kind: "goblin_melee",     meshes: ["SK_GOB_M_Melee_Master"],     animset: "goblin_melee",     bar_height: 1.9),
+    (kind: "goblin_assassin",  meshes: ["SK_GOB_M_Assassin_Master"],  animset: "goblin_assassin",  bar_height: 1.9),
+    (kind: "goblin_chieftain", meshes: ["SK_GOB_M_Chieftain_Master"], animset: "goblin_chieftain", bar_height: 2.0),
+    (kind: "goblin_mage",      meshes: ["SK_GOB_M_Mage_Master"],      animset: "goblin_mage",      bar_height: 1.9),
+    (kind: "goblin_sniper",    meshes: ["SK_GOB_M_Sniper_Master"],    animset: "goblin_sniper",    bar_height: 1.9),
+    (kind: "goblin_shielded",  meshes: ["SK_GOB_M_CMBH_Gringotts_Goblin_Guard_Master"], animset: "goblin_shielded", bar_height: 2.0),
+    // Named boss (docs/design/enemies.md §7): his own mesh and `Goblin_RanrakBoss/` anim subfolder.
+    (kind: "goblin_ranrok", meshes: ["SK_GOB_M_CMBH_Ranrak_Master"], animset: "goblin_ranrok", bar_height: 2.1),
+    // Pensieve / Tomb Protectors (docs/design/enemies.md §7): animated golem guardians.
+    (kind: "tombprotector_boss",   meshes: ["SK_GOL_Tomb_Protector"],       animset: "tombprotector_boss",  bar_height: 4.2),
+    (kind: "tombprotector_grunt",  meshes: ["SK_GOL_TombProtectorGrunt"],   animset: "tombprotector_grunt", bar_height: 2.2),
+    (kind: "tombprotector_minion", meshes: ["SK_GOL_TombProtectorGruntPlus"], animset: "tombprotector_grunt", bar_height: 2.6),
+    // Wildlife action 1 = HL's alert before it bolts (server wildlife.rs, 2026-10-15); 0 unused (no forage).
+    (kind: "deer",   meshes: ["SK_DeerStag", "SK_Doe"],        animset: "deer", actions: ["forage", "alert"]),
+    (kind: "rabbit", meshes: ["SK_Rabbit"],                        animset: "rabbit"),
+    (kind: "cat",    meshes: ["SK_GreyCat"],                       animset: "cat", actions: ["forage", "alert"]),
+    (kind: "owl",    meshes: ["SK_BarnOwl"],                       animset: "owl", actions: ["forage", "alert"]),
+    // Wild magical beasts at HL's dens (docs/design/potions-gathering.md, server beasts.rs);
+    // actions: 0 = HL's foraging idle, 1 = an aggressive species' alert stare.
+    (kind: "mooncalf",    meshes: ["SK_Mooncalf"],        animset: "mooncalf",        actions: ["forage", "alert"]),
+    (kind: "puffskein",   meshes: ["SK_Puffskein"],       animset: "puffskein",       actions: ["forage", "alert"]),
+    (kind: "kneazle",     meshes: ["SK_Kneazle"],         animset: "kneazle",         actions: ["forage", "alert"]),
+    (kind: "niffler",     meshes: ["SK_Niffler"],         animset: "niffler",         actions: ["forage", "alert"]),
+    (kind: "fwooper",     meshes: ["SK_Fwooper"],         animset: "fwooper",         actions: ["forage", "alert"]),
+    (kind: "jobberknoll", meshes: ["SK_Jobberknoll"],     animset: "jobberknoll",     actions: ["forage", "alert"]),
+    (kind: "diricawl",    meshes: ["SK_Diricawl"],        animset: "diricawl",        actions: ["forage", "alert"]),
+    (kind: "purpletoad",  meshes: ["SK_GiantPurpleToad"], animset: "purpletoad",      actions: ["forage", "alert"]),
+    (kind: "unicorn",     meshes: ["SK_Unicorn"],         animset: "unicorn",         actions: ["forage", "alert"]),
+    // The mounts' own rigs (M3b), wild: their ground gaits + idles only (no rider, no flight).
+    (kind: "hippogriff",  meshes: ["SK_Hippogriff"],      animset: "hippogriff_wild", actions: ["forage", "alert"]),
+    // A provoked adult Graphorn is an enemy of this same kind (server `enemies::graphorn_attacks`):
+    // actions 2-5 are its gores, charge and pounce; its taunt is HL's warning; bar over its back.
+    (kind: "graphorn",    meshes: ["SK_Graphorn"],        animset: "graphorn_wild",   bar_height: 2.6, actions: ["forage", "alert", "gore_a", "gore_b", "charge", "pounce"]),
+    (kind: "thestral",    meshes: ["SK_Thestral"],        animset: "thestral_wild",   actions: ["forage", "alert"]),
+    // The rest of HL's ambient species (AmbientCreatureDefinition; server wildlife.rs). Chicken and grouse
+    // share the diricawl's rig, the eagle the phoenix's, the kestrel the jobberknoll's. Action 0 = HL's grazing / eating clip.
+    (kind: "sheep",    meshes: ["SK_HighlandSheep"], animset: "sheep",    actions: ["forage"]),
+    (kind: "cow",      meshes: ["SK_ScottishCow"],   animset: "cow",      actions: ["forage"]),
+    (kind: "chicken",  meshes: ["SK_Chicken"],       animset: "diricawl", actions: ["forage"]),
+    (kind: "grouse",   meshes: ["SK_Grouse"],        animset: "diricawl", actions: ["forage"]),
+    (kind: "squirrel", meshes: ["SK_Squirrel"],      animset: "squirrel", actions: ["forage"]),
+    (kind: "rat",      meshes: ["SK_Rat"],           animset: "rat",      actions: ["forage"]),
+    (kind: "eagle",    meshes: ["SK_GoldenEagle"],   animset: "eagle"),
+    (kind: "kestrel",  meshes: ["SK_Kestrel"],       animset: "kestrel"),
+    // The Hogwarts Express (server train.rs): HL's train meshes on SK_TrainWhole_Skeleton, wheel clips from `Animation/Environment/WorldEvents/HogwartsExpress`.
+    (kind: "train_engine", meshes: ["SK_TrainEngine"], animset: "train_engine"),
+    (kind: "train_coal",   meshes: ["SK_TrainCoal"],   animset: "train_coal"),
+    (kind: "train_cart",   meshes: ["SK_TrainCart"],   animset: "train_cart"),
+]

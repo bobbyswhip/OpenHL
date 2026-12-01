@@ -1,0 +1,27 @@
+// Venomous Tentacula (HL `BP_Plant_VenomousTentacula_C`, its `SkeletalBody` = SK_VenomousTentacula_Stage4 playing
+// `Tentacula_Bush_Stance_anm` single-node): HL's own `Tentacula_Bush_*` clips on its Stage4 skeleton, natively
+// decoded from the install. The base state loops the stance; the client (`gathering/living.rs`) layers the
+// bites and the shake at random (the flowers on the sockets are separate meshes and are not drawn), and plays
+// the death clip when the plant is picked.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Plants/VenomousTentacula/SK_VenomousTentacula_Stage4_Skeleton.SK_VenomousTentacula_Stage4_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/forage/tentacula",
+    clips: [
+        (name: "idle_a", file: "Tentacula_Bush_Stance_anm.glb", looping: true),
+        (name: "bite_a", file: "Tentacula_Bush_Attack_Bite_A_anm.glb"),
+        (name: "bite_b", file: "Tentacula_Bush_Attack_Bite_B_anm.glb"),
+        (name: "shake", file: "Tentacula_Bush_Attack_Shake_A_anm.glb"),
+        (name: "collect", file: "Tentacula_Bush_Death_A_anm.glb"),
+    ],
+    overlays: [
+        (name: "bite_a", clip: "bite_a", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "bite_b", clip: "bite_b", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "shake", clip: "shake", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "collect", clip: "collect", body: Full, blend_in: 0.1, blend_out: 0.3),
+    ],
+    initial: "Idle",
+    states: [
+        (name: "Idle", motion: Clip("idle_a")),
+    ],
+)

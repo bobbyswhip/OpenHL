@@ -1,0 +1,65 @@
+// Thestral (M3b): ground gaits + flight, the same mount-component shape as the
+// hippogriff (research A.4: "BP_ThestralMountHandler... same component shape as
+// Hippogriff/Graphorn, one-for-one") and the same clip-catalog shape (THES_BM_*
+// mirrors HIPP_BM_* one-for-one, confirmed present via `openhl assets find Thestral`).
+// No thestral-specific speed numbers were found this session, so ground and flight
+// speeds reuse the hippogriff's confirmed HL numbers (crates/shared/src/flight.rs
+// MOUNT_WALK/TROT/GALLOP, MOUNT_HOVER/SLOW/FAST) — a known, documented approximation.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Horses/Thestral/SK_Thestral_Skeleton.SK_Thestral_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m3b/thestral",
+
+    clips: [
+        (name: "idle",    file: "THES_BM_Standing_anm.glb",               looping: true),
+        (name: "walk",    file: "THES_BM_Walk_anm.glb",                   looping: true),
+        (name: "trot",    file: "THES_BM_Trot_anm.glb",                   looping: true),
+        (name: "gallop",  file: "THES_BM_Gallop_anm.glb",                 looping: true),
+        (name: "takeoff", file: "THES_BM_Takeoff_From_Standing_Up_anm.glb"),
+        (name: "hover",   file: "THES_BM_Fly_Hover_Loop_anm.glb",         looping: true),
+        (name: "fly",     file: "THES_BM_Fly_Loop_anm.glb",               looping: true),
+        (name: "glide",   file: "THES_BM_Fly_Glide_Loop_anm.glb",         looping: true),
+        (name: "land",    file: "THES_BM_Fly_Landing_From_Hover_anm.glb"),
+        (name: "fall",    file: "THES_BM_Fall_Loop_anm.glb",              looping: true),
+        // Traversal polish: paired with the rider's Hu_Ride_*_Mount_To_Standing /
+        // Dismount_From_Standing around one shared root (root motion kept).
+        (name: "mount",    file: "THES_BM_Mount_To_Standing_anm.glb",      root_motion: Keep),
+        (name: "dismount", file: "THES_BM_Dismount_From_Standing_anm.glb", root_motion: Keep),
+    ],
+
+    initial: "Ground",
+    states: [
+        (name: "Ground", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.5133), ("trot", 3.63), ("gallop", 11.4375)],
+            sync: true,
+        )),
+        (name: "Takeoff", motion: Clip("takeoff")),
+        // Mounted flight: hover 3, slow 12, fast 18 m/s (hippogriff's numbers; see header).
+        (name: "Fly", motion: Blend1D(
+            param: Speed,
+            points: [("hover", 0.0), ("fly", 12.0), ("glide", 18.0)],
+            sync: false,
+        )),
+        (name: "Land", motion: Clip("land")),
+        (name: "Fall", motion: Clip("fall")),
+        (name: "Mount",    motion: Clip("mount")),
+        (name: "Dismount", motion: Clip("dismount")),
+    ],
+
+    transitions: [
+        // Traversal polish (before the generic rules: first match wins).
+        (from: ["Ground", "Fall", "Land", "Dismount"], to: "Mount", when: [PhaseIs(Mount)], blend: 0.1),
+        (from: ["Mount"], to: "Ground", when: [TimeRemainingBelow(0.15)], blend: 0.2),
+        (from: ["Ground", "Mount", "Land"], to: "Dismount", when: [PhaseIs(Dismount)], blend: 0.1),
+        (from: ["Ground", "Fall"], to: "Takeoff", when: [OnBroom], blend: 0.2),
+        (from: ["Takeoff"], to: "Fly", when: [OnBroom, TimeRemainingBelow(0.3)], blend: 0.3),
+        (from: ["Takeoff", "Fly"], to: "Land", when: [OnFoot, Grounded], blend: 0.2),
+        (from: ["Takeoff", "Fly"], to: "Fall", when: [OnFoot, Airborne], blend: 0.3),
+        (from: ["Ground"], to: "Fall", when: [Airborne, VerticalSpeedBelow(-3.0)], blend: 0.3),
+        (from: ["Fall"], to: "Ground", when: [Grounded], blend: 0.2),
+        (from: ["Land"], to: "Ground", when: [TimeRemainingBelow(0.4)], blend: 0.4),
+        (from: ["Land"], to: "Ground", when: [GroundSpeedAbove(1.0), StateTimeAbove(0.4)], blend: 0.3),
+    ],
+)

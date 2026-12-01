@@ -1,0 +1,35 @@
+// SFX ambience beds (docs/design/sfx.md item 2; rc84 rework): the world region -> HL's own 2D
+// ambience-bed event (`/Game/WWise/Events/...`), played with every layer, HL's level-volume
+// states, TimeOfDay and the Indoor / RainIntensity RTPCs (crates/client/src/sfx/ambience.rs).
+// Names only; no audio lives in the repo.
+//
+// - The castle (wings `hw_*`, interiors `hwi_*`, the meal sets): HL's castle bed, which
+//   SUB_Audio_Hogwarts' level script posts on the player. Its room tones key on the castle room
+//   state and fade in only indoors (HL's Indoor curve); outdoors one open-air layer plays.
+// - Hogsmeade (`hm_*`): SUB_Audio_Hogsmeade's village bed outdoors; the shops' own beds inside.
+// - Everywhere else on the Overland: HL's global bed.
+// `by_region` globs win over `by_kind`; a kind not listed falls back to `default`.
+#![enable(implicit_some)]
+(
+    by_region: [
+        (region: "hm_streamthreebroomsticksint*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_ThreeBroomsticks_Play"),
+        (region: "hm_streamhogsheadint*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_HogsHead_Play"),
+        (region: "hm_streamhoneydukes*int*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_HoneyDukes_Play"),
+        (region: "hm_streamhoneydukescellar", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_HoneyDukes_Play"),
+        (region: "hm_streamolivandersint*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_Ollivanders_Play"),
+        (region: "hm_streamzonkosint*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_Zonkos_Play"),
+        (region: "hm_streamdogweedint*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_Dogweed_Play"),
+        (region: "hm_streambeastint*", day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_Beast_Play"),
+        (region: "hw*", day: "/Game/WWise/Events/Ambience/Hogwarts/Amb_2D_Hogwarts_Lerp_Location_Loop_Start"),
+        (region: "sub_meal_*", day: "/Game/WWise/Events/Ambience/Hogwarts/Amb_2D_Hogwarts_Lerp_Location_Loop_Start"),
+    ],
+    by_kind: {
+        "castle_wing": (day: "/Game/WWise/Events/Ambience/Hogwarts/Amb_2D_Hogwarts_Lerp_Location_Loop_Start"),
+        "interior": (day: "/Game/WWise/Events/Ambience/Hogwarts/Amb_2D_Hogwarts_Lerp_Location_Loop_Start"),
+        "meal": (day: "/Game/WWise/Events/Ambience/Hogwarts/Amb_2D_Hogwarts_Lerp_Location_Loop_Start"),
+        "town": (day: "/Game/WWise/Events/Ambience/Hogsmeade/Amb_2D_Hogsmeade_Lerp_Location_Loop_Start"),
+        "town_interior": (day: "/Game/WWise/Events/AmbienceHogsmeade/Amb2D_Hogsmeade_Shop_Play"),
+        "overland_tile": (day: "/Game/WWise/Events/AmbienceOverland/Amb2D_Overland_Global_Play"),
+    },
+    default: Some("/Game/WWise/Events/AmbienceOverland/Amb2D_Overland_Global_Play"),
+)

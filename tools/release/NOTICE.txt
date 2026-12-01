@@ -1,0 +1,33 @@
+OpenHL - licences and notices
+
+This package contains only OpenHL's own programs and data files. It contains NO
+Hogwarts Legacy content: the game reads everything from your own installed copy
+of Hogwarts Legacy at runtime and keeps what it converts in its cache folder on
+your PC. Hogwarts Legacy is required and is not included.
+
+Hogwarts Legacy and all related names, characters and content are trademarks and
+property of their respective owners. OpenHL is a fan project, not affiliated with
+or endorsed by them.
+
+- THIRD_PARTY.md (in this folder): projects whose format knowledge OpenHL's readers
+  were written against, and the vendored ACL/RTM headers (MIT).
+- The Rust crates compiled into openhl(.exe) / openhl-server(.exe) are under their own
+  licences (MIT, Apache-2.0, BSD, MPL-2.0, Zlib and similar). THIRD_PARTY-CRATES.txt (in
+  this folder) lists every one with its licence texts. The client's memory allocator is
+  mimalloc (MIT), compiled in.
+Licence of OpenHL itself
+- The OpenHL client (openhl.exe) and server (openhl-server.exe) are distributed under the GNU
+  Affero General Public License, version 3 or later (LICENSE in this folder). Server plugins
+  that use only the WebAssembly plugin interface may use any licence (LICENSE-PLUGINS.md).
+- The client links the oozextract Oodle decoder. It is published as MIT but is a Rust port of
+  the GPL-3.0-or-later "ooz" decoder, so its GPL-3.0-or-later terms apply. They are compatible
+  with the AGPL-3.0-or-later the combined client is distributed under.
+- Our patches to the vendored Bevy / wgpu crates are MIT OR Apache-2.0, like those crates.
+
+- tools/binkhelper (player package only, when present): its own source is MIT
+  (tools/binkhelper/LICENSE in the OpenHL source). It is a small separate program built with
+  Unreal Engine that decodes Bink 2 portrait movies from your install. It is an Unreal
+  Engine product and includes engine code and the Bink library only as object code
+  (see tools/binkhelper/README.md and LICENSE.txt). The msvcp140.dll / vcruntime140*.dll next to it are
+  Microsoft's redistributable Visual C++ runtime, shipped app-local under the Visual
+  Studio redistribution terms.

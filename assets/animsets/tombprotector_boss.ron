@@ -1,0 +1,43 @@
+// Tomb Protector Boss (docs/design/enemies.md §7, Pensieve guardian): HL's own `TMB_*` clips.
+// Skeleton confirmed with hlassets' `anim_probe` example: the mesh (`SK_GOL_Tomb_Protector`) and
+// every `TMB_*` clip bind to the shared human `Biped_Skeleton` (root `Reference`), like trolls.
+// (An earlier guess at a bespoke golem rig was wrong and made the whole set fail to register.)
+// Overlays: 0 the mace swing, 1 the AoE blast (Confringo-themed), 2 the ground stomp, 3 the orb
+// throw; `taunt`/`hit`/`ko` as usual.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/tombprotector_boss",
+    clips: [
+        (name: "idle",  file: "TMB_Cmbt_Idle_anm.glb",           looping: true),
+        (name: "walk",  file: "TMB_Cmbt_Walk_Loop_Fwd_anm.glb",  looping: true),
+        (name: "mace",  file: "TMB_Cmbt_Atk_Sword_Fwd_anm.glb"),
+        (name: "aoe",   file: "TMB_Cmbt_Atk_AoE_Blast_anm.glb"),
+        (name: "stomp", file: "TMB_Cmbt_Atk_Stomp_anm.glb"),
+        (name: "throw", file: "TMB_Cmbt_Atk_OrbThrow_Start_anm.glb"),
+        (name: "spawn", file: "TMB_Cmbt_Spawn_01_anm.glb"),
+        (name: "hit",   file: "TMB_Rct_Stumble_Bwd_RhtKnee_anm.glb", root_motion: StripAll),
+        (name: "death", file: "TMB_Cmbt_Death_01_anm.glb",           root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "mace",  body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack1", clip: "aoe",   body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack2", clip: "stomp", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack3", clip: "throw", body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "taunt",   clip: "spawn", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",   body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "ko",      clip: "death", body: Full, blend_in: 0.1,  blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        // The server's boss gaits (enemies.rs): walk 1.0, jog 2.5 m/s (sprint 4.0 stretches the
+        // walk clip's playback rate; no jog clip was found for this one).
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.0)],
+            sync: true,
+            max_rate: Some(2.5),
+        )),
+    ],
+)

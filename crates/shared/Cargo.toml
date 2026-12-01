@@ -1,0 +1,82 @@
+[package]
+name = "shared"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# M3 network protocol (lightyear). Native only: the wasm web viewer never connects,
+# and lightyear's crypto deps need extra getrandom cfgs on wasm32.
+net = ["dep:lightyear", "dep:serde_json"]
+# Headless world collision (level/sidecar JSON, trimesh from the mesh glb):
+# the server and headless bots.
+worldcol = ["dep:serde_json", "dep:gltf"]
+# M8 accounts (docs/design/M8-persistence-accounts.md): the auth API's wire types + a small
+# blocking HTTPS client with certificate pinning (launcher, `openhl play --account`, server tests).
+account = ["dep:serde_json", "dep:rustls", "dep:sha2", "dep:base64", "dep:webpki-roots"]
+
+# Renderer-free: this crate runs inside the headless server. bevy-tnua-avian3d
+# forces avian's `debug-plugin` feature (which names bevy_render/bevy_gizmos as
+# crates), but nothing here adds a render plugin, so a MinimalPlugins app works.
+[dependencies]
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_asset", "serialize"] }
+avian3d.workspace = true
+bevy-tnua.workspace = true
+bevy-tnua-avian3d.workspace = true
+serde.workspace = true
+lightyear = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"], optional = true }
+# `account` (ring provider: already built for hlassets' ureq, no extra C toolchain needs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+sha2 = { version = "0.10", optional = true }
+# RC63 `account::public_request` (the launcher's realms list): Mozilla's CA roots as data (no OS store),
+# the version already in the lockfile.
+webpki-roots = { version = "1.0.9", optional = true }
+base64 = { version = "0.22", optional = true }
+
+# Per-user data folder (paths.rs); wasm32 has no file system of its own.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+dirs = "6"
+
+[dev-dependencies]
+# System names in error messages from the headless tests.
+bevy = { workspace = true, features = ["debug"] }
+# lightyear's wire format; measures `Appearance`'s replicated size (appearance.rs test).
+postcard = { version = "1.1.3", features = ["alloc"] }
+
+# Headless broom-route check against the world collision (render-7's flight route).
+[[example]]
+name = "route_check"
+required-features = ["worldcol"]
+
+# Headless character-collision check (wedges, bounces) at given spots against the world collision.
+[[example]]
+name = "stuck_check"
+required-features = ["worldcol"]
+
+# Visible ground vs collision ground around a point (the "half under the floor" report).
+[[example]]
+name = "ground_check"
+required-features = ["worldcol"]
+
+# World-wide audit: collision AABB vs drawn-mesh AABB per placed mesh; probe names the bodies under a point (rc89).
+[[example]]
+name = "col_audit"
+required-features = ["worldcol"]
+
+# rc90: does any door leaf swing through the world (rc89 swing vs per-door clearance)?
+[[example]]
+name = "door_audit"
+required-features = ["worldcol"]
+
+# rc177: is any doorway / passage blocked for a walking body (openings swept, hidden plugs found)?
+[[example]]
+name = "passage_audit"
+required-features = ["worldcol"]
+
+# Where a server placement (/tp, Floo, dungeon arrival) lands on the real collision (render-128).
+[[example]]
+name = "place_check"
+required-features = ["worldcol"]

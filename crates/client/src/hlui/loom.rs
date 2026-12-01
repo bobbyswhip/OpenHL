@@ -1,0 +1,428 @@
+//! Economy Stage F (docs/design/economy.md §5.1, §5.3, §8): the **Enchanted Loom** on HL's own
+//! `UI_BP_Loom` (gear grid, `UI_BP_LoomUpgradePanel` with `UI_BP_GearUpgrades` markers and the
+//! `UI_BP_Loom_IngredientsList`), and the net side of craft skills, the Loom and house projects,
+//! shared by windowed players and headless bots.
+//!
+//! - **Net** ([`LoomNetPlugin`], also headless): sends the [`CraftsRequest`]s queued by chat lines
+//!   and bot steps ([`command`]: `/loom ...`, `/craft ...`, `/project ...`), keeps the server's last
+//!   [`CraftsSync`] ([`CraftsView`]) and logs each one (the bot harness reads it).
+//! - **Screen** (windowed, opened by `/loom` in the Room of Requirement): click a piece; `Tab`
+//!   switches offence / defence, `Enter` weaves the next level, `Esc` closes. Refusals show in HL's
+//!   warning box.
+
+use std::sync::Mutex;
+
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use lightyear::prelude::*;
+use shared::{
+    crafts::{CraftsRequest, CraftsSync, GearRef, GearStat, LoomPiece},
+    net::ReliableChannel,
+};
+
+use super::HlUi;
+use super::anim::HlAnimPlayer;
+use super::build::{HlInstance, desired_size, set_image, set_shown, set_text, spawn_widget};
+use super::vendor::{ICON_BUTTON, LEGEND_ITEM, bind_icon};
+use crate::camera::InputBlocked;
+use crate::net::NetClient;
+use crate::ui_theme::UiTheme;
+
+pub const LOOM: &str = "UI_BP_Loom";
+const STRIDE: usize = 4;
+const WIDGETS: [&str; 3] = [LOOM, ICON_BUTTON, LEGEND_ITEM];
+
+static OUT: Mutex<Vec<CraftsRequest>> = Mutex::new(Vec::new());
+
+/// Queues a `/loom ...`, `/craft ...` or `/project ...` line; `false` if it is none of them.
+pub fn command(line: &str) -> bool {
+    match shared::crafts::parse_command(line) {
+        Some(r) => {
+            OUT.lock().unwrap_or_else(|e| e.into_inner()).push(r);
+            true
+        }
+        None => false,
+    }
+}
+
+fn push(r: CraftsRequest) {
+    OUT.lock().unwrap_or_else(|e| e.into_inner()).push(r);
+}
+
+/// Skills, the Loom and the house project as the server last described them.
+#[derive(Resource, Default)]
+pub struct CraftsView {
+    pub sync: Option<CraftsSync>,
+    /// Real seconds when `sync` arrived.
+    pub at: f32,
+    /// The Loom screen is open.
+    pub open: bool,
+}
+
+pub struct LoomNetPlugin;
+
+impl Plugin for LoomNetPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<CraftsView>().add_systems(Update, net_io.in_set(crate::net::NetSet));
+    }
+}
+
+// RC58 econ-netfix (see `trade::net_io`): sender and receiver are separate queries; the receiver
+// only exists once the server's first `CraftsSync` has arrived.
+pub(crate) fn net_io(
+    time: Res<Time<Real>>,
+    mut view: ResMut<CraftsView>,
+    mut client: Query<&mut MessageSender<CraftsRequest>, (With<NetClient>, With<Connected>)>,
+    mut rx: Query<&mut MessageReceiver<CraftsSync>, With<NetClient>>,
+) {
+    for s in rx.iter_mut().flat_map(|mut rx| rx.receive().collect::<Vec<_>>()) {
+        info!("crafts: {}{}", if s.ok { "" } else { "refused: " }, s.text);
+        for k in &s.skills {
+            info!("crafts:   {} {}/{}{}", k.craft.name(), k.points, k.cap, if k.mastered { " (master)" } else { "" });
+        }
+        for p in s.loom.iter().flatten() {
+            info!("crafts:   loom {:?} {} off {} def {} trait {:?} bound {}", p.gear, p.id, p.off, p.def, p.trait_id, p.bound);
+        }
+        if let Some(p) = &s.project {
+            info!("crafts:   project {} ({}): {:?}{} mine {} hp {}/{}", p.title, p.term, p.needs, if p.done { " DONE" } else { "" }, p.mine, p.hp_week, p.hp_week_cap);
+        }
+        view.sync = Some(s);
+        view.at = time.elapsed_secs();
+    }
+    // Not connected yet: requests stay queued in `OUT` until the link is up.
+    let Ok(mut tx) = client.single_mut() else { return };
+    for r in std::mem::take(&mut *OUT.lock().unwrap_or_else(|e| e.into_inner())) {
+        if r == CraftsRequest::OpenLoom {
+            view.open = true;
+        }
+        info!("crafts: sending {r:?}");
+        tx.send::<ReliableChannel>(r);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The screen (windowed)
+// ---------------------------------------------------------------------------
+
+#[derive(Resource, Default)]
+pub struct HlLoomUi {
+    /// The picked piece.
+    pub selected: Option<GearRef>,
+    pub stat: Option<GearStat>,
+    root: Option<Entity>,
+    inst: Option<(Entity, HlInstance)>,
+    key: u64,
+    built_scale: f32,
+    error_shown_at: f32,
+}
+
+#[derive(Component)]
+struct LoomRoot;
+
+#[derive(Component, Clone, Debug)]
+struct Pick(GearRef);
+
+pub fn register(app: &mut App) {
+    app.init_resource::<HlLoomUi>().init_resource::<CraftsView>().add_systems(Update, (keys, build, refresh, clicks, error_box).chain().in_set(crate::net::NetSet));
+}
+
+fn piece<'a>(view: &'a CraftsView, r: &GearRef) -> Option<&'a LoomPiece> {
+    view.sync.as_ref()?.loom.as_ref()?.iter().find(|p| p.gear == *r)
+}
+
+/// RC60: opening the Loom closes a letter being written (RC59 gate: the Loom opened on top of the
+/// letter window and both stayed up). `OPENHL_LOOM_CLOSES_LETTER=0` = they stack (RC59).
+fn loom_closes_letter() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| !std::env::var("OPENHL_LOOM_CLOSES_LETTER").is_ok_and(|v| v.trim() == "0"))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keys(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut view: ResMut<CraftsView>,
+    mut ui: ResMut<HlLoomUi>,
+    mut blocked: ResMut<InputBlocked>,
+    mut was_open: Local<bool>,
+    mut hl: ResMut<HlUi>,
+    draft: Option<ResMut<super::trade::LetterDraft>>,
+) {
+    if view.open != *was_open {
+        blocked.0 = view.open;
+        *was_open = view.open;
+        if view.open
+            && loom_closes_letter()
+            && let Some(mut d) = draft
+            && d.to.is_some()
+        {
+            info!("loom: opened over a letter being written; the letter is closed");
+            *d = super::trade::LetterDraft::default();
+        }
+    }
+    if !view.open {
+        return;
+    }
+    // The letter window's own close (a frame later, either order) clears the block: keep it while open.
+    if loom_closes_letter() {
+        blocked.0 = true;
+    }
+    for n in WIDGETS {
+        hl.request(n);
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        view.open = false;
+        return;
+    }
+    if keys.just_pressed(KeyCode::Tab) {
+        ui.stat = Some(if ui.stat == Some(GearStat::Defence) { GearStat::Offence } else { GearStat::Defence });
+    }
+    if keys.just_pressed(KeyCode::Enter)
+        && let Some(r) = ui.selected.clone()
+    {
+        push(CraftsRequest::Upgrade { gear: r, stat: ui.stat.unwrap_or(GearStat::Offence) });
+    }
+}
+
+fn window_scale(ui: &HlUi, win: &Query<&Window, With<PrimaryWindow>>) -> (f32, f32) {
+    match win.single() {
+        Ok(w) => (ui.dpi_scale(crate::shot::view_size(w), w.scale_factor()), w.scale_factor()),
+        Err(_) => (1.0, 1.0),
+    }
+}
+
+fn build(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLoomUi>, mut ui: ResMut<HlUi>, theme: Res<UiTheme>, win: Query<&Window, With<PrimaryWindow>>) {
+    let (scale, phys) = window_scale(&ui, &win);
+    if !view.open || (state.inst.is_some() && (scale - state.built_scale).abs() > 0.01) {
+        if let Some(r) = state.root.take() {
+            commands.entity(r).despawn();
+        }
+        state.inst = None;
+        if !view.open {
+            return;
+        }
+    }
+    if state.inst.is_some() || !theme.settled() || WIDGETS.iter().any(|n| ui.ready(n).is_none()) || !super::build::keys_ready(&mut ui, &["Tab", "Enter", "Esc"]) {
+        return;
+    }
+    let root = commands
+        .spawn((LoomRoot, Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), ..default() }, GlobalZIndex(500), Name::new("HL Loom screen")))
+        .id();
+    let Some((holder, inst)) = spawn_widget(&mut commands, &ui, &theme, LOOM, Some(root), None, scale, phys) else { return };
+    let mut player = HlAnimPlayer::default();
+    for a in ["showDetails", "showUpgradePanel"] {
+        player.play(&inst, a, false);
+    }
+    commands.entity(holder).insert(player);
+    // No helper text: the title, the pieces, the panel.
+    for hide in ["loomDescription", "comparePanel", "traitListBorder", "traitCostPanel", "loomDetails", "WarningBox", "upgradePanel/upgradeLegend"] {
+        if let Some(e) = inst.get(hide) {
+            set_shown(&mut commands, e, false);
+        }
+    }
+    if let Some(panel) = inst.get("ScreenLegend/ParentLegendPanel") {
+        let entries: [(&[&str], &str); 3] = [(&["Tab"], "Offence / Defence"), (&["Enter"], "Upgrade"), (&["Esc"], ui.loc("Menu_Back").unwrap_or("Back"))];
+        for (keys, label) in entries {
+            if let Some((_, l)) = spawn_widget(&mut commands, &ui, &theme, LEGEND_ITEM, Some(panel), Some(Node { margin: UiRect::horizontal(px(12.0 * scale)), ..default() }), scale, phys) {
+                super::build::bind_legend(&mut commands, &ui, &l, keys, label, scale);
+            }
+        }
+    }
+    state.root = Some(root);
+    state.inst = Some((holder, inst));
+    state.built_scale = scale;
+    state.key = 0;
+}
+
+fn hash_of(h: impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    h.hash(&mut s);
+    s.finish()
+}
+
+/// Where a nested `UI_BP_ItemScrollBox` takes its content.
+fn content_of(inst: &HlInstance, base: &str) -> Option<Entity> {
+    [format!("{base}/UI_BP_SimpleScrollBox/ScrollContent"), format!("{base}/UI_BP_SimpleScrollBox/InternalScrollBox"), base.to_owned()].iter().find_map(|n| inst.get(n))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refresh(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLoomUi>, mut ui: ResMut<HlUi>, theme: Res<UiTheme>, win: Query<&Window, With<PrimaryWindow>>) {
+    let Some((_, inst)) = state.inst.clone() else { return };
+    let (scale, phys) = window_scale(&ui, &win);
+    let pieces: Vec<LoomPiece> = view.sync.as_ref().and_then(|s| s.loom.clone()).unwrap_or_default();
+    if state.selected.as_ref().is_none_or(|r| !pieces.iter().any(|p| p.gear == *r)) {
+        state.selected = pieces.first().map(|p| p.gear.clone());
+    }
+    let stat = state.stat.unwrap_or(GearStat::Offence);
+    let sel = state.selected.as_ref().and_then(|r| piece(&view, r)).cloned();
+    let cost = sel.as_ref().and_then(|p| if stat == GearStat::Offence { p.next_off.clone() } else { p.next_def.clone() });
+    let mut ids: Vec<&str> = pieces.iter().map(|p| p.id.as_str()).collect();
+    if let Some(c) = &cost {
+        ids.extend(c.items.iter().map(|i| i.0.as_str()));
+    }
+    ui.request_icons(ids.iter().copied());
+    let icons = ids.iter().filter(|i| ui.icon(i).is_some()).count();
+    let key = hash_of((&pieces, &state.selected, stat, &cost, icons, (scale * 100.0) as i32));
+    if key == state.key {
+        return;
+    }
+    state.key = key;
+    let name = |id: &str| ui.item_name(id).map(str::to_owned).unwrap_or_else(|| crate::inventory::display_label(id));
+    if let Some(e) = inst.get("screenTitle") {
+        set_text(&mut commands, e, "Enchanted Loom");
+    }
+    // The pieces.
+    if let Some(list) = content_of(&inst, "gearScrollBox") {
+        commands.entity(list).despawn_children();
+        let cell = desired_size(&ui, ICON_BUTTON).max(Vec2::splat(64.0));
+        let gap = 8.0;
+        let grid = commands
+            .spawn((
+                Node {
+                    display: Display::Grid,
+                    grid_template_columns: vec![RepeatedGridTrack::px(STRIDE as u16, cell.x * scale)],
+                    grid_auto_rows: vec![GridTrack::px(cell.y * scale)],
+                    column_gap: px(gap * scale),
+                    row_gap: px(gap * scale),
+                    ..default()
+                },
+                ChildOf(list),
+            ))
+            .id();
+        for (k, p) in pieces.iter().enumerate() {
+            let node = Node { grid_row: GridPlacement::start((k / STRIDE + 1) as i16), grid_column: GridPlacement::start((k % STRIDE + 1) as i16), width: px(cell.x * scale), height: px(cell.y * scale), ..default() };
+            let Some((_, b)) = spawn_widget(&mut commands, &ui, &theme, ICON_BUTTON, Some(grid), Some(node), scale, phys) else { continue };
+            bind_icon(&mut commands, &ui, &theme, &b, &p.id, 1, state.selected.as_ref() == Some(&p.gear));
+            if let Some(btn) = b.get("TheButton") {
+                commands.entity(btn).insert(Pick(p.gear.clone()));
+            }
+        }
+    }
+    // The upgrade panel.
+    let level = sel.as_ref().map_or(0, |p| if stat == GearStat::Offence { p.off } else { p.def });
+    if let Some(e) = inst.get("upgradePanel/TitleText") {
+        set_text(&mut commands, e, sel.as_ref().map(|p| name(&p.id)).unwrap_or_default());
+    }
+    if let Some(e) = inst.get("upgradePanel/upgradeStatTitle") {
+        set_text(&mut commands, e, if stat == GearStat::Offence { "Offence" } else { "Defence" });
+    }
+    if let Some(e) = inst.get("upgradePanel/current_Value") {
+        set_text(&mut commands, e, level.to_string());
+    }
+    if let Some(e) = inst.get("upgradePanel/upgradeValue") {
+        set_text(&mut commands, e, if level < 3 { (level + 1).to_string() } else { String::new() });
+    }
+    for (n, k) in ["upgrade1", "upgrade2", "upgrade3"].iter().zip(1u8..) {
+        if let Some(e) = inst.get(&format!("upgradePanel/gearUpgrades/{n}/upgradeFill")) {
+            set_shown(&mut commands, e, level >= k);
+        }
+    }
+    if let Some(e) = inst.get("upgradePanel/gearUpgrades/UpgradesText") {
+        set_text(&mut commands, e, format!("{level}/3"));
+    }
+    if let Some(e) = inst.get("upgradePanel/fullyUpgradedMessage") {
+        set_shown(&mut commands, e, sel.is_some() && cost.is_none());
+    }
+    if let Some(e) = inst.get("upgradePanel/requirementsTitle") {
+        let gold = cost.as_ref().map_or(0, |c| c.gold);
+        let master = cost.as_ref().is_some_and(|c| c.needs_master);
+        set_text(&mut commands, e, if cost.is_none() { String::new() } else if master { format!("{gold} Galleons · Enchanting master") } else { format!("{gold} Galleons") });
+    }
+    let rows = cost.as_ref().map(|c| c.items.clone()).unwrap_or_default();
+    for k in 0..7 {
+        let base = format!("upgradePanel/upgradeList/ingredient{}", k + 1);
+        let Some(row) = inst.get(&base) else { continue };
+        let Some((id, need, have)) = rows.get(k) else {
+            set_shown(&mut commands, row, false);
+            continue;
+        };
+        set_shown(&mut commands, row, true);
+        if let Some(e) = inst.get(&format!("{base}/IngredientName")) {
+            set_text(&mut commands, e, name(id));
+        }
+        if let Some(e) = inst.get(&format!("{base}/inventoryCount")) {
+            set_text(&mut commands, e, have.to_string());
+        }
+        if let Some(e) = inst.get(&format!("{base}/requiredCount")) {
+            set_text(&mut commands, e, need.to_string());
+        }
+        if let (Some(e), Some(img)) = (inst.get(&format!("{base}/IngredientIconStub")), ui.icon(id)) {
+            set_image(&mut commands, e, img);
+        }
+    }
+}
+
+fn clicks(q: Query<(&Interaction, &Pick), Changed<Interaction>>, mut state: ResMut<HlLoomUi>) {
+    for (i, p) in &q {
+        if *i == Interaction::Pressed {
+            state.selected = Some(p.0.clone());
+        }
+    }
+}
+
+/// A refusal shows in HL's warning box (`WarningBox` + `ShowErrorMessage`).
+fn error_box(mut commands: Commands, mut state: ResMut<HlLoomUi>, view: Res<CraftsView>, mut players: Query<&mut HlAnimPlayer>) {
+    let Some((holder, inst)) = state.inst.clone() else { return };
+    let Some(s) = view.sync.as_ref() else { return };
+    if view.at <= state.error_shown_at {
+        return;
+    }
+    state.error_shown_at = view.at;
+    if let Some(e) = inst.get("WarningBox") {
+        set_shown(&mut commands, e, !s.ok && !s.text.is_empty());
+    }
+    if s.ok || s.text.is_empty() {
+        return;
+    }
+    if let Some(e) = inst.get("ErrorMessageText") {
+        set_text(&mut commands, e, s.text.clone());
+    }
+    if let Ok(mut p) = players.get_mut(holder) {
+        p.play(&inst, "ShowErrorMessage", false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_queue_requests() {
+        assert!(command("/loom up @Outfit off"));
+        assert!(command("/project donate Moonstone 3"));
+        assert!(!command("/trade Ada"));
+        let q = std::mem::take(&mut *OUT.lock().unwrap());
+        assert_eq!(q.len(), 2);
+    }
+
+    #[test]
+    fn systems_initialise() {
+        let mut world = World::new();
+        let mut s = Schedule::default();
+        s.add_systems((net_io, keys, build, refresh, clicks, error_box));
+        s.initialize(&mut world).unwrap();
+    }
+
+    /// RC60: the Loom opening closes a letter being written and keeps input blocked.
+    #[test]
+    fn loom_opening_closes_the_letter() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<InputBlocked>()
+            .init_resource::<HlUi>()
+            .init_resource::<HlLoomUi>()
+            .init_resource::<CraftsView>()
+            .insert_resource(super::super::trade::LetterDraft { to: Some("Ada".into()), ..default() })
+            .add_systems(Update, keys);
+        app.update();
+        assert!(app.world().resource::<super::super::trade::LetterDraft>().to.is_some(), "closed Loom leaves the letter");
+        app.world_mut().resource_mut::<CraftsView>().open = true;
+        app.update();
+        assert!(app.world().resource::<super::super::trade::LetterDraft>().to.is_none());
+        assert!(app.world().resource::<InputBlocked>().0);
+        app.world_mut().resource_mut::<InputBlocked>().0 = false;
+        app.update();
+        assert!(app.world().resource::<InputBlocked>().0, "kept blocked while the Loom is open");
+    }
+}

@@ -1,0 +1,36 @@
+// Horklump (HL `BP_Horklump_C`, docs/design/polish-ledger.md): HL's own `Horklump_*_anm` clips on
+// SK_Forageable_Horklump_Skeleton, decoded natively from the install by name (skel_native.rs).
+// The base state loops Idle_A; the client (`gathering/living.rs`) layers the other idles at random,
+// HL's Proximity start/loop/end while a player is near (the horklump cowers), and Collect when picked.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Environments/Forageables/Horklump/SK_Forageable_Horklump_Skeleton.SK_Forageable_Horklump_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/forage/horklump",
+    clips: [
+        (name: "idle_a", file: "Horklump_Idle_A_anm.glb", looping: true),
+        (name: "idle_b", file: "Horklump_Idle_B_anm.glb"),
+        (name: "idle_c", file: "Horklump_Idle_C_anm.glb"),
+        (name: "idle_d", file: "Horklump_Idle_D_anm.glb"),
+        (name: "idle_e", file: "Horklump_Idle_E_anm.glb"),
+        (name: "idle_f", file: "Horklump_Idle_F_anm.glb"),
+        (name: "prox_start", file: "Horklump_Proximity_Start_anm.glb"),
+        (name: "prox_loop", file: "Horklump_Proximity_Loop_anm.glb", looping: true),
+        (name: "prox_end", file: "Horklump_Proximity_End_anm.glb"),
+        (name: "collect", file: "Horklump_Collect_anm.glb"),
+    ],
+    overlays: [
+        (name: "idle_b", clip: "idle_b", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_c", clip: "idle_c", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_d", clip: "idle_d", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_e", clip: "idle_e", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "idle_f", clip: "idle_f", body: Full, blend_in: 0.4, blend_out: 0.5),
+        (name: "prox_start", clip: "prox_start", body: Full, blend_in: 0.15, blend_out: 0.2, then: Some("prox_loop")),
+        (name: "prox_loop", clip: "prox_loop", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "prox_end", clip: "prox_end", body: Full, blend_in: 0.15, blend_out: 0.4),
+        (name: "collect", clip: "collect", body: Full, blend_in: 0.1, blend_out: 0.3),
+    ],
+    initial: "Idle",
+    states: [
+        (name: "Idle", motion: Clip("idle_a")),
+    ],
+)

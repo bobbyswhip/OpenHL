@@ -1,0 +1,63 @@
+// Inferius (docs/design/enemies.md): reanimated corpses on the shared human
+// `Biped_Skeleton` (no dedicated Inferi skeleton package exists — confirmed this pass, HL's
+// own `SK_Inferi_Body01..06_Master` meshes carry no `_Skeleton` sibling, consistent with
+// M4b backlog item 8's "not confirmed by opening the mesh" note). HL's own `Inf_*` / `INF_*`
+// clips, resolved natively by name (skel_native.rs; nothing exported or committed).
+// Overlays `attack<N>` follow the server's attack actions (enemies.rs `strike_of`): 0 a close
+// swipe, 1 the sudden sprinting rush-grab; `taunt` the swarm-start shamble-in, `hit` a
+// spell/melee hit, `ko` the defeat (held on the last frame), `emerge` the rise out of the ground.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/inferi",
+    clips: [
+        (name: "idle",   file: "INF_BM_Idle_01_anm.glb",             looping: true),
+        (name: "walk",   file: "INF_BM_Walk_Loop_Fwd_anm.glb",       looping: true),
+        (name: "jog",    file: "Inf_BM_Jog_F_anm.glb",               looping: true),
+        (name: "sprint", file: "Inf_BM_Sprint_anm.glb",              looping: true),
+        (name: "swipe",  file: "Inf_Cmbt_Atk_swipe_far_R_01_anm.glb"),
+        (name: "rush",   file: "Inf_Cmbt_Atk_swipe_far_run_both_anm.glb"),
+        (name: "swarm",  file: "Inf_Cmbt_Rct_Swarm_Start_anm.glb"),
+        (name: "hit",    file: "Inf_Rct_Hit_Fwd_anm.glb",       root_motion: StripAll),
+        (name: "hit_front", file: "Inf_Rct_Hit_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "Inf_Rct_Hit_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "Inf_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "Inf_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_front", file: "Inf_Rct_Stumble_Bck_2m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_back", file: "Inf_Rct_Stumble_Fwd_2m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_left", file: "Inf_Rct_Stumble_Rht_2m_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_right", file: "Inf_Rct_Stumble_Lft_2m_anm.glb", root_motion: StripAll),
+        (name: "death",  file: "Inf_Rct_Death_Fwd_01_anm.glb",  root_motion: StripAll),
+        // 2026-10-15 creature gap pass: a buried inferius rises (server `Lurk::Buried`, `ACTION_EMERGE`).
+        // Root Y kept (the default `Strip`): it climbs out of the ground.
+        (name: "emerge", file: "Inf_BM_Spawn_Ground_Stand_01_anm.glb"),
+    ],
+    overlays: [
+        (name: "attack0", clip: "swipe", body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "attack1", clip: "rush",  body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "taunt",   clip: "swarm", body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",   body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_heavy_front", clip: "hit_heavy_front", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_back", clip: "hit_heavy_back", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_left", clip: "hit_heavy_left", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_right", clip: "hit_heavy_right", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "death", body: Full, blend_in: 0.1,  blend_out: 0.4),
+        // Not drawn until 0.08 s in (client `lurk_visuals`), so the fast blend never shows a standing pose.
+        (name: "emerge",  clip: "emerge", body: Full, blend_in: 0.02, blend_out: 0.35),
+    ],
+    initial: "Locomotion",
+    states: [
+        // The server's inferi gaits (enemies.rs): walk 1.0, jog 2.0, sprint 5.5 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.0), ("jog", 2.0), ("sprint", 5.5)],
+            sync: true,
+            max_rate: Some(1.8),
+        )),
+    ],
+)

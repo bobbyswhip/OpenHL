@@ -1,0 +1,57 @@
+// Enemy weapons (docs/design/enemies.md §13). HL spawns each enemy's weapon actors from its
+// blueprint's `WeaponComponent` (`SpawnWeaponDataList`): a weapon is *stored* on a prop socket
+// while the enemy is unaware (`DT_Goblin*WeaponSockets`: `prop_back_SKT` / `prop_back2_SKT` /
+// `RightForeArmSocket`, each with an offset + rotation) and drawn into `ActiveSocket`
+// (`prop_hand_r_SKT`, the assassin's second blade in `prop_hand_l_SKT_Inverse`) when it becomes
+// aware (`ABL_Enemy_BecomeAwareEquip`). All numbers below are HL's own, in UE units (cm, degrees),
+// and are converted to the glTF rig at load (`creatures.rs`):
+// - `bone`: the rig bone the socket hangs from (sockets on `Biped_Skeleton`, read with
+//   `hlassets/examples/socket_xf`): hand sockets are the `SKT_*Hand` bones themselves;
+// - `loc` / `rot`: the socket's own transform on that bone;
+// - `offset` / `offset_rot`: the data table's per-weapon offset in socket space.
+// Entries are matched by `kind` then (optionally) `def` (substring of HL's EnemyID); the first match
+// wins. A loadout is a list of alternatives (the creature's replicated `variant` picks one, so every
+// client shows the same weapon); each alternative is a set of weapons carried together.
+// Not here, because HL gives them none in data: Goblin Mage (casts bare-handed), Ranrok, Rookwood and
+// the poachers/extortionists/thieves (their wand is `BP_DarkWizardWand`, drawn by `wand.rs`).
+[
+    // GoblinMelee: HL's grunt draws a small sword, a battle axe, or wears a katar (BP_Goblin_GruntBase
+    // `SpawnWeaponDataList` Sword / Axe; the katar via `AA.Weapon.Katar`).
+    (kind: "goblin_melee", loadout: [
+        [(mesh: "SK_WPN_GOB_SmallSword", hand: Right, stow: Some((bone: "SKT_Back", loc: (12.286062, -10.431194, 0.0003), rot: (77.41367, -179.46996, 173.5194), offset: (14.0, 0.0, -14.0), offset_rot: (10.0, 0.0, 0.0))))],
+        [(mesh: "SK_WPN_GOB_BattleAxe01", hand: Right, stow: Some((bone: "SKT_Back", loc: (12.286062, -10.431194, 0.0003), rot: (77.41367, -179.46996, 173.5194), offset: (5.0, 0.0, 20.0), offset_rot: (-132.0, -180.0, 0.0))))],
+        [(mesh: "SK_WPN_GOB_Katar", hand: Worn, stow: None)],
+    ]),
+    // GoblinAssassin: a small sword in each hand (`ActiveSocket` prop_hand_r_SKT, `SecondaryActiveSocket`
+    // prop_hand_l_SKT_Inverse; both `BP_Weapon_Goblin_Sword`).
+    (kind: "goblin_assassin", loadout: [
+        [
+            (mesh: "SK_WPN_GOB_SmallSword", hand: Right, stow: Some((bone: "SKT_Back", loc: (12.286062, -10.431194, 0.0003), rot: (77.41367, -179.46996, 173.5194), offset: (14.0, 0.0, -14.0), offset_rot: (10.0, 0.0, 0.0)))),
+            (mesh: "SK_WPN_GOB_SmallSword", hand: LeftInverse, stow: Some((bone: "SKT_Back", loc: (12.22675, -9.20161, 0.0), rot: (76.59242, 0.48877493, -4.3340554), offset: (-14.0, 0.0, -14.0), offset_rot: (-10.0, 0.0, 0.0)))),
+        ],
+    ]),
+    // Chieftain: the war hammer (`BP_Goblin_Chieftain` SpawnWeaponDataList = BP_Weapon_Goblin_Hammer).
+    (kind: "goblin_chieftain", loadout: [
+        [(mesh: "SK_WPN_GOB_WarHammer01", hand: Right, stow: Some((bone: "SKT_Back", loc: (12.286062, -10.431194, 0.0003), rot: (77.41367, -179.46996, 173.5194), offset: (15.0, 0.0, 25.0), offset_rot: (-50.0, 0.0, 180.0))))],
+    ]),
+    // Sniper: the crossbow (`BP_Goblin_Sniper` = BP_CrossBow, `CrossBow_Store_LocA`).
+    (kind: "goblin_sniper", loadout: [
+        [(mesh: "SK_WPN_GOB_Crossbow", hand: Right, stow: Some((bone: "SKT_Back", loc: (12.286062, -10.431194, 0.0003), rot: (77.41367, -179.46996, 173.5194), offset: (0.0, 0.0, 15.0), offset_rot: (130.0, 180.0, 90.0))))],
+    ]),
+    // Shielded (Gringotts guard): a small sword and the shield (`SK_WPN_GOB_Shield01`, left hand).
+    // HL's DB has no weapon row for this id; this pairing is read off its animations
+    // (`Gob_Cmbt_Idle_Shield`, `Gob_Cmbt_Atk_ShieldPunch`, sword clips) — approximate, to check on screen.
+    (kind: "goblin_shielded", loadout: [
+        [
+            (mesh: "SK_WPN_GOB_SmallSword", hand: Right, stow: None),
+            (mesh: "SK_WPN_GOB_Shield01", hand: Left, stow: None),
+        ],
+    ]),
+    // Tomb Protectors: weapons are always drawn (`prop_hand_r_SKT`, no store socket).
+    // Boss `BP_TombProtector_Mace`; melee grunt `BP_TombProtector_Grunt_Mace`; ranged grunt
+    // `BP_TombProtector_Grunt_Axe` (it throws it); the minion's sword clips use `BP_TombProtector_Sword`.
+    (kind: "tombprotector_boss", loadout: [[(mesh: "SK_WPN_TombProtector01_Mace", hand: Right, stow: None)]]),
+    (kind: "tombprotector_grunt", def: Some("Ranged"), loadout: [[(mesh: "SK_WPN_TombProtectorGrunt_Axe", hand: Right, stow: None)]]),
+    (kind: "tombprotector_grunt", loadout: [[(mesh: "SK_WPN_TombProtectorGrunt_Mace", hand: Right, stow: None)]]),
+    (kind: "tombprotector_minion", loadout: [[(mesh: "SK_WPN_TombProtector01_Sword", hand: Right, stow: None)]]),
+]

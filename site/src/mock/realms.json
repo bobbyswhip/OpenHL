@@ -1,0 +1,4 @@
+{"realms":[
+  {"id":"1","name":"Hogwarts","addr":"realm1.play.example.app:5000","state":"up","players":12,"capacity":64},
+  {"id":"2","name":"Hogsmeade","addr":"realm2.play.example.app:5000","state":"asleep","players":0,"capacity":64}
+]}

@@ -1,0 +1,56 @@
+[package]
+name = "server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openhl-server"
+path = "src/main.rs"
+
+# Headless: MinimalPlugins + physics + shared::MovementPlugin + lightyear server.
+[features]
+# Chrome-trace profiling (as the client's `trace`): writes trace-<ts>.json in the cwd, with a span
+# per system, to attribute the 200-950 ms server frames on player arrival (transit-1).
+trace = ["bevy/trace_chrome"]
+
+[dependencies]
+shared = { workspace = true, features = ["net", "worldcol", "account"] }
+bevy = { workspace = true, features = ["std", "bevy_log", "bevy_asset", "bevy_state", "serialize"] }
+avian3d.workspace = true
+lightyear.workspace = true
+# M09 bandwidth: lightyear 0.30's replication layer, for the owner-only visibility filter on the
+# predicted body components (`netstate.rs`). Same version/features lightyear already builds.
+bevy_replicon = { version = "0.44.2", default-features = false, features = ["server"] }
+# M4a: the schedule tables of the game DB (same build/features as hlassets, so no new build).
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+# Shared store (docs/design/shared-store.md): the synchronous Postgres driver behind `store::db` (`PgRepo`).
+postgres = "0.19.14"
+# The Postgres value encoder's buffer type (postgres-types' `ToSql`); already in the lock via tokio.
+bytes = "1.12"
+# Shared store: TLS to Postgres (rustls; the server cert is verified against `OPENHL_PG_CA`, e.g. RDS's CA bundle).
+tokio-postgres-rustls = { version = "0.14.0", default-features = false }
+rustls-pki-types = { version = "1.15", features = ["std"] }
+# The direct runtime world (docs/design/runtime-assets.md): tiers materialised from the install.
+hlassets.workspace = true
+anyhow = "1"
+# RC63: Bevy's Ctrl+C handler crate with SIGTERM/SIGHUP (unix) routed to the same graceful shutdown,
+# so a systemd stop or a Spot reclaim saves like Ctrl+C (Bevy enables only SIGINT). Same version Bevy pulls.
+ctrlc = { version = "3.4.4", features = ["termination"] }
+serde.workspace = true
+serde_json = "1"
+# M8 persistence & accounts (docs/design/M8-persistence-accounts.md): argon2id password hashes,
+# HMAC-signed session tokens, the auth endpoints' TLS (ring provider, as hlassets' ureq already
+# builds) and a self-signed dev certificate.
+argon2 = { version = "0.5", features = ["std"] }
+hmac = "0.12"
+sha2 = "0.10"
+subtle = "2.6"
+base64 = "0.22"
+getrandom = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+# Server plugins (docs/design/plugins.md): the wasmtime host runtime, and server.toml / plugin.toml.
+plugin-host = { path = "../plugin-host" }
+toml = "1"

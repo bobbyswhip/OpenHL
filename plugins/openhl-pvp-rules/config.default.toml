@@ -1,0 +1,48 @@
+# openhl-pvp-rules: config (docs/design/plugins.md §18.4).
+#
+# PvP is UNRESTRICTED on this server by default (owner decision, 2026-10-06): every player can
+# duel every other player everywhere. Sanctuaries ("safezones") are areas where players can't
+# hurt each other; switch them on below and pick a set. The server enforces a sanctuary natively
+# (zone flag pvp=deny), so it costs nothing per spell.
+
+# Turn sanctuaries on.
+safezones_enabled = false
+
+# Show HL's zone banner when a player walks into a sanctuary, and a one-off hint plate.
+banner = true
+hint = true
+
+# ---------------------------------------------------------------------------------------------
+# Example A: the owner's planned sanctuaries (with Azkaban as the punishment, later): the castle,
+# Hogsmeade, the hamlets, and 30 m around every Floo Flame. Uncomment to use.
+# ---------------------------------------------------------------------------------------------
+# floo_radius_m = 30.0          # a sanctuary around every Floo Flame (HL FastTravelLocations)
+#
+# [[safezone]]
+# id = "castle"
+# name = "Hogwarts Castle"
+# regions = ["hw_*", "hwi_*"]   # world region keys; `*` matches anything
+#
+# [[safezone]]
+# id = "hogsmeade"
+# name = "Hogsmeade"
+# regions = ["hm_*"]
+#
+# [[safezone]]
+# id = "hamlets"
+# name = "Hamlet"
+# regions = []                  # stand in each hamlet and run /pvp where to get its region key
+
+# ---------------------------------------------------------------------------------------------
+# Example B: just the Hospital Wing and the four common rooms (HL locations, sphere radius in m).
+# ---------------------------------------------------------------------------------------------
+# [[safezone]]
+# id = "hospital-wing"
+# name = "Hospital Wing"
+# regions = ["hwi_hospitalwing_int"]
+#
+# [[safezone]]
+# id = "common-rooms"
+# name = "Common Room"
+# locations = ["HOG_Gryffindor_CommonRoom", "HOG_Hufflepuff_CommonRoom", "HOG_Ravenclaw_CommonRoom", "HOG_Slytherin_CommonRoom"]
+# radius = 15.0

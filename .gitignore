@@ -1,0 +1,73 @@
+# Code only. Never commit game files or anything converted from them.
+/target/
+**/bin/
+**/obj/
+*.pak
+*.utoc
+*.ucas
+*.uasset
+*.uexp
+*.umap
+*.ubulk
+*.usmap
+*.glb
+*.gltf
+*.ktx2
+*.dds
+*.psk
+*.psa
+*.fbx
+*.sqlite
+*.sqlite-*
+*.db
+*.dll
+*.exe
+cache/
+*.log
+.vs/
+.idea/
+# hlconv: vendored third-party sources (CUE4Parse-Natives/ACL/RTM) and .NET build output
+tools/hlconv/vendor/
+tools/hlconv/bin/
+tools/hlconv/obj/
+# Private / local-only (owner, 2026-10-06; docs/design/plugins.md §20.4)
+/lore/
+/scratch/
+/scratchpad/
+/A3
+/inspect.rs
+crates/target/
+*.out
+*.err
+tools/jev.ps1
+# Plugin host compiled-artifact cache
+plugins/.cache/
+# More game file types
+*.bk2
+*.wem
+*.bnk
+# Keys, environments, Python and Terraform state
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+__pycache__/
+*.pyc
+.terraform/
+*.tfplan
+*.tfstate
+*.tfstate.*
+*.tfvars
+# The official realms' infrastructure (account, DNS zone, snapshots) stays private
+/deploy/
+# Kept local: bulk game-name catalogues, an internal handoff, the asset converter
+/docs/catalog/
+/docs/research/hl-ui-catalog.md
+/docs/release/SECURITY-HANDOFF-2026-11-17.md
+/tools/hlconv/
+# Stray scratch file
+/crates/client/src/C
+# Source the rules above would drop: Bevy's own lookup textures and ttslab's binaries
+!/vendor/bevy_pbr/src/**/*.ktx2
+!/crates/ttslab/src/bin/

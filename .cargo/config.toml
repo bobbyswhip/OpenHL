@@ -1,0 +1,15 @@
+# wasm32 web client only (docs/design/web-client.md). The File System Access API
+# bindings in web-sys (Window::show_directory_picker, FileSystemHandle permissions,
+# FileSystemDirectoryHandle::{keys,values,entries}) are gated behind this flag
+# upstream; nothing else in the workspace needs it, and it has no effect on the
+# native (x86_64-pc-windows-msvc) build.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=web_sys_unstable_apis"]
+
+# Static MSVC C runtime (docs/design/portability.md): without it openhl.exe / openhl-server.exe
+# import VCRUNTIME140.dll, i.e. players would need the VC++ redistributable. The C/C++ we build
+# (ACL bridge, SQLite, zstd, ring) is compiled by `cc`, which follows this flag (/MT), so there is
+# no CRT mix. Verified 2026-10-01: no VCRUNTIME/MSVCP/api-ms-win-crt imports left (dumpbin), and
+# the release client loads and decodes the install. Changing it rebuilds everything once.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

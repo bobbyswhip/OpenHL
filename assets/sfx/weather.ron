@@ -1,0 +1,20 @@
+// Weather SFX (docs/design/weather.md "Audio"): HL's own weather ambience/thunder, census'd
+// against the real install (build 20773316) via `event_names_probe`/`sfx_probe`.
+//
+// Bank: `ambience_weather_rain_akb` (Phoenix/Content/WwiseAudio/windows/), 3 events, 1 switch,
+// 37 sounds — confirmed holding `/Game/WWise/Events/Ambience/Weather/Rain/{Amb_2D_Rain,
+// Amb_2D_Rain_Stop, Amb3D_Storm_ThunderClaps_Play}`. These are also `client::weather`'s
+// `default_rules()` (this file just makes them visible/overridable without a rebuild).
+//
+// Not census'd yet (follow-up): HL also has per-surface rain-hitting ambiences
+// (`Ambience/WorldFXs/Rain/Amb3D_Rain_<Wood|Metal|Concrete|TileRoof|GlassRoof|...>_Play`) this
+// pass doesn't use (one global loop covers all of OpenHL's weather today).
+#![enable(implicit_some)]
+(
+    loops: {
+        "lightrain": (bank: "ambience_weather_rain_akb", event: "Amb_2D_Rain"),
+        "storm": (bank: "ambience_weather_rain_akb", event: "Amb_2D_Rain"),
+        "storystorm": (bank: "ambience_weather_rain_akb", event: "Amb_2D_Rain"),
+    },
+    thunder: (bank: "ambience_weather_rain_akb", event: "Amb3D_Storm_ThunderClaps_Play"),
+)

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "plugin-host"
+description = "OpenHL server plugin host: wasmtime runtime, manifests, load order, crash isolation (docs/design/plugins.md)"
+license = "AGPL-3.0-or-later"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# wasmtime 49 + the Component Model, Cranelift JIT (docs/design/plugins.md §3; verified to build
+# under the repo's static CRT, §3.6). No `cache` feature: we keep our own compiled cache.
+wasmtime = { version = "49.0.6", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "pooling-allocator", "parallel-compilation"] }
+# WASI preview 2 for what Rust's std imports (clocks, random, stdio → log); no sockets, no preopens
+# but the plugin's own data dir.
+wasmtime-wasi = { version = "49.0.6", default-features = false, features = ["p2"] }
+serde = { workspace = true }
+toml = "1"
+sha2 = "0.10"
+# `.ohlp` packages (a zip of a plugin folder; src/package.rs). Deflate only.
+zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+wasmtime = { version = "49.0.6", default-features = false, features = ["wat"] }

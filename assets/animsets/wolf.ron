@@ -1,0 +1,52 @@
+// Wolf (M4b enemies; HL's `/Game/Animation/Creatures/Wolves/*`, resolved natively by name).
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Wolves/TimberWolf/SK_TimberWolf_Skeleton.SK_TimberWolf_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/wolf",
+    clips: [
+        (name: "idle",   file: "Wlf_BM_Standing_anm.glb", looping: true),
+        (name: "walk",   file: "WLF_BM_Walk_anm.glb",     looping: true),
+        (name: "trot",   file: "WLF_BM_Trot_anm.glb",     looping: true),
+        (name: "gallop", file: "WLF_BM_Gallop_anm.glb",   looping: true),
+        (name: "bite",   file: "WLF_CMBT_Standing_Combat_Close_Bite_anm.glb"),
+        (name: "leap",   file: "Wlf_Cmbt_Gallop_Bite_Leap_anm.glb"),
+        (name: "bark",   file: "Wlf_Cmbt_Taunt_Bark_v1_anm.glb"),
+        (name: "hit",    file: "Wlf_Rct_Hit_Fnt_anm.glb"),
+        (name: "hit_front", file: "Wlf_Rct_Hit_Fnt_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "Wlf_Rct_Hit_Bck_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "Wlf_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "Wlf_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_front", file: "Wlf_Rct_Stumble_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_back", file: "Wlf_Rct_Stumble_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_left", file: "Wlf_Rct_Stumble_Rht_anm.glb", root_motion: StripAll),
+        (name: "hit_heavy_right", file: "Wlf_Rct_Stumble_Lft_anm.glb", root_motion: StripAll),
+        // Its root bone drops 7 m over the clip: pinned (the body stays where the server has it).
+        (name: "down",   file: "Wlf_Rct_KnckDn_Hvy_anm.glb", root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "bite", body: Full, blend_in: 0.06, blend_out: 0.25),
+        (name: "attack1", clip: "leap", body: Full, blend_in: 0.06, blend_out: 0.25),
+        (name: "taunt",   clip: "bark", body: Full, blend_in: 0.1, blend_out: 0.25),
+        (name: "hit",     clip: "hit",  body: Full, blend_in: 0.05, blend_out: 0.2),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_heavy_front", clip: "hit_heavy_front", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_back", clip: "hit_heavy_back", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_left", clip: "hit_heavy_left", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "hit_heavy_right", clip: "hit_heavy_right", body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "down", body: Full, blend_in: 0.08, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        // Server wolf gaits: walk 1.6, jog (trot) 5, sprint (gallop) 9 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.6), ("trot", 5.0), ("gallop", 9.0)],
+            sync: true,
+            max_rate: Some(1.8),
+        )),
+    ],
+)

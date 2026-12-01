@@ -1,0 +1,101 @@
+[workspace]
+resolver = "3"
+members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/ttslab", "crates/plugin-host", "crates/installer"]
+exclude = ["plugins"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[workspace.dependencies]
+hlassets = { path = "crates/hlassets" }
+shared = { path = "crates/shared" }
+bevy = { version = "=0.19.1", default-features = false }
+avian3d = "0.7.0"
+bevy-tnua = "0.32.0"
+bevy-tnua-avian3d = "0.12.1"
+bevy_enhanced_input = "0.26.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ron = "0.12.2"
+# M3 netcode (docs/design/M3-multiplayer.md): replication/prediction/interpolation over UDP.
+lightyear = { version = "=0.30.1", default-features = false, features = [
+  "std", "client", "server", "replication", "prediction", "interpolation",
+  "input_native", "netcode", "udp", "avian3d",
+] }
+
+# repak's `oodle` feature would download the DLL next to the exe by itself; this
+# swaps its loader for ours, which only loads what hlassets::oodle verified.
+[patch."https://github.com/trumank/repak"]
+oodle_loader = { path = "crates/oodle_shim" }
+
+# wgpu-core 29.0.4 + one render-perf fix (docs/design/render-performance.md §"wgpu bind-group
+# dedupe"): a render pass merges / flushes each bind group's resources once per pass instead of
+# on every set_bind_group / draw. Bevy's bindless material slabs hold thousands of textures, so the
+# stock behaviour cost ~9 ms of render-thread time per frame at the courtyard. The diff against
+# crates.io is three small hunks in vendor/wgpu-core/src/command/{pass,render,compute}.rs, all
+# marked "OpenHL patch". Remove this entry when upgrading wgpu (re-measure first).
+[patch.crates-io]
+wgpu-core = { path = "vendor/wgpu-core" }
+# bevy_render 0.19.1 + one constant (docs/design/render-performance.md §"Bindless slab size"):
+# StandardMaterial bindless slabs hold 8192 resources instead of 2048, so HL's materials need a
+# couple of slabs instead of seven, i.e. far fewer batch sets per pass and view. Diff: one hunk in
+# vendor/bevy_render/src/render_resource/bindless.rs ("OpenHL patch"). `OPENHL_BINDLESS_SLAB=2048`
+# restores Bevy's default at runtime (A/B). Remove this entry when upgrading Bevy (re-measure first).
+bevy_render = { path = "vendor/bevy_render" }
+# bevy_pbr 0.19.1 + one change (docs/design/render-performance.md §"Per-batch-set preprocessing"):
+# the GPU bin-unpacking bind groups (one per multidraw batch set per view per phase) are reused
+# from the previous frame when their buffers are unchanged instead of re-created every frame.
+# Marked "OpenHL patch" in vendor/bevy_pbr/src/render/gpu_preprocess.rs;
+# `OPENHL_BEVY_BIND_GROUP_REUSE=0` = stock. The bevy_render copy above also uploads a batch set's
+# two GPU buffers only when they changed (`OPENHL_BEVY_UPLOAD_ALL=1` = stock).
+bevy_pbr = { path = "vendor/bevy_pbr" }
+# bevy_camera + bevy_light 0.19.1 + the main-thread culling patch (docs/design/render-performance.md
+# round 5): per-entity VisibilityRange bitmasks instead of a hash map rebuilt serially every frame,
+# visible lists sorted in parallel, a bounding-sphere pre-test per sun cascade, and sun-shadow
+# casters marked visible inside the parallel loop instead of by a serial deferred command. Same
+# results as stock. Marked "OpenHL patch" in vendor/bevy_camera/src/visibility/{mod,range}.rs and
+# vendor/bevy_light/src/lib.rs; `OPENHL_BEVY_FAST_CULL=0` = stock. Remove when upgrading Bevy.
+bevy_camera = { path = "vendor/bevy_camera" }
+bevy_light = { path = "vendor/bevy_light" }
+# bevy_post_process 0.19.1 + a diagnostic (render lead v7, forest exposure): the main view's adapted
+# auto exposure is read back every ~120 frames (`auto_exposure::openhl_exposure`, the client's
+# `exposure:` line). Marked "OpenHL patch" in vendor/bevy_post_process/src/auto_exposure/{mod,buffers}.rs.
+bevy_post_process = { path = "vendor/bevy_post_process" }
+# oozextract 0.5.5 (the built-in pure-Rust Oodle decoder, crates/oodle_shim; docs/design/portability.md)
+# + one robustness fix: wide copies that run past the end of a 256 KiB buffer (C ooz writes them
+# into slack padding) panicked on real HL blocks; the overflow is now dropped / read as zero. Diff:
+# two hunks in vendor/oozextract/src/decoder/pointer.rs ("OpenHL patch"). Output verified
+# byte-identical to oo2core 2.9.10 on every Oodle block of the install (`openhl assets oodle --every 1`).
+# 2026-10-06: + decoder/mod.rs multi-array varbits always load 4 bytes (upstream shortened the load at
+# the end of the input, shifting bits): fixed 6 legacy-pak music .wem whose last chunk ended that way;
+# output byte-identical to hlconv's (oo2core) on all 1,094 music files.
+oozextract = { path = "vendor/oozextract" }
+# gpu-allocator 0.28.0 (wgpu-hal's Vulkan/DX12 allocator) + rc176 VRAM return: a general allocation
+# goes to the fullest block that fits (stock: newest block first), so lightly used blocks drain and
+# are freed, and allocations of 1 MiB or more get a block of their own, so freeing one hands its
+# memory straight back to the driver. Marked "OpenHL:" in vendor/gpu-allocator/src/{lib.rs,vulkan/mod.rs};
+# `OPENHL_VK_BLOCK_FIT=0` / `OPENHL_VK_OWN_BLOCK_KIB=0` = stock. Remove when upgrading wgpu (re-measure first).
+gpu-allocator = { path = "vendor/gpu-allocator" }
+
+# Dependencies (bevy etc.) optimised in dev so the viewer runs smoothly; our code stays fast to rebuild.
+[profile.dev]
+opt-level = 1
+# Full debug info made target\agents\debug grow past 100 GB (C: ran out on 2026-10-06);
+# line tables keep panic backtraces readable.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+# Windows Application Control blocked getrandom's default (unoptimised, debug-info) build
+# script; building scripts this way produces a binary it lets run.
+[profile.dev.build-override]
+opt-level = 1
+debug = false
+
+[profile.dev.package.icu_segmenter_data]
+opt-level = 2

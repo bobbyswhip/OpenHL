@@ -1,0 +1,30 @@
+// Deer (M4b wildlife; stag and doe share SK_DeerStag_Skeleton; HL's `DEER_BM_*`).
+// 2026-10-15 creature gap pass: HL's own alert, flinch and stun clips fill the set (`alert` = the
+// server's wildlife action 1, `hit`, `ko` -> `ko_loop`), so a spooked or struck animal never snaps
+// or falls to the bind pose. HL's ambient animals have no death clips: a knock-out is its stun.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Stag/SK_DeerStag_Skeleton.SK_DeerStag_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/m4b/deer",
+    clips: [
+        (name: "idle",   file: "DEER_BM_Standing_anm.glb", looping: true),
+        (name: "walk",   file: "Deer_BM_Walk_anm.glb",     looping: true),
+        (name: "gallop", file: "Deer_BM_Gallop_anm.glb",   looping: true),
+        (name: "alert",  file: "DEER_BM_Alert_anm.glb"),
+        (name: "react",  file: "DEER_RCT_Protective_Pose_anm.glb", root_motion: StripAll),
+        (name: "stunned", file: "DEER_RCT_Stunned_Into_anm.glb", root_motion: StripAll),
+        (name: "stunned_loop", file: "DEER_RCT_Stunned_Loop_anm.glb", looping: true, root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "alert",   clip: "alert",   body: Full, blend_in: 0.2,  blend_out: 0.35, end: Some(2.0)),
+        (name: "hit",     clip: "react",   body: Full, blend_in: 0.06, blend_out: 0.3),
+        (name: "ko",      clip: "stunned", body: Full, blend_in: 0.1,  blend_out: 0.3, then: Some("ko_loop")),
+        (name: "ko_loop", clip: "stunned_loop", body: Full, blend_in: 0.2, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        // Server deer: amble 1.3, bolt 9 m/s (wildlife.rs).
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 1.3), ("gallop", 9.0)], sync: true, max_rate: Some(1.8))),
+    ],
+)

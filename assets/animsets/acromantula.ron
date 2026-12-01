@@ -1,0 +1,51 @@
+// Acromantula (docs/design/enemies.md): HL's `XLarge` spider, on the same
+// `SK_Spider_Skeleton` family as the venomous/woodlouse spiders (spider.ron) — most clips are
+// the shared `SPD_*` set, plus its own dash lunge (`SPD_Cmbt_Atk_Acromantula_Dash_anm`).
+// Overlays `attack<N>` follow the server's attack actions (enemies.rs `strike_of`): 0 the venom
+// spit, 1 the lunge, 2 a close strike; `taunt`/`hit`/`ko` as usual.
+// Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Insects/Spiders/SK_Spider_Skeleton.SK_Spider_Skeleton",
+    root_bone: "RigRoot",
+    clip_dir: "${OPENHL_HOME}/scratch/enemies/acromantula",
+    clips: [
+        (name: "idle",   file: "SPD_BM_Idle_anm.glb",                  looping: true),
+        (name: "walk",   file: "SPD_BM_Walk_Loop_Fwd_anm.glb",         looping: true),
+        (name: "run",    file: "SPD_BM_Run_Loop_Fwd_anm.glb",          looping: true),
+        (name: "spit",   file: "SPD_Cmbt_Atk_Spit_anm.glb"),
+        (name: "lunge",  file: "SPD_Cmbt_Atk_Acromantula_Dash_anm.glb"),
+        (name: "strike", file: "SPD_Cmbt_Atk_Near_Strike_anm.glb"),
+        (name: "rear",   file: "SPD_BM_Idle_Break_01_anm.glb"),
+        (name: "hit",    file: "SPD_Rct_Hit_Fwd_anm.glb",        root_motion: StripAll),
+        (name: "hit_front", file: "SPD_Rct_Hit_Fwd_anm.glb", root_motion: StripAll),
+        (name: "hit_back", file: "SPD_Rct_Hit_Bwd_anm.glb", root_motion: StripAll),
+        (name: "hit_left", file: "SPD_Rct_Hit_Lft_anm.glb", root_motion: StripAll),
+        (name: "hit_right", file: "SPD_Rct_Hit_Rht_anm.glb", root_motion: StripAll),
+        (name: "death",  file: "SPD_Rct_Death_v04_anm.glb",      root_motion: StripAll),
+        // Enemy AI: the summon call (HL `ABL_Spider_Attack_Summon` → `SPD_Cmbt_Atk_Spawn`).
+        (name: "summon", file: "SPD_Cmbt_Atk_Spawn_anm.glb", root_motion: StripAll),
+    ],
+    overlays: [
+        (name: "attack0", clip: "spit",   body: Full, blend_in: 0.1,  blend_out: 0.3),
+        (name: "attack1", clip: "lunge",  body: Full, blend_in: 0.05, blend_out: 0.2),
+        (name: "attack2", clip: "strike", body: Full, blend_in: 0.08, blend_out: 0.25),
+        (name: "taunt",   clip: "rear",   body: Full, blend_in: 0.15, blend_out: 0.3),
+        (name: "hit",     clip: "hit",    body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_front", clip: "hit_front", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_back", clip: "hit_back", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
+        (name: "ko",      clip: "death",  body: Full, blend_in: 0.1,  blend_out: 0.4),
+        (name: "summon",  clip: "summon", body: Full, blend_in: 0.1, blend_out: 0.3),
+    ],
+    initial: "Locomotion",
+    states: [
+        // The server's acromantula gaits (enemies.rs): walk 1.6, jog/run 4.5 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("walk", 1.6), ("run", 4.5)],
+            sync: true,
+            max_rate: Some(1.7),
+        )),
+    ],
+)

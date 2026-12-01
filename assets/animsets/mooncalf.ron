@@ -1,0 +1,25 @@
+// Mooncalf in the wild (docs/design/potions-gathering.md, server `beasts.rs`): HL's own `MOON_BM_*`
+// clips on SK_Mooncalf_Skeleton, resolved natively from the install by name (skel_native.rs; nothing exported
+// or committed). Overlays follow the server's beast actions: 0 `forage` (HL's foraging idle),
+// 1 `alert` (an aggressive species staring a player down). Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Creatures/Mooncalf/SK_Mooncalf_Skeleton.SK_Mooncalf_Skeleton",
+    root_bone: "root",
+    clip_dir: "${OPENHL_HOME}/scratch/beasts/mooncalf",
+    clips: [
+        (name: "idle", file: "MOON_BM_Standing_anm.glb", looping: true),
+        (name: "walk", file: "MOON_BM_Walk_anm.glb", looping: true),
+        (name: "trot", file: "MOON_BM_Trot_anm.glb", looping: true),
+        (name: "gallop", file: "MOON_BM_Gallop_anm.glb", looping: true),
+        (name: "forage", file: "MOON_BM_Foraging_anm.glb"),
+        (name: "alert", file: "MOON_BM_Alert_anm.glb"),
+    ],
+    overlays: [
+        (name: "forage", clip: "forage", body: Full, blend_in: 0.3, blend_out: 0.4),
+        (name: "alert",  clip: "alert",  body: Full, blend_in: 0.2, blend_out: 0.4),
+    ],
+    initial: "Locomotion",
+    states: [
+        (name: "Locomotion", motion: Blend1D(param: GroundSpeed, points: [("idle", 0.0), ("walk", 1.0), ("trot", 2.5), ("gallop", 5.0)], sync: true, max_rate: Some(1.8))),
+    ],
+)

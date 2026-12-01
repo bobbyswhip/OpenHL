@@ -1,0 +1,64 @@
+// Ghost animation set (docs/design/npc-schedules.md "Ghosts"): HL's own ghost locomotion,
+// `/Game/Animation/Human/Ghosts/Ghst_BM_*` — the clips `ADA_Ghost` (HL's AnimationArchitect asset
+// for ghosts) maps for idle / slow walk / walk / jog, floating with the legs trailing — plus its
+// idle breaks (`Ghst_BM_IdleBreak_v01..06`), played now and then by `net::npcs::ghost_idle_breaks`
+// and held as the "talk" task. `net::npcs::npc_animset` puts ghost rigs on this set.
+// Names and paths only. Schema: crates/client/src/anim/def.rs.
+AnimSetDef(
+    skeleton: "/Game/RiggedObjects/Characters/Biped_Skeleton.Biped_Skeleton",
+    root_bone: "Reference",
+    clip_dir: "${OPENHL_HOME}/scratch/m1",
+    foot_bones: ["LeftFoot", "RightFoot"],
+    face_bones: [
+        "face", "jaw", "mouth_bag", "teeth_upr", "teeth_lwr",
+        "tongue_jaw", "tongue_01", "tongue_02", "tongue_03", "tongue_04", "tongue_05", "tongue_06",
+        "eye_left", "eye_right",
+        "eye_lid_right", "eye_lid_out_right", "eye_lid_in_right",
+        "eye_lid_left", "eye_lid_out_left", "eye_lid_in_left",
+        "brow_out_left", "brow_in_left", "brow_in_right", "brow_out_right",
+        "lip_corners", "lip_upper", "lip_lower", "lip_upper2", "lip_lower2",
+        "lip_upper_right", "lip_lower_right", "lip_upper_left", "lip_lower_left", "lip_left", "lip_right",
+        "nose",
+    ],
+
+    clips: [
+        (name: "idle",      file: "anim_Ghst_BM_Idle_v01_anm.glb",           looping: true),
+        (name: "slowwalk",  file: "anim_Ghst_BM_SlowWalk_Loop_Fwd_anm.glb",  looping: true),
+        (name: "walk",      file: "anim_Ghst_BM_Walk_Loop_Fwd_anm.glb",      looping: true),
+        (name: "jog",       file: "anim_Ghst_BM_Jog_Loop_Fwd_anm.glb",       looping: true),
+        // Optional (`task_*`): a missing one only drops its overlay.
+        (name: "task_idlebreak_1", file: "anim_Ghst_BM_IdleBreak_v01_anm.glb"),
+        (name: "task_idlebreak_2", file: "anim_Ghst_BM_IdleBreak_v02_anm.glb"),
+        (name: "task_idlebreak_3", file: "anim_Ghst_BM_IdleBreak_v03_anm.glb"),
+        (name: "task_idlebreak_4", file: "anim_Ghst_BM_IdleBreak_v04_anm.glb"),
+        (name: "task_idlebreak_5", file: "anim_Ghst_BM_IdleBreak_v05_anm.glb"),
+        (name: "task_idlebreak_6", file: "anim_Ghst_BM_IdleBreak_v06_anm.glb"),
+        (name: "task_talk_loop",   file: "anim_Ghst_BM_IdleBreak_v02_anm.glb", looping: true),
+        (name: "task_idle_v2",     file: "anim_Ghst_BM_Idle_v02_anm.glb", looping: true),
+    ],
+
+    upper_body_root: Some("Spine"),
+    overlays: [
+        (name: "idlebreak_1", clip: "task_idlebreak_1", body: Full, blend_in: 0.5, blend_out: 0.6),
+        (name: "idlebreak_2", clip: "task_idlebreak_2", body: Full, blend_in: 0.5, blend_out: 0.6),
+        (name: "idlebreak_3", clip: "task_idlebreak_3", body: Full, blend_in: 0.5, blend_out: 0.6),
+        (name: "idlebreak_4", clip: "task_idlebreak_4", body: Full, blend_in: 0.5, blend_out: 0.6),
+        (name: "idlebreak_5", clip: "task_idlebreak_5", body: Full, blend_in: 0.5, blend_out: 0.6),
+        (name: "idlebreak_6", clip: "task_idlebreak_6", body: Full, blend_in: 0.5, blend_out: 0.6),
+        // Held while the server says the ghost is talking (`Npc::task` Talk → "task_talk").
+        (name: "task_talk",   clip: "task_talk_loop",   body: Upper, blend_in: 0.6, blend_out: 0.6),
+        (name: "task_browse", clip: "task_idle_v2",     body: Full,  blend_in: 0.6, blend_out: 0.6),
+    ],
+
+    initial: "Locomotion",
+    states: [
+        // HL's ghost speeds: ScheduledEntity mobility 4.5-5 m/s at the top, drifting below 1 m/s.
+        (name: "Locomotion", motion: Blend1D(
+            param: GroundSpeed,
+            points: [("idle", 0.0), ("slowwalk", 0.7), ("walk", 1.4), ("jog", 4.5)],
+            sync: true,
+            max_rate: Some(1.4),
+        )),
+    ],
+    transitions: [],
+)
