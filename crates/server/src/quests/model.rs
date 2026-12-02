@@ -626,6 +626,18 @@ impl Book {
             self.dirty.insert(k.clone());
             out.push(Outcome::Expired { inst: k });
         }
+        // A pool's picks change when the student goes up a Year mid-period (the pool grows). The tasks already in
+        // the book for this period count against the pool's quota, so a promotion adds none on top.
+        let pools = [&cat.daily_pool, &cat.weekly_pool, &cat.house_pool];
+        let pool_of = |id: &String| pools.iter().position(|p| p.contains(id));
+        let mut room = pools.map(|p| offered.iter().filter(|i| p.contains(i)).count());
+        for e in self.entries.values() {
+            if let (Some(k), Some(d)) = (pool_of(&e.def), cat.quest(&e.def)) {
+                if period_of(d.repeat, ctx.now) == e.period {
+                    room[k] = room[k].saturating_sub(1);
+                }
+            }
+        }
         for def in &cat.quests {
             if def.repeat != Repeat::Once && !offered.contains(&def.id) {
                 continue;
@@ -634,6 +646,12 @@ impl Book {
             let inst = inst_id(&def.id, &period);
             if self.entries.contains_key(&inst) || self.lock_reason(cat, def, ctx).is_some() {
                 continue;
+            }
+            if let Some(k) = pool_of(&def.id) {
+                if room[k] == 0 {
+                    continue;
+                }
+                room[k] -= 1;
             }
             let state = if def.auto { QuestState::Active } else { QuestState::Available };
             self.entries.insert(inst.clone(), Entry { def: def.id.clone(), period, state, counts: vec![0; def.objectives.len()], completed_at: None });

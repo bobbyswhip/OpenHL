@@ -312,6 +312,27 @@ mod tests {
         assert!(quota == 0 || seen > 0, "requests are offered");
     }
 
+    /// Loopcheck (live run): a student who went up a Year mid-day held 4 dailies, 2 of them requests. The day's
+    /// tasks already in the book fill the quota, so a promotion adds none.
+    #[test]
+    fn going_up_a_year_adds_no_dailies() {
+        let (cat, _) = content::build(None, &facts());
+        let mut changed = 0;
+        for day in 0..60i64 {
+            let at = |year| Ctx { year, now: 1_760_000_000 + day * 86_400, character: 7 + day, own_room: None, dungeon: None };
+            let mut book = Book::default();
+            let before = Book::offered(&cat, &at(1), "Hufflepuff", 3, 0, 0);
+            book.refresh(&cat, &at(1), &before);
+            let after = Book::offered(&cat, &at(3), "Hufflepuff", 3, 0, 0);
+            changed += usize::from(before != after);
+            book.refresh(&cat, &at(3), &after);
+            let today: Vec<&QuestDef> = book.entries.values().filter_map(|e| cat.quest(&e.def)).filter(|q| cat.daily_pool.contains(&q.id)).collect();
+            assert_eq!(today.len(), 3, "day {day}: still three dailies");
+            assert!(today.iter().filter(|q| q.is_request()).count() <= super::super::DAILY_REQUESTS.get() as usize);
+        }
+        assert!(changed > 0, "the picks do change with the Year");
+    }
+
     /// No new gold: a request pays what the generic dailies pay, its pool averages no more than theirs at any Year,
     /// and the best three tasks a day pay what they did before requests.
     #[test]

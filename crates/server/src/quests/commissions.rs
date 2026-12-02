@@ -676,7 +676,7 @@ pub fn year_two_good(item: &str) -> bool {
 
 /// Hamlet boards: the day's Hogsmeade board (`rows`, as it would be posted) shares its promise with the hamlet orders
 /// `wants` at `pay` a unit. The hamlet orders get at most [`HAMLET_SHARE`] of what `rows` promise; the board's own
-/// orders (not events' or happenings') shrink by what they took, then the lines at the back give way, so the day
+/// orders (not events' or happenings') give up spare units for what they took and none is dropped, so the day
 /// never promises more than `rows` did alone.
 pub fn share_with_hamlets(day: i64, mut rows: Vec<CommissionRow>, wants: &[(String, String, u32)], pay: impl Fn(&str) -> u32) -> Vec<CommissionRow> {
     let before = promised(&rows);

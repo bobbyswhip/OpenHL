@@ -37,6 +37,7 @@ topic tags) is described in `site/README.md`.
 ### Fixed
 
 - [economy] `/deliver` away from every shop on the board says commissions go to the shop that posted them, instead of "Nothing you carry is wanted at this shop today".
+- [quests] Going up a Year during the day no longer adds extra daily tasks.
 - [travel] `/tp` to coordinates lands exactly there when the spot is free, and otherwise on the nearest free spot, never inside another player. A teleport that can't land tells the player why.
 - The bow and dance emotes no longer lift the character into the air.
 - The dance emote stays on the spot instead of drifting a metre or more away from where the character really stands.
