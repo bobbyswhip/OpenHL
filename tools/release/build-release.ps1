@@ -210,7 +210,8 @@ Copy-Item (Join-Path $Repo 'docs\release\server-hosting.md') (Join-Path $Server 
 $wasmDir = Join-Path $Target 'wasm32-wasip2\release'
 # The SDK sample (hello-world) is for plugin authors, not a server feature: it stays out of the bundle.
 # openhl-schedules is held back from 1.0: it still places students by the pre-rc183 rule.
-$samples = @('hello-world', 'sdk-examples', 'openhl-schedules')
+# pack-demo is the content-pack sample: its own workspace, built by whoever tries it.
+$samples = @('hello-world', 'sdk-examples', 'openhl-schedules', 'pack-demo')
 foreach ($p in Get-ChildItem -Directory (Join-Path $Repo 'plugins') | Where-Object { (Test-Path (Join-Path $_.FullName 'plugin.toml')) -and ($samples -notcontains $_.Name) }) {
     $wasm = Join-Path $wasmDir (($p.Name -replace '-', '_') + '.wasm')
     if (-not (Test-Path $wasm)) { throw "missing $wasm (plugin build)" }
