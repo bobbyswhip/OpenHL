@@ -812,7 +812,14 @@ struct PopStats {
     churn: u32,
     /// rc183: door exits held back so a doorway lets people out one at a time ([`door_trickle`]).
     door_waits: u32,
+    /// Closest two walking NPCs have come (feet, flat m; `None` before any two walked) and the
+    /// pair-seconds spent under [`CLOSE_WALKERS_M`] ([`walker_spacing`], `/npcs audit`).
+    closest_walkers: Option<f32>,
+    close_walker_secs: f32,
 }
+
+/// Two walking NPCs nearer than this (m, feet) count as walking into each other (`/npcs audit`).
+const CLOSE_WALKERS_M: f32 = 0.6;
 
 /// rc183: a body back within this many seconds of dissolving counts as churn.
 const CHURN_SECS: f32 = 15.0;
@@ -1931,7 +1938,7 @@ impl Plugin for PopulationPlugin {
                     .init_resource::<NpcStalls>()
                     .add_systems(
                         Update,
-                        (follow_weather, stage_in, npc_audit, commands_in, resolve, embody, use_stations, invalidate_nav_cache, plan_paths, steer, log_stalls, npc_tasks, crowd, drift_crowd, spell_clear, stroll_crowd, npc_rooms, log_population).chain(),
+                        (follow_weather, stage_in, npc_audit, commands_in, resolve, embody, use_stations, invalidate_nav_cache, plan_paths, steer, log_stalls, npc_tasks, crowd, drift_crowd, spell_clear, stroll_crowd, npc_rooms, walker_spacing, log_population).chain(),
                     )
                     .add_systems(FixedUpdate, pin_staged);
             }
@@ -2337,7 +2344,15 @@ fn npc_audit(
     }
     let a = audit(&bodies);
     for _ in mine {
-        println!("npc audit {} | {} | churn {} (door waits {})", clock.label(), a.line(), pop.stats.churn, pop.stats.door_waits);
+        let closest = pop.stats.closest_walkers.map_or("-".to_owned(), |d| format!("{d:.2} m"));
+        println!(
+            "npc audit {} | {} | churn {} (door waits {}) | walkers closest {closest}, {:.1} pair-s under {CLOSE_WALKERS_M} m",
+            clock.label(),
+            a.line(),
+            pop.stats.churn,
+            pop.stats.door_waits,
+            pop.stats.close_walker_secs
+        );
     }
 }
 
@@ -3082,12 +3097,15 @@ fn steer(
                     aim = flat + Vec3::new(-dir.z, 0.0, dir.x) * off;
                 }
                 // ... and out of every other NPC (not on a stair flight, nor in the last stretch to
-                // its own spot, which it must reach).
+                // its own spot, which it must reach: a seat beside seated neighbours).
+                let mut pace_apart = 1.0;
                 if !npc_feet.is_empty() && !turn_to_stairs && !(last && d < 1.5) {
-                    aim = nav::separate(feet, aim, named_key(me), &npc_feet) * aim.length();
+                    let apart = nav::separate(feet, aim, named_key(me), &npc_feet, |_| true);
+                    aim = apart.dir * aim.length();
+                    pace_apart = apart.speed;
                 }
                 next.yaw = f32::atan2(-aim.x, -aim.z);
-                next.move_dir = Vec2::Y;
+                next.move_dir = Vec2::Y * pace_apart;
                 // Make way: a player in the corridor ahead is passed with a sidestep, one standing on
                 // the waypoint is waited for (the crowd's rule, `nav::yield_to_bodies`).
                 let mut yielding = false;
@@ -3965,17 +3983,19 @@ fn stroll_crowd(
         // trailer2: each walker at its own pace (±6 %, from its id), so a stroller and the companion
         // that set off with it don't stride in step.
         let pace = 1.0 + ((id_hash >> 20) % 1000) as f32 / 1000.0 * 0.12 - 0.06;
-        let speed = tuning::CROWD_STROLL_SPEED.get() * steer.speed * hurry.max(rain_hurry) * pace;
-        let step = (speed * dt).min(len);
         let dir = if steer.yielding { steer.dir } else { d / len };
-        // ... and out of every other NPC (`nav::separate`), short of its own spot; a sidestep into a
-        // wall keeps the straight line.
-        let dir = if !others.is_empty() && len > 1.0 {
-            let s = nav::separate(b.pos, dir, crowd_key(m.row, m.i), &others);
-            if s != dir && nav::passable(&spatial, filter, b.pos, b.pos + s * 0.5) { s } else { dir }
+        // ... and out of every other NPC (`nav::separate`), never into a wall; the last metre to its own
+        // spot straight on, only slowed (it must reach it).
+        let apart = if !others.is_empty() {
+            let floor: &SpatialQueryFilter = filter;
+            let a = nav::separate(b.pos, dir, crowd_key(m.row, m.i), &others, |s| nav::passable(&spatial, floor, b.pos, b.pos + s * 0.5));
+            if len > 1.0 { a } else { nav::Apart { dir, speed: a.speed } }
         } else {
-            dir
+            nav::Apart { dir, speed: 1.0 }
         };
+        let dir = apart.dir;
+        let speed = tuning::CROWD_STROLL_SPEED.get() * steer.speed * apart.speed * hurry.max(rain_hurry) * pace;
+        let step = (speed * dt).min(len);
         // rc94: the next steps are onto a flight that is not standing: wait at its edge (this
         // close, the walker is building it: `ambient::drive_staircases`), at most
         // `npc.stair_wait_secs`, then go on (only an escape keeps a flight from building).
@@ -4343,6 +4363,31 @@ fn npc_rooms(
         if cell != brain.cell {
             brain.cell = cell;
             commands.entity(e).insert(rooms.player_rooms(cell));
+        }
+    }
+}
+
+/// How close walking NPCs come to each other (`/npcs audit`): the closest pair so far and the
+/// pair-seconds under [`CLOSE_WALKERS_M`]. Walking: a named body on its path, a crowd member on a walk.
+fn walker_spacing(time: Res<Time<Real>>, mut pop: ResMut<Population>, named: Query<(&Position, &NpcBrain)>, crowd: Query<(&Position, &CrowdMember)>) {
+    let walkers: Vec<Vec3> = named
+        .iter()
+        .filter(|(_, b)| !b.arrived && !b.path.is_empty())
+        .map(|(p, _)| p.0)
+        .chain(crowd.iter().filter(|(_, m)| pop.crowd.get(&(m.row, m.i)).is_some_and(|b| b.walk.is_some())).map(|(p, _)| p.0))
+        .collect();
+    let dt = time.delta_secs().min(0.1);
+    for (i, a) in walkers.iter().enumerate() {
+        for b in &walkers[i + 1..] {
+            if (a.y - b.y).abs() > 1.0 {
+                continue;
+            }
+            let d = a.with_y(0.0).distance(b.with_y(0.0));
+            let s = &mut pop.stats;
+            s.closest_walkers = Some(s.closest_walkers.map_or(d, |c| c.min(d)));
+            if d < CLOSE_WALKERS_M {
+                s.close_walker_secs += dt;
+            }
         }
     }
 }

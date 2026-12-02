@@ -646,35 +646,111 @@ pub fn yield_to_bodies(feet: Vec3, goal: Vec3, bodies: &[Vec3]) -> Steer {
 /// Centre distance (m) inside which two NPCs ease apart ([`separate`]).
 pub const SEPARATE_M: f32 = 0.8;
 
-/// NPC-to-NPC local avoidance (trailer2: two walkers on one path walked inside each other). The
-/// walker at `feet` heading `dir` (flat) bends sideways away from every other NPC (`others`: feet,
-/// key) within [`SEPARATE_M`] on its storey, harder the closer it is; it never slows or stops, so
-/// nobody waits on anybody. Two bodies on the very same line split by key (the lower key to the
-/// left), so a pair on one path takes opposite sides. `me` is the walker's own key (skipped).
-pub fn separate(feet: Vec3, dir: Vec3, me: u64, others: &[(Vec3, u64)]) -> Vec3 {
+/// How far ahead (m) a walker starts to swing wide of an NPC on its line ([`separate`]).
+const SEPARATE_LOOK_M: f32 = 2.5;
+
+/// Slowest a walker goes while it makes way for another NPC ([`separate`]): it never stands still.
+const SEPARATE_MIN_SPEED: f32 = 0.3;
+
+/// How a walker keeps out of other NPCs this frame ([`separate`]): heading (unit, flat) and a factor
+/// on its walk speed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Apart {
+    pub dir: Vec3,
+    pub speed: f32,
+}
+
+/// NPC-to-NPC local avoidance (trailer2: two walkers walked inside each other). The walker at
+/// `feet` heading `dir` (flat) keeps [`SEPARATE_M`] from every other NPC (`others`: feet, key) on
+/// its storey:
+/// - an NPC on its line within [`SEPARATE_LOOK_M`] ahead is passed wide (aiming [`SEPARATE_M`]
+///   beside it), on the side away from it;
+/// - inside [`SEPARATE_M`] it takes no step towards one (the part of its heading that closes on it
+///   is dropped, so paths that cross at any angle slide past rather than converge) and eases
+///   sideways away, harder the closer; it slows as much as it is held back, never below
+///   [`SEPARATE_MIN_SPEED`], and never turns back.
+///
+/// Two bodies on the very same line pass on opposite sides by key. `free(dir)` says whether a
+/// step that way stays on walkable floor: a sidestep into a wall is dropped. `me` is the walker's
+/// own key (skipped).
+pub fn separate(feet: Vec3, dir: Vec3, me: u64, others: &[(Vec3, u64)], free: impl Fn(Vec3) -> bool) -> Apart {
     let dir = dir.with_y(0.0).normalize_or_zero();
+    let straight = Apart { dir, speed: 1.0 };
     if dir == Vec3::ZERO {
-        return dir;
+        return straight;
     }
     let left = Vec3::new(dir.z, 0.0, -dir.x);
-    let mut push = 0.0;
-    for &(p, key) in others {
-        if key == me || (p.y - feet.y).abs() > 1.0 {
-            continue;
+    let near: Vec<(Vec3, u64)> = others.iter().copied().filter(|&(p, key)| key != me && (p.y - feet.y).abs() <= 1.0 && p.with_y(0.0).distance(feet.with_y(0.0)) < SEPARATE_LOOK_M).collect();
+    if near.is_empty() {
+        return straight;
+    }
+    // The side (+1 left, -1 right of `dir`) to pass `p` on: away from it; on the very line, the lower
+    // key passes on one side of the pair's axis and the higher on the other, whichever way each faces.
+    let side_of = |p: Vec3, key: u64| {
+        let rel = (p - feet).with_y(0.0);
+        let lat = rel.dot(left);
+        if lat.abs() > 0.05 {
+            return -lat.signum();
         }
-        let rel = (feet - p).with_y(0.0);
+        let sign = if me < key { 1.0 } else { -1.0 };
+        let axis = if me < key { rel } else { -rel };
+        let w = if axis.length() > 0.01 { Vec3::new(axis.z, 0.0, -axis.x).normalize() * sign } else { left * sign };
+        if w.dot(left) >= 0.0 { 1.0 } else { -1.0 }
+    };
+    // Swing wide of the nearest NPC on the line ahead: aim beside it.
+    let mut v = dir;
+    if let Some(&(p, key)) = near
+        .iter()
+        .filter(|(p, _)| {
+            let rel = (*p - feet).with_y(0.0);
+            rel.dot(dir) > 0.0 && rel.dot(left).abs() < SEPARATE_M
+        })
+        .min_by(|a, b| a.0.distance(feet).total_cmp(&b.0.distance(feet)))
+    {
+        let rel = (p - feet).with_y(0.0);
+        let u = rel.normalize_or(dir);
+        let mut n = Vec3::new(u.z, 0.0, -u.x);
+        if n.dot(left) * side_of(p, key) < 0.0 {
+            n = -n;
+        }
+        v = (rel + n * SEPARATE_M).normalize_or(dir);
+    }
+    // Inside SEPARATE_M: no step towards anyone, and ease sideways away.
+    let mut push = Vec3::ZERO;
+    for &(p, key) in &near {
+        let rel = (p - feet).with_y(0.0);
         let d = rel.length();
         if d >= SEPARATE_M {
             continue;
         }
-        let lat = rel.dot(left);
-        let side = if lat.abs() > 0.02 { lat.signum() } else if me < key { 1.0 } else { -1.0 };
-        push += side * (1.0 - d / SEPARATE_M);
+        let towards = if d > 0.01 { rel / d } else { -left * side_of(p, key) };
+        let closing = v.dot(towards);
+        if closing > 0.0 {
+            v -= towards * closing;
+        }
+        let away = -towards - dir * (-towards).dot(dir);
+        let away = if away.length() > 0.05 { away.normalize() } else { left * side_of(p, key) };
+        push += away * (1.0 - d / SEPARATE_M);
     }
-    if push == 0.0 {
-        return dir;
+    let mut out = v + push;
+    // Never back up: a walker turned round reads as jitter.
+    let back = out.dot(dir);
+    if back < 0.0 {
+        out -= dir * back;
     }
-    (dir + left * push.clamp(-1.0, 1.0) * 1.2).normalize_or(dir)
+    let speed = out.length().clamp(SEPARATE_MIN_SPEED, 1.0);
+    let Some(want) = out.try_normalize() else {
+        return Apart { dir, speed: SEPARATE_MIN_SPEED };
+    };
+    if want == dir || free(want) {
+        return Apart { dir: want, speed };
+    }
+    // The sidestep meets a wall: carry on without it, still taking no step towards anyone (never
+    // the mirror side, which is towards them); with no such heading, the straight line slowed.
+    match v.try_normalize() {
+        Some(slide) if free(slide) => Apart { dir: slide, speed: v.length().clamp(SEPARATE_MIN_SPEED, 1.0) },
+        _ => Apart { dir, speed: SEPARATE_MIN_SPEED },
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -970,41 +1046,115 @@ mod step_tests {
     /// metres and walk on apart; neither ever stops.
     #[test]
     fn walkers_on_one_path_split_apart() {
-        let (dt, speed, goal) = (1.0 / 60.0, 1.3, Vec3::new(0.0, 0.0, -20.0));
-        let mut w = [(Vec3::new(0.0, 0.0, 0.0), 11u64), (Vec3::new(0.01, 0.0, -0.05), 12u64)];
-        let mut gap_late = f32::INFINITY;
-        for i in 0..60 * 8 {
-            let others: Vec<(Vec3, u64)> = w.to_vec();
-            for (p, k) in w.iter_mut() {
-                let dir = separate(*p, goal - *p, *k, &others);
-                assert!(dir.length() > 0.99, "never stops");
-                *p += dir * speed * dt;
-            }
-            if i > 60 * 2 {
-                gap_late = gap_late.min(w[0].0.distance(w[1].0));
-            }
-        }
-        assert!(gap_late > 0.6, "still inside each other: {gap_late:.2} m apart");
+        let goal = Vec3::new(0.0, 0.0, -20.0);
+        let walk = walk_apart(&[(Vec3::ZERO, goal, 1.3), (Vec3::new(0.01, 0.0, -0.05), goal + Vec3::X * 1.0, 1.3)], 10.0, |_| true, 2.0);
+        assert!(walk.closest > 0.6, "still inside each other: {:.2} m apart", walk.closest);
         // Exactly on one line: the keys pick opposite sides.
-        let (a, b) = (separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(Vec3::ZERO, 2)]), separate(Vec3::ZERO, Vec3::NEG_Z, 2, &[(Vec3::ZERO, 1)]));
-        assert!(a.x * b.x < 0.0, "{a:?} {b:?}");
-        // Nobody near, another storey, or itself: straight on.
-        assert_eq!(separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(Vec3::new(2.0, 0.0, 0.0), 2), (Vec3::new(0.0, 3.0, 0.0), 3), (Vec3::ZERO, 1)]), Vec3::NEG_Z);
+        let (a, b) = (separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(Vec3::ZERO, 2)], |_| true), separate(Vec3::ZERO, Vec3::NEG_Z, 2, &[(Vec3::ZERO, 1)], |_| true));
+        assert!(a.dir.x * b.dir.x < 0.0, "{a:?} {b:?}");
+        // Nobody near, another storey, or itself: straight on at full pace.
+        let alone = separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(Vec3::new(3.0, 0.0, 0.0), 2), (Vec3::new(0.0, 3.0, 0.0), 3), (Vec3::ZERO, 1)], |_| true);
+        assert_eq!(alone, Apart { dir: Vec3::NEG_Z, speed: 1.0 });
     }
 
-    /// A walker meets an NPC standing on its line: it bends round it (never through it) and goes on.
+    /// A walker meets an NPC standing on its line: it passes wide of it and goes on.
     #[test]
     fn walker_bends_round_a_standing_npc() {
-        let (dt, speed, goal) = (1.0 / 60.0, 1.3, Vec3::new(0.0, 0.0, -10.0));
-        let standing = (Vec3::new(0.0, 0.0, -5.0), 9u64);
-        let mut p = Vec3::ZERO;
+        let (goal, standing) = (Vec3::new(0.0, 0.0, -10.0), Vec3::new(0.0, 0.0, -5.0));
+        let walk = walk_apart(&[(Vec3::ZERO, goal, 1.3), (standing, standing, 0.0)], 12.0, |_| true, 0.0);
+        assert!(walk.closest > 0.7, "walked through it: {:.2} m", walk.closest);
+        assert!(walk.arrived[0], "went on to its goal");
+    }
+
+    /// Walks NPCs (start, goal, m/s; a speed of 0 stands) with [`separate`] the way the crowd does, on
+    /// the floor `free` says is walkable, for `secs`. Returns the closest any two came (after `settle`
+    /// seconds) and who reached their goal. Asserts nobody steps off the floor and every walker short
+    /// of its goal keeps moving.
+    fn walk_apart(walkers: &[(Vec3, Vec3, f32)], secs: f32, free: impl Fn(Vec3) -> bool, settle: f32) -> Walk {
+        let dt = 1.0 / 30.0;
+        let mut at: Vec<Vec3> = walkers.iter().map(|w| w.0).collect();
         let mut closest = f32::INFINITY;
-        for _ in 0..60 * 12 {
-            let dir = separate(p, goal - p, 1, &[standing]);
-            p += dir * speed * dt;
-            closest = closest.min(p.distance(standing.0));
+        for i in 0..(secs / dt) as usize {
+            let others: Vec<(Vec3, u64)> = at.iter().enumerate().map(|(k, p)| (*p, k as u64 + 1)).collect();
+            for (k, &(_, goal, speed)) in walkers.iter().enumerate() {
+                let p = at[k];
+                let len = (goal - p).with_y(0.0).length();
+                if speed == 0.0 || len < 0.05 {
+                    continue;
+                }
+                let a = if len > 1.0 { separate(p, goal - p, k as u64 + 1, &others, |s| free(p + s * 0.5)) } else { Apart { dir: (goal - p) / len, speed: 1.0 } };
+                assert!(a.speed >= SEPARATE_MIN_SPEED, "walker {k} stopped at {p:?}");
+                let next = p + a.dir * (speed * a.speed * dt).min(len);
+                assert!(free(next), "walker {k} stepped off the floor at {next:?}");
+                at[k] = next;
+            }
+            if i as f32 * dt >= settle {
+                for (k, a) in at.iter().enumerate() {
+                    for b in &at[k + 1..] {
+                        closest = closest.min(a.distance(*b));
+                    }
+                }
+            }
         }
-        assert!(closest > 0.3, "walked through it: {closest:.2} m");
-        assert!(p.distance(goal) < 1.0, "went on to its goal: {p:?}");
+        Walk { closest, arrived: walkers.iter().zip(&at).map(|(w, p)| p.distance(w.1) < 0.1).collect() }
+    }
+
+    struct Walk {
+        closest: f32,
+        arrived: Vec<bool>,
+    }
+
+    /// v3-crowd take: two walkers met head-on. Exactly on one line, and a hand off it, they pass
+    /// each other [`SEPARATE_M`]-ish apart and both arrive.
+    #[test]
+    fn head_on_walkers_pass_apart() {
+        for off in [0.0, 0.1, 0.3] {
+            let walk = walk_apart(&[(Vec3::ZERO, Vec3::new(0.0, 0.0, -12.0), 1.35), (Vec3::new(off, 0.0, -12.0), Vec3::new(off, 0.0, 0.0), 1.3)], 20.0, |_| true, 0.0);
+            assert!(walk.closest > 0.7, "offset {off}: {:.2} m apart", walk.closest);
+            assert!(walk.arrived.iter().all(|a| *a), "offset {off}: {:?}", walk.arrived);
+        }
+    }
+
+    /// v3-b (Hogsmeade, 0.28 m): two strollers whose paths crossed at ~70° converged for seconds,
+    /// each bending only ~30° away. Crossing at any angle, they slide past each other instead.
+    #[test]
+    fn crossing_walkers_keep_apart() {
+        for deg in [30.0f32, 70.0, 90.0, 135.0] {
+            let a = deg.to_radians();
+            let dir_b = Vec3::new(a.sin(), 0.0, -a.cos());
+            // Both reach the crossing point (the origin) at the same moment.
+            let walkers = [(Vec3::new(0.0, 0.0, 6.0), Vec3::new(0.0, 0.0, -6.0), 1.3), (-dir_b * 6.0, dir_b * 6.0, 1.3)];
+            let walk = walk_apart(&walkers, 20.0, |_| true, 0.0);
+            assert!(walk.closest > 0.6, "{deg}°: {:.2} m apart", walk.closest);
+            assert!(walk.arrived.iter().all(|a| *a), "{deg}°: {:?}", walk.arrived);
+        }
+    }
+
+    /// A walker catching up with a slower one on its line goes round it, not through it.
+    #[test]
+    fn overtaking_walker_goes_round() {
+        let walkers = [(Vec3::ZERO, Vec3::new(0.0, 0.0, -16.0), 1.4), (Vec3::new(0.0, 0.0, -2.0), Vec3::new(0.0, 0.0, -18.0), 0.7)];
+        let walk = walk_apart(&walkers, 30.0, |_| true, 0.0);
+        assert!(walk.closest > 0.7, "{:.2} m apart", walk.closest);
+        assert!(walk.arrived.iter().all(|a| *a), "{:?}", walk.arrived);
+    }
+
+    /// Head-on in a corridor: 1.4 m wide, they pass apart without leaving it; 0.5 m wide (no room
+    /// to pass) they squeeze by slowly, neither stalls and neither steps into a wall.
+    #[test]
+    fn corridor_walkers_never_leave_it_or_stall() {
+        let walkers = [(Vec3::ZERO, Vec3::new(0.0, 0.0, -12.0), 1.35), (Vec3::new(0.05, 0.0, -12.0), Vec3::new(0.05, 0.0, 0.0), 1.3)];
+        let walk = walk_apart(&walkers, 25.0, |p| p.x.abs() <= 0.7, 0.0);
+        assert!(walk.closest > 0.6, "wide: {:.2} m apart", walk.closest);
+        assert!(walk.arrived.iter().all(|a| *a), "wide: {:?}", walk.arrived);
+        let walk = walk_apart(&walkers, 40.0, |p| p.x.abs() <= 0.25, 0.0);
+        assert!(walk.arrived.iter().all(|a| *a), "narrow: {:?}", walk.arrived);
+        // after1 (Hogsmeade): a sidestep into a wall took the mirror heading, straight at the other
+        // NPC, flipping every frame. Blocked, it never turns towards the other more than straight on.
+        let other = Vec3::new(0.3, 0.0, -0.2);
+        for free_x in [0.0, 0.5, 2.0] {
+            let a = separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(other, 2)], |s| s.x >= -free_x && s.x <= 0.05);
+            assert!(a.dir.dot(other.normalize()) <= Vec3::NEG_Z.dot(other.normalize()) + 1e-4, "{free_x}: {a:?}");
+        }
     }
 }
