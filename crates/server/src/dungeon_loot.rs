@@ -394,7 +394,7 @@ pub mod tuning {
         #[prop(unit = "x", min = 0.0, max = 4.0)]
         pub static HEALTH_REGEN: f32 = 1.0;
         /// A dungeon with no boss gets a guardian's cache: the chest nearest its final spawn volume (the one farthest
-        /// from the arrival, as `champion_from_band` picks it; within `boss_cache_m`) is a boss cache, sealed until that
+        /// from the arrival, as `champion_from_band` picks it; however far) is a boss cache, sealed until that
         /// volume is cleared this cycle and no group within `boss_cache_m` is still fighting. false: only HL's bosses guard
         /// a cache. Read when a dungeon's objects load.
         #[prop()]

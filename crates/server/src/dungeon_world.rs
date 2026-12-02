@@ -642,14 +642,19 @@ fn parse_world(key: &str, dir: &Path, v: &Value, layer: u32, room: RoomId, band:
         info!("dungeon {key}: {} mover(s): {}", movers.len(), kinds.join("; "));
     }
     let guardian = if boss_spots.is_empty() { guard_nearest(&mut chests, guardian) } else { None };
+    // A boss with no chest within reach still guards one: the chest nearest it.
+    if !chests.iter().any(|(c, _)| c.boss) {
+        guard_nearest(&mut chests, boss_spots.first().copied());
+    }
     DWorld { key: key.to_owned(), layer, room, band, doors, burnables, braziers, clusters, pieces, movers, moths, carrying: HashMap::new(), gates, chests, boss_spots, guardian, cycle: 0, opened_at: crate::store::now(), boss_down: false, occupants: 0, empty_since: None }
 }
 
-/// `dungeon.guardian_cache`: the chest nearest `spot` (the final volume of a dungeon with no boss), within
-/// [`BOSS_CACHE_M`], becomes its guardian's cache (a boss cache). Returns `spot` when one did.
+/// `dungeon.guardian_cache`: the chest nearest `spot` (the final volume of a dungeon with no boss) becomes its
+/// guardian's cache (a boss cache), however far it stands: every dungeon with a chest has one. Returns `spot` when
+/// one did.
 fn guard_nearest(chests: &mut [(Chest, Net)], spot: Option<Vec3>) -> Option<Vec3> {
     let spot = spot?;
-    let (c, _) = chests.iter_mut().filter(|(c, _)| c.pos.distance(spot) <= BOSS_CACHE_M.get()).min_by(|a, b| a.0.pos.distance_squared(spot).total_cmp(&b.0.pos.distance_squared(spot)))?;
+    let (c, _) = chests.iter_mut().min_by(|a, b| a.0.pos.distance_squared(spot).total_cmp(&b.0.pos.distance_squared(spot)))?;
     c.cache = true;
     c.boss = true;
     Some(spot)
@@ -2242,9 +2247,13 @@ mod tests {
         // A boss guards its own caches; the final room adds none.
         let mut b = parse_world("GobMine_Dungeon_07", Path::new("."), &v, 2, room(), 4, vec![Vec3::new(9.0, 0.0, 0.0)], Some(spot));
         assert_eq!((b.guardian, kind(&b, "L:Far"), kind(&b, "L:Nearer")), (None, (true, true), (false, false)));
-        // No chest within reach of the final volume: no guardian.
+        // No chest within reach of the final volume, or of a boss: the nearest one in the dungeon is still its cache.
         let far = parse_world("Cav_Dungeon_05", Path::new("."), &v, 2, room(), 2, vec![], Some(Vec3::new(500.0, 0.0, 0.0)));
-        assert!(far.guardian.is_none() && far.chests.iter().all(|c| !c.0.cache));
+        assert!(far.guardian.is_some() && kind(&far, "L:Near") == (true, true) && far.chests.iter().filter(|c| c.0.cache).count() == 1);
+        let lone = parse_world("Pensieve_Tomb_1", Path::new("."), &v, 2, room(), 4, vec![Vec3::new(-400.0, 0.0, 0.0)], None);
+        assert!(lone.guardian.is_none() && kind(&lone, "L:Far") == (true, true) && lone.chests.iter().filter(|c| c.0.boss).count() == 1);
+        let none = parse_world("Cav_Dungeon_05", Path::new("."), &serde_json::Value::Null, 2, room(), 2, vec![], Some(spot));
+        assert!(none.guardian.is_none(), "no chest, no guardian");
         assert!(crate::dungeon_loot::GUARDIAN_CACHE.get(), "default on");
         // Sealed until the final volume is cleared this cycle; opened once; sealed again after the reset.
         let mut w = w;

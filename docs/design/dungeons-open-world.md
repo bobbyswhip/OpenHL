@@ -223,7 +223,8 @@ HL's chests roll HL's single-player tables. Ours (`dungeon_loot.rs`) tie to prog
 - **Guardian caches, Felix and empty chests (loopcheck pass, 2026-12-02):** HL's data padlocks no dungeon chest
   (every chest's `lock.locked` is false) and only a few dungeons have a live boss (GobMine_Dungeon_07, Cav_Dungeon_05, the Pensieve tombs), so the cache pool was
   out of reach. A dungeon with no boss now has one guardian's cache: the chest nearest its final spawn volume (the
-  champion's volume, farthest from the arrival; within `dungeon.boss_cache_m`), a boss cache sealed until every
+  champion's volume, farthest from the arrival; however far the chest stands, and a boss with no chest in reach guards its nearest
+  one the same way), a boss cache sealed until every
   volume at that spot is cleared this cycle and no group within `dungeon.boss_cache_m` is still fighting
   (`dungeon.guardian_cache`). A boss or guardian cache holds a Felix Felicis
   with `dungeon.boss_felix_chance` (0.05), at most one a day per account (tally `dfelix`). A chest the many-chest
