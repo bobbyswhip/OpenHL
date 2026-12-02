@@ -629,7 +629,8 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
     let mut fbook = vivarium::FenceBook::default();
     // rc124: what Penny's Creature Feed costs, for the launch world's keepers (`launch_keepers`). The Room-open worlds
     // keep their feed-limited keepers as the gates measured them (fed in full, rc124's crowd gap rises +0.87 -> +1.04).
-    let feed_price = (cfg.launch && cfg.launch_keepers && vendors.sold_by_any("CreatureFeed")).then(|| s.items.buy_price("CreatureFeed").max(1));
+    // Beast-loop pass: at Penny's line price (`vivarium.npc_feed_price`) and within `vivarium.npc_feed_daily`.
+    let feed_price = (cfg.launch && cfg.launch_keepers).then(|| vendors.cheapest(vivarium::NPC_FEED)).flatten().map(|g| g.max(1));
     let (mut outflow, mut stock_sum, mut velocity) = (0i64, 0i64, vec![]);
     let steps = (DAY_H / STEP_H) as i64;
     for d in 0..cfg.days {
@@ -917,7 +918,17 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
                         }
                         // rc124: Penny's Creature Feed is a fixed-price line (no living shop line for `buy_shop`), so
                         // before this a keeper without Mallowsweet left its beasts hungry.
-                        let fed = s.bots[b].inv.take("Mallowsweet_Byproduct", 1) == 1 || (s.buy_shop(b, "CreatureFeed", 1) == 1 && s.bots[b].inv.take("CreatureFeed", 1) == 1) || feed_price.is_some_and(|g| super::debit(&mut s.bots[b].inv, g, Reason::Buy));
+                        let account = s.bots[b].account;
+                        let fed = s.bots[b].inv.take("Mallowsweet_Byproduct", 1) == 1
+                            || (s.buy_shop(b, "CreatureFeed", 1) == 1 && s.bots[b].inv.take("CreatureFeed", 1) == 1)
+                            || feed_price.is_some_and(|g| {
+                                let bought = s.daily.tally(account, vivarium::FEED_TALLY);
+                                let ok = vivarium::feed_refusal(1, bought, vivarium::NPC_FEED_DAILY.get()).is_none() && super::debit(&mut s.bots[b].inv, g, Reason::Buy);
+                                if ok {
+                                    s.daily.add_tally(None, account, vivarium::FEED_TALLY, 1);
+                                }
+                                ok
+                            });
                         if fed {
                             x[b].flip = !x[b].flip;
                             x[b].shed_k[w] += 1;

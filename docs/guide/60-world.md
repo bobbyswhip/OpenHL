@@ -92,7 +92,7 @@
 - Puzzles gate the way: Revelio, Depulso, padlocks (Alohomora), braziers (Incendio), webs.
 - Chests refill; the dungeon resets 10 minutes after it empties.
 - Dungeons are Contested. Natural health regeneration still works inside.
-- Chests pay materials, potions and gear by tier. Gold only on your first run of a dungeon each real day, in 2 dungeons a day, at most 20 g a day per account.
+- Chests pay materials, brewing ingredients and gear by tier (Wiggenweld in Tier 1 only; brew or buy the rest). Gold only on your first run of a dungeon each real day, in 2 dungeons a day, at most 20 g a day per account.
 - A first-come cache goes to whoever opens it; your study group shares it.
 - Logging out inside a dungeon brings you back inside next time.
 

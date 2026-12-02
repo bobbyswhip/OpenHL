@@ -1909,7 +1909,7 @@ fn potion_demand_income() {
     let seeds: u64 = std::env::var("TWO_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
     let buffs: &dyn AnyProp = &crate::dungeon_loot::LOOT_BUFF_POTIONS;
     let tables = |stripped: bool| {
-        buffs.put(stripped.then_some(&PropValue::Bool(false))).expect("prop");
+        buffs.put(Some(&PropValue::Bool(!stripped))).expect("prop");
         let t = (super::sim::dungeon_hour(&db, Switches::ON, 20), super::sim::dungeon_potions_hour(&db, Switches::ON, 20));
         buffs.put(None).expect("prop");
         t
@@ -1927,7 +1927,7 @@ fn potion_demand_income() {
     for world in ["three", "20", "60", "150"] {
         for (label, drink, strip, profile) in states {
             if profile { profile_only(&[]) } else { super::profile::set_for_test(false) }
-            buffs.put(strip.then_some(&PropValue::Bool(false))).expect("prop");
+            buffs.put(Some(&PropValue::Bool(!strip))).expect("prop");
             let t = if strip { stripped } else { today };
             let outs: Vec<Out> = (0..seeds)
                 .map(|seed| {
@@ -1991,8 +1991,8 @@ fn measured_clear_income() {
     let wig: &dyn AnyProp = &crate::dungeon_loot::LOOT_WIGGENWELD_MAX_BAND;
     // (loot_buff_potions false, loot_wiggenweld_max_band 1)
     let set = |strip: bool, w1: bool| {
-        buffs.put(strip.then_some(&PropValue::Bool(false))).expect("prop");
-        wig.put(w1.then_some(&PropValue::Int(1))).expect("prop");
+        buffs.put(Some(&PropValue::Bool(!strip))).expect("prop");
+        wig.put(Some(&PropValue::Int(if w1 { 1 } else { 5 }))).expect("prop");
     };
     let tables = |strip: bool, w1: bool| {
         set(strip, w1);
@@ -2049,7 +2049,8 @@ fn measured_clear_income() {
             println!("| {world} | {label} | {:.1} | {:.1} ({:.0} %) | {} | {} | {} | {made:.1} | {sunk:.1} | {:+.1} |", b.0 / nb, b.1 / nb, 100.0 * b.1 / b.0.max(1e-9), src("WoundCleaning"), src("Maxima"), src("Edurus"), made - sunk);
         }
     }
-    set(false, false);
+    buffs.put(None).expect("prop");
+    wig.put(None).expect("prop");
     super::profile::set_for_test(false);
 }
 

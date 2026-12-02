@@ -343,9 +343,12 @@ fn launch_world_holds() {
             }
         }
     }
-    // The Room-closed board asks for nothing only the Room makes.
-    for (_, id, _) in commissions::parse_board(&COMMISSIONS_ROOM_CLOSED.get()) {
-        assert!(items.item_type(&id).as_deref() != Some("BeastByProduct"), "{id} is a beast by-product");
+    // The Room-closed board asks for nothing only the Room makes. Beast-loop pass: since rc124 kept beasts produce
+    // outside the Room (`vivarium.care_outside_room`), so its beast by-product orders are filled by keepers.
+    if !crate::vivarium::CARE_OUTSIDE_ROOM.get() {
+        for (_, id, _) in commissions::parse_board(&COMMISSIONS_ROOM_CLOSED.get()) {
+            assert!(items.item_type(&id).as_deref() != Some("BeastByProduct"), "{id} is a beast by-product");
+        }
     }
 }
 

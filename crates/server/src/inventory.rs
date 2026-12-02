@@ -593,6 +593,11 @@ impl VendorCatalogRes {
                 None => out.push(VendorDef { name: display_name(id), id: id.to_owned(), lines: vec![line], gear_shop: false }),
             }
         }
+        // Beast-loop pass: Penny's Creature Feed (HL price 0, the 2 g floor) at `vivarium.npc_feed_price`, a fallback
+        // dearer than a grower's Mallowsweet.
+        for l in out.iter_mut().flat_map(|v| v.lines.iter_mut()).filter(|l| l.item_id == crate::vivarium::NPC_FEED) {
+            l.price = crate::vivarium::NPC_FEED_PRICE.get().max(1);
+        }
         // ror-decor pass: Tomes and Scrolls also sells HL's first-Room decor recipes (`ror::vendor_lines`;
         // `OPENHL_ROR_RECIPE_SOURCES=0`: not).
         for (vendor, item_id, price) in crate::ror::vendor_lines(conn) {
@@ -1280,7 +1285,7 @@ fn handle_buy(
     vendors: Res<VendorCatalogRes>,
     npcs: Query<(&shared::net::Npc, &Position)>,
     mut links: Query<(&mut MessageReceiver<BuyItem>, &ClientInfo, &mut MessageSender<TradeResult>, &mut MessageSender<InventorySync>), With<ClientOf>>,
-    mut players: Query<(&mut Inventory, &Position, Option<&shared::net::PlayerWorld>, Option<&shared::combat::PlayerId>, Option<&mut Appearance>, Option<&crate::school::Student>)>,
+    mut players: Query<(&mut Inventory, &Position, Option<&shared::net::PlayerWorld>, Option<&shared::combat::PlayerId>, Option<&mut Appearance>, Option<&crate::school::Student>, Option<&crate::persist::Persisted>)>,
     barred: Option<Res<crate::school::hogsmeade::HogsmeadeBarred>>,
     mut plugins: Option<ResMut<crate::plugins::PluginHost>>,
     quest_bus: Option<Res<crate::quests::feed::GameBus>>,
@@ -1289,6 +1294,7 @@ fn handle_buy(
     store: Option<Res<crate::store::Store>>,
     crafts: Option<Res<crate::gathering::CraftCatalog>>,
     pop: Option<Res<crate::population::Population>>,
+    mut daily: Option<ResMut<crate::economy::EconomyDaily>>,
 ) {
     for (mut rx, info, mut trade, mut sync) in &mut links {
         // Every request this frame (a fast double-click or a script sends several; `.last()` dropped the rest).
@@ -1308,7 +1314,7 @@ fn handle_buy(
             if crate::contraband::claim_buy(player, &vendor_id, &item_id, qty) {
                 continue;
             }
-            let Ok((mut inv, at, world, pid, look, student)) = players.get_mut(player) else { continue };
+            let Ok((mut inv, at, world, pid, look, student, persisted)) = players.get_mut(player) else { continue };
             let who = info.name.as_deref().unwrap_or("?");
             let deny = |trade: &mut MessageSender<TradeResult>, why: &str| {
                 info!("inventory: {who}'s buy of {item_id} refused ({why})");
@@ -1379,6 +1385,15 @@ fn handle_buy(
                 },
                 _ => unit.saturating_mul(qty),
             };
+            // Beast-loop pass: Penny's Creature Feed is a fallback, `vivarium.npc_feed_daily` an account a day.
+            let feed = (item_id == crate::vivarium::NPC_FEED).then(|| crate::economy::account_key(persisted, pid.map_or(0, |p| p.0)));
+            if let Some(account) = feed {
+                let bought = daily.as_deref_mut().map_or(0, |d| d.tally(account, crate::vivarium::FEED_TALLY));
+                if let Some(why) = crate::vivarium::feed_refusal(qty, bought, crate::vivarium::NPC_FEED_DAILY.get()) {
+                    deny(&mut trade, &why);
+                    continue;
+                }
+            }
             // Economy Stage A: Floo Powder is its own sink in the ledger.
             let reason = if item_id == FLOO_POWDER_ID { crate::economy::Reason::Floo } else { crate::economy::Reason::Buy };
             if !crate::economy::debit(&mut inv, cost, reason) {
@@ -1390,6 +1405,9 @@ fn handle_buy(
                 && let Some(s) = stock.as_deref_mut()
             {
                 s.take(&vendor_id, &item_id, qty);
+            }
+            if let (Some(account), Some(d)) = (feed, daily.as_deref_mut()) {
+                d.add_tally(store.as_deref(), account, crate::vivarium::FEED_TALLY, qty);
             }
             // Stream G: a broom bought is equipped, an upgrade applied, a handle fitted (`wardrobe::on_bought`).
             if let (Some(sw), Some(mut look)) = (wardrobe.as_deref(), look) {
@@ -2590,6 +2608,23 @@ mod tests {
         assert!(n("AugustusHill") > 10, "Gladrags");
         assert!(v.find("AlbieWeekes").unwrap().lines.iter().any(|l| shared::brooms::broom_id(&l.item_id).is_some()), "Spintwitches sells brooms");
         assert!(v.find("AlbieWeekes").unwrap().lines.iter().any(|l| shared::brooms::upgrade_tier(&l.item_id).is_some()), "and HL's broom upgrades");
+    }
+
+    /// Beast-loop pass: against the player's real HL data (skipped without it), Penny sells HL's Creature Feed at
+    /// `vivarium.npc_feed_price` (HL prices it 0: the 2 g floor before), dearer than a Mallowsweet seed's share
+    /// (HL 40 g a seed for 3 harvests of 5), and no shop buys it back.
+    #[test]
+    fn pennys_feed_is_a_fallback() {
+        let Some(home) = shared::paths::openhl_home() else { return };
+        let Some(db) = std::fs::read_dir(home.join("cache")).ok().into_iter().flatten().flatten().map(|e| e.path().join("PhoenixGameData.sqlite")).find(|p| p.is_file()) else { return };
+        let c = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let items = ItemCatalog::load(&c);
+        let v = VendorCatalogRes::load(&c, &items);
+        assert_eq!(items.buy_price(crate::vivarium::NPC_FEED), 2, "HL's 0 on the floor");
+        assert_eq!(v.stockists(crate::vivarium::NPC_FEED), [("Penny".to_owned(), crate::vivarium::NPC_FEED_PRICE.get())]);
+        assert!(crate::vivarium::NPC_FEED_PRICE.get() > items.buy_price("Mallowsweet_Seed").div_ceil(15), "dearer than growing it");
+        assert_eq!(items.sell_price(crate::vivarium::NPC_FEED), None, "never sold back");
+        assert!(!items.is_living(crate::vivarium::NPC_FEED), "a fixed line");
     }
 
     /// rc82 (Room closed): against the player's real HL data (skipped without it), every potion ingredient and

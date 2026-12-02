@@ -349,6 +349,11 @@ fn repeatables(f: &WorldFacts) -> (Vec<QuestDef>, Vec<String>, Vec<String>, Vec<
     add("house_trial", House, "House Board: Merlin's Due", "For the House Cup: solve a Merlin Trial.", 1, vec![obj(Matcher::TrialSolved, 1, "Solve a Merlin Trial")], vec![hp(15)]);
     add("house_tokens", House, "House Board: Keys to the Chest", "For the House Cup: catch a Daedalian Key and bring the token home.", 1, vec![obj(Matcher::KeyCaught, 1, "Catch a Daedalian Key"), obj(Matcher::TokenDeposit, 1, "Deposit a House Token")], vec![hp(15)]);
     add("house_goblins", House, "House Board: Goblin Raid", "For the House Cup: defeat goblins anywhere.", 1, vec![kill(Some("goblin"), None, 10, "Defeat 10 goblins")], vec![hp(15)]);
+    // Castle requests: named staff want goods (`super::requests`; `quests.daily_requests` of them a day).
+    for q in super::requests::defs(f) {
+        d.push(q.id.clone());
+        defs.push(q);
+    }
     (defs, d, w, h)
 }
 

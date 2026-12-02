@@ -65,7 +65,7 @@ Every potting table (the Greenhouses have one) gives you 3 pots of your own: sma
 
 - Seeds come from Hogsmeade's herb shops (The Magic Neep, Dogweed and Deathcap), from wild herbs and from players.
 - **Tired soil:** planting the same plant again yields 1 less each time in a row (down to 2). Rotate crops or use Fertiliser.
-- **Fertiliser** halves what is left of a growing cycle and freshens the soil. The herb shops sell it.
+- **Fertiliser** halves what is left of a growing cycle and freshens the soil. The herb shops sell it, and beast keepers make it from dung (see Beasts).
 
 ## Beasts
 
@@ -79,8 +79,11 @@ Find a beast den, then hold your Nab-Sack on a beast in range until the capture 
 | Den refill | 5 real minutes after a capture |
 
 - Mooncalves come out only at night. Adult Graphorns can't be bagged; they charge if you stay close.
-- **Care:** a beast gives by-products each cycle only if it was fed (Creature Feed or Mallowsweet) and brushed in the last day. Your first brush comes with your first beast.
+- **Care:** a beast gives by-products each cycle only if it was fed and brushed in the last day. Your first brush comes with your first beast.
+- **Feed:** one Mallowsweet a cycle, eaten first. Grow it, pick it or buy it from a grower. Penny's Creature Feed is the fallback: 10 g each, 10 a day per account.
 - Feed, brush and collect anywhere in the open world: `/room vivarium`, `/room feed`, `/room brush`.
+- **Dung Composter:** every fed collection leaves dung. Conjure a Composter for 50 Moonstone (`/room conjure composter`), then `/room run composter` turns one dung into Fertiliser in 4 minutes (`/room take composter`). Use it on your pots or sell it to a grower.
+- Brood and Peck and Spintwitches post commissions for beast by-products (see [Making money](30-gold.md)).
 - Unicorns and Thestrals shed hair a few times a day, less each time.
 - `/room release <beast>` lets one go.
 - **Poacher raids:** poachers camp by a den cluster and its dens stop refilling until players clear the camp.
@@ -110,7 +113,7 @@ Find a beast den, then hold your Nab-Sack on a beast in range until the capture 
 
 | Source | What |
 |---|---|
-| Dungeon chests | materials, potions, gear by the dungeon's danger tier, a little gold |
+| Dungeon chests | materials and brewing ingredients, gear by the dungeon's danger tier, a little gold; Tier 1 chests also hold Wiggenweld |
 | Boss caches | one tier better |
 | Enemies | their drops (fangs, pellets, hides…), sometimes gear |
 | Overland chests | gear and coin, once per character |
@@ -139,4 +142,4 @@ Donate at your house chest in your common room (`E`, or `/project donate <item> 
 
 ## Not open on default servers
 
-The Room of Requirement is closed. With it closed you can't rent its plot, conjure its generators, expand pens, breed beasts, decorate or use the Enchanted Loom.
+The Room of Requirement is closed. With it closed you can't rent its plot, conjure its other generators, expand pens, breed beasts, decorate or use the Enchanted Loom.

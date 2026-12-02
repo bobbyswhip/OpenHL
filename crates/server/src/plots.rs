@@ -71,6 +71,13 @@ pub mod tuning {
         /// care is (`vivarium.care_outside_room`). Same conjuring, input, timer and HL output as in the Room.
         #[prop()]
         pub static REFINER_OUTSIDE_ROOM: bool = false;
+        /// Beast-loop pass: while the Room of Requirement is closed, the Dung Composter is conjured, run and emptied
+        /// anywhere in the Overland (`/room conjure|run|take composter`), as the Refiner is by its switch, so a keeper's
+        /// dung becomes Fertiliser for growers. On by default: unlike the Refiner's Moonstone (a board order), Fertiliser
+        /// is on no board and the fence won't take it; the two shops that stock it buy it back only inside the
+        /// account's capped buy-back (`economy.buyback_daily_max`), so no gold ceiling moves.
+        #[prop()]
+        pub static COMPOSTER_OUTSIDE_ROOM: bool = true;
         /// Fun pass 2: tired soil. A pot planted with the plant it last grew yields `repeat_loss` fewer
         /// a harvest for each time in a row (at most `max_loss` fewer, never below `min_yield`; plants
         /// that yield one are spared). Fertiliser freshens the pot. `seasons`: the season table's extra
@@ -207,6 +214,11 @@ pub const REFINER: &str = "Sanc_MaterialRefiner";
 /// rc127: the Material Refiner works in the Overland ([`REFINER_OUTSIDE_ROOM`] while the Room is closed).
 pub fn refiner_outside_room() -> bool {
     !shared::ror::enabled() && REFINER_OUTSIDE_ROOM.get()
+}
+
+/// Beast-loop pass: the Dung Composter works in the Overland ([`COMPOSTER_OUTSIDE_ROOM`] while the Room is closed).
+pub fn composter_outside_room() -> bool {
+    !shared::ror::enabled() && COMPOSTER_OUTSIDE_ROOM.get()
 }
 /// A generator input meaning one Vivarium collection's dung.
 pub const DUNG: &str = "dung";

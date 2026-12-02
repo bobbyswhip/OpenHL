@@ -21,7 +21,7 @@
 | Starter quests | about 120 g in all | once |
 | Side errands | 15-50 g each | once |
 | Professor assignments | 15 g × the assignment's Year | once |
-| Daily tasks | 9-21 g each, 3 a day | gold once per account per day |
+| Daily tasks (one may be a castle request) | 9-21 g each, 3 a day | gold once per account per day |
 | Weekly tasks | 48-72 g each, 2 a week | gold once per account per week |
 | Challenges (HL's Field Guide challenges) | 20 g × (tier + 1), plus Moonstone and by-products | once per tier per account |
 | Collections | 25, 50, 75 and 100 g as each collection reaches a quarter, half, three quarters and all | once per account |
@@ -43,8 +43,8 @@ Hogsmeade's shopkeepers post orders every UTC day. You deliver at the shop with 
 | J. Pippin's Potions | Maxima, Focus, Thunderbrew, Wiggenweld |
 | The Magic Neep | Mallowsweet, Knotgrass |
 | Dogweed and Deathcap | Mandrake, Venomous Tentacula |
-| Brood and Peck | Dittany |
-| Spintwitches Sporting Needs | wolf by-products |
+| Brood and Peck | Dittany, Puffskein and Kneazle by-products |
+| Spintwitches Sporting Needs | wolf, Fwooper and Jobberknoll by-products |
 | Tomes and Scrolls | Moonstone |
 | Gladrags Wizardwear | Rare gear (any slot) |
 
@@ -55,6 +55,23 @@ Hogsmeade's shopkeepers post orders every UTC day. You deliver at the shop with 
 - The board opens in 24 hourly slices through the day.
 - Every 5 units delivered also give 1 house point.
 - Day-long market events (see [The world](60-world.md)) post extra orders.
+
+## Castle requests
+
+One of your 3 daily tasks may be a request from a member of staff. Bring the goods to their room and type `/deliver` there. The goods are used up; the task pays like any other daily task.
+
+| Who | Wants | Where | From Year |
+|---|---|---|---:|
+| Nurse Blainey | 2 Wiggenweld Potions, or 3 Dittany leaves | Hospital Wing | 1 |
+| Professor Sharp | 3 spider fangs, or 3 Leech Juice | Potions classroom | 1 |
+| Professor Garlick | 3 Mallowsweet | Greenhouses | 1 |
+| Professor Ronen | 5 Moonstone | Charms classroom | 1 |
+| The house-elves | 2 Shrivelfigs | Kitchens | 2 |
+| Professor Howin | 2 Puffskein fluff, or 2 Mooncalf fur | Beasts classroom | 3 |
+| Professor Hecat | 2 Troll Mucus | Defence classroom | 3 |
+
+- You can hand in part of a request and bring the rest later the same day.
+- The member of staff doesn't need to be there.
 
 ## Selling to shops
 
@@ -110,11 +127,13 @@ Hogsmeade's shopkeepers post orders every UTC day. You deliver at the shop with 
 | Bigger vault | +20 item kinds for 150, 300, 600, then 1,200 g (40 free, 120 most) |
 | Owl orders from Hogsmeade shops | +10 % plus postage |
 | Beast-keeping licence | 60 g (Year 2+, needed above 4 beasts) |
+| Creature Feed from Penny | 10 g each, 10 a day per account (Mallowsweet feeds beasts too) |
 | Market stall | 100 g licence, 10 g rent a Market Day |
 | Exam retake | 250 g × Year |
 | Curfew fines | 0 / 5 / 10 / 15 g × Year by catch of the week |
 | Titles at Tomes and Scrolls (`/titles`) | 300 to 6,000 g |
 | House banner (`/banner <n>g`) | 10 g or more, up to 500 g a week |
+| A round at the Three Broomsticks (`/round`) | 4 g for each player within 10 m, at most 32 g; everyone there is Well Fed until the next meal |
 | Relief Fund (`/fund <n>g`) | any amount; ends the day's market event early |
 
 ## Per account or per character

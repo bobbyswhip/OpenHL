@@ -225,6 +225,7 @@ impl Census {
                 match &o.matcher {
                     crate::quests::model::Matcher::Consume { items } => items.iter().for_each(|i| hand_ins.entry(i.clone()).or_default().push(format!("quest {} (use)", q.id))),
                     crate::quests::model::Matcher::Deliver { item, .. } => hand_ins.entry(item.clone()).or_default().push(format!("quest {} (deliver)", q.id)),
+                    crate::quests::model::Matcher::HandIn { item, .. } => hand_ins.entry(item.clone()).or_default().push(format!("quest {} (request)", q.id)),
                     _ => {}
                 }
             }

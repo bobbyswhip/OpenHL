@@ -1139,7 +1139,16 @@ pub(crate) fn beast_care_here(world: &PlayerWorld, outside: bool, require_room: 
 
 /// rc127: conjuring, running or emptying the Material Refiner.
 fn refiner_work(action: &GatherAction) -> bool {
-    matches!(action, GatherAction::Conjure { generator } | GatherAction::RunGenerator { generator, .. } | GatherAction::CollectGenerator { generator } if generator == crate::plots::REFINER)
+    generator_work(action, crate::plots::REFINER)
+}
+
+/// Beast-loop pass: conjuring, running or emptying the Dung Composter.
+fn composter_work(action: &GatherAction) -> bool {
+    generator_work(action, crate::plots::COMPOSTER)
+}
+
+fn generator_work(action: &GatherAction, id: &str) -> bool {
+    matches!(action, GatherAction::Conjure { generator } | GatherAction::RunGenerator { generator, .. } | GatherAction::CollectGenerator { generator } if generator == id)
 }
 
 /// Applies one action to the player's state (inventory + jobs, or a shared node's stock) or
@@ -1177,6 +1186,9 @@ pub(crate) fn act(
     } else if refiner_work(action) {
         // rc127: and their Material Refiner, when `plots.refiner_outside_room` says so.
         beast_care_here(world, crate::plots::refiner_outside_room(), crate::plots::REQUIRE_ROOM.get())?;
+    } else if composter_work(action) {
+        // Beast-loop pass: and their Dung Composter, by `plots.composter_outside_room`.
+        beast_care_here(world, crate::plots::composter_outside_room(), crate::plots::REQUIRE_ROOM.get())?;
     } else if room_work {
         if !in_room && crate::plots::REQUIRE_ROOM.get() {
             // RC63: a closed Room (`ror.enabled` false) says so.
@@ -2269,6 +2281,7 @@ mod tests {
         // HL's `RONE_Materials`: 10 Moonstone on a 600 s timer.
         cat.gens.gens.insert(REFINER.into(), (600, vec![(MOONSTONE.into(), 10, 1.0)]));
         cat.gens.gens.insert(crate::plots::COMPOSTER.into(), (240, vec![(crate::plots::FERTILISER.into(), 1, 1.0)]));
+        cat.gens.gens.insert("Sanc_ChoppingStation".into(), (540, vec![("Dittany_Byproduct".into(), 1, 1.0)]));
         let places = Placements::default();
         let mut stock = NodeStock::default();
         let mut inv = Inventory::default();
@@ -2283,7 +2296,8 @@ mod tests {
         let refiner = || GatherAction::Conjure { generator: REFINER.into() };
         assert!(refiner_work(&refiner()) && refiner_work(&GatherAction::CollectGenerator { generator: REFINER.into() }));
         assert!(!refiner_work(&GatherAction::Conjure { generator: crate::plots::COMPOSTER.into() }));
-        assert!(go(GatherAction::Conjure { generator: crate::plots::COMPOSTER.into() }, &o, &mut inv, &mut c, 0).unwrap_err().contains("Room of Requirement"), "the Composter is the Room's");
+        // The Chopping Station stays the Room's (the Composter has its own switch, `plots.composter_outside_room`).
+        assert!(go(GatherAction::Conjure { generator: "Sanc_ChoppingStation".into() }, &o, &mut inv, &mut c, 0).unwrap_err().contains("Room of Requirement"), "the Chopping Station is the Room's");
         if !crate::plots::refiner_outside_room() {
             for a in [refiner(), GatherAction::RunGenerator { generator: REFINER.into(), input: String::new() }, GatherAction::CollectGenerator { generator: REFINER.into() }] {
                 assert!(go(a, &o, &mut inv, &mut c, 0).unwrap_err().contains("Room of Requirement"));
@@ -2312,6 +2326,48 @@ mod tests {
         assert!(crate::plots::collect_generator(&mut c, &mut inv, REFINER, 599).is_err());
         assert_eq!(crate::plots::collect_generator(&mut c, &mut inv, REFINER, 600).unwrap().gained, [ItemStack { id: MOONSTONE.into(), qty: 10 }]);
         assert!(crate::plots::run_generator(&cat, &mut c, &mut inv, REFINER, "", 0.3, &hr, 600).unwrap_err().contains("missing"), "2 hair left");
+    }
+
+    /// Beast-loop pass (`plots.composter_outside_room`, default true): with the Room closed a keeper conjures, runs and
+    /// empties the Dung Composter in the Overland (not in a dungeon): a collection's dung in, HL's Fertiliser out after
+    /// HL's 240 s, and the Fertiliser halves a pot's growing. With the switch off (or the Room open) it is Room work.
+    #[test]
+    fn the_composter_works_outside_the_room() {
+        use crate::plots::{COMPOSTER, FERTILISER, MOONSTONE};
+        assert!(crate::plots::COMPOSTER_OUTSIDE_ROOM.get(), "on by default");
+        let mut cat = CraftCatalog::default();
+        cat.gens.gens.insert(COMPOSTER.into(), (240, vec![(FERTILISER.into(), 1, 1.0)]));
+        let places = Placements::default();
+        let mut stock = NodeStock::default();
+        let mut inv = Inventory::default();
+        inv.add(MOONSTONE, 50);
+        let mut c = Crafting::default();
+        c.viv.dung = 2;
+        let mut go = |a: GatherAction, world: &PlayerWorld, inv: &mut Inventory, c: &mut Crafting, now: i64| {
+            let mut ctx = NodeCtx { rules: NodeRules::ON, climate: Climate::default(), stock: &mut stock, husbandry: Default::default() };
+            act(&a, &cat, &places, world, Vec3::ZERO, inv, c, &mut ctx, false, now)
+        };
+        let (o, dungeon) = (PlayerWorld::Overland, PlayerWorld::Dungeon("SomeDungeon".into()));
+        let conjure = || GatherAction::Conjure { generator: COMPOSTER.into() };
+        let run = || GatherAction::RunGenerator { generator: COMPOSTER.into(), input: String::new() };
+        let take = || GatherAction::CollectGenerator { generator: COMPOSTER.into() };
+        assert!(composter_work(&conjure()) && composter_work(&run()) && composter_work(&take()) && !refiner_work(&conjure()));
+        if !crate::plots::composter_outside_room() {
+            assert!(go(conjure(), &o, &mut inv, &mut c, 0).unwrap_err().contains("Room of Requirement"));
+            return;
+        }
+        assert_eq!(go(conjure(), &dungeon, &mut inv, &mut c, 0).unwrap_err(), "not here");
+        go(conjure(), &o, &mut inv, &mut c, 0).unwrap();
+        assert_eq!(inv.qty(MOONSTONE), 0, "conjured for HL's 50 Moonstone");
+        assert_eq!(go(run(), &o, &mut inv, &mut c, 0).unwrap().ops.len(), 2);
+        assert_eq!(c.viv.dung, 1, "one collection's dung in");
+        assert!(go(take(), &o, &mut inv, &mut c, 239).is_err());
+        assert_eq!(go(take(), &o, &mut inv, &mut c, 240).unwrap().gained, [ItemStack { id: FERTILISER.into(), qty: 1 }]);
+        go(run(), &o, &mut inv, &mut c, 240).unwrap();
+        assert!(go(run(), &o, &mut inv, &mut c, 480).unwrap_err().contains("already at work"));
+        go(take(), &o, &mut inv, &mut c, 480).unwrap();
+        assert!(go(run(), &o, &mut inv, &mut c, 480).unwrap_err().contains("dung"), "no dung left");
+        assert_eq!((inv.qty(FERTILISER), inv.money), (2, 0), "Fertiliser, never gold");
     }
 
     /// rc124: where beasts are cared for, by the switch (`outside`) and `plots.require_room`.

@@ -13,14 +13,15 @@
 //! | `economy.commission_lift_margin` (`commissions::lift_pay`) | 0 (off) | 0.15 |
 //! | `economy.buyback_daily` | 60 g | 40 g |
 //! | `market.stall_min_year_market_day` (`stalls::licence_check_on`) | 3 | 1 |
-//! | `dungeon.loot_buff_potions` (rc158, `dungeon_loot::without_buff_potions`) | true | false |
+//!
+//! The beast-loop pass made two of the profiles' values the defaults, so the profiles no longer set them:
+//! `dungeon.loot_buff_potions` false (recommended, rc158) and `dungeon.loot_wiggenweld_max_band` 1 (launch, rc159).
 //!
 //! rc160 (`scratch\notes\rc160-tune-protocol.md`): a second profile, **launch** (`OPENHL_ECON_PROFILE=launch`): every
 //! value of `recommended` plus the potion-demand and Market Day settings measured together (`launch_values`):
 //!
 //! | property | off | launch |
 //! |---|---|---|
-//! | `dungeon.loot_wiggenweld_max_band` (rc159: Wiggenweld only in Tier 1 chests) | 5 | 1 |
 //! | `dungeon.health_regen` (rc159: natural regeneration inside a dungeon, a share of the Overland's) | 1.0 | [`LAUNCH_HEALTH_REGEN`] |
 //! | `market.crowd_fee_share` (rc159: the day's stall fees back into the crowd's purse) | 0 | 0.2 |
 //! | `market.stall_tax_min` (rc159: the goblins' least cut of a stall sale) | 0 | 1 g |
@@ -69,7 +70,6 @@ pub fn values(name: &str) -> Option<Vec<(&'static dyn AnyProp, PropValue)>> {
         (&commissions::COMMISSION_LIFT_MARGIN, PropValue::Float(0.15)),
         (&super::BUYBACK_DAILY, PropValue::Int(40)),
         (&stalls::STALL_MIN_YEAR_MARKET_DAY, PropValue::Int(1)),
-        (&crate::dungeon_loot::LOOT_BUFF_POTIONS, PropValue::Bool(false)),
     ];
     if name == LAUNCH {
         v.extend(launch_values());
@@ -81,8 +81,7 @@ pub fn values(name: &str) -> Option<Vec<(&'static dyn AnyProp, PropValue)>> {
 pub fn launch_values() -> Vec<(&'static dyn AnyProp, PropValue)> {
     use crate::{dungeon_loot, worldloop::crowd, worldloop::stalls};
     vec![
-        (&dungeon_loot::LOOT_WIGGENWELD_MAX_BAND as &dyn AnyProp, PropValue::Int(1)),
-        (&dungeon_loot::HEALTH_REGEN_IN_DUNGEONS, PropValue::Float(LAUNCH_HEALTH_REGEN)),
+        (&dungeon_loot::HEALTH_REGEN_IN_DUNGEONS as &dyn AnyProp, PropValue::Float(LAUNCH_HEALTH_REGEN)),
         (&crowd::CROWD_FEE_SHARE, PropValue::Float(0.2)),
         (&stalls::STALL_TAX_MIN, PropValue::Int(1)),
     ]
@@ -213,12 +212,12 @@ mod tests {
     fn the_profile_sits_under_the_owners_keys() {
         let all = layer_entries(&[], Some("recommended")).unwrap();
         let keys: Vec<&str> = all.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["exchange.owl_order_fee", "exchange.tax_min", "economy.commission_lift_margin", "economy.buyback_daily", "market.stall_min_year_market_day", "dungeon.loot_buff_potions", "economy.profile"]);
+        assert_eq!(keys, ["exchange.owl_order_fee", "exchange.tax_min", "economy.commission_lift_margin", "economy.buyback_daily", "market.stall_min_year_market_day", "economy.profile"]);
         // The owner keeps the owl fee at 2 g: the file's key is left alone, the rest of the profile applies.
         let file = vec![("economy.profile".to_owned(), PropValue::Str("recommended".into())), ("exchange.owl_order_fee".to_owned(), PropValue::Int(2))];
         let some = layer_entries(&file, None).unwrap();
         assert!(!some.iter().any(|(k, _)| k == "exchange.owl_order_fee" || k == "economy.profile"));
-        assert_eq!(some.len(), 5);
+        assert_eq!(some.len(), 4);
         assert!(some.contains(&("economy.buyback_daily".to_owned(), PropValue::Int(40))));
         // Every value is one its property accepts.
         for (p, v) in values(RECOMMENDED).unwrap().into_iter().chain(extras()) {
@@ -228,19 +227,18 @@ mod tests {
     }
 
     #[test]
-    fn the_launch_profile_is_recommended_and_four_more() {
+    fn the_launch_profile_is_recommended_and_three_more() {
         let rec = layer_entries(&[], Some("recommended")).unwrap();
         let launch = layer_entries(&[], Some("launch")).unwrap();
-        // `recommended` is untouched: the same six values, then its name.
-        let six: Vec<(String, PropValue)> = rec[..6].to_vec();
-        assert_eq!(&launch[..6], &six[..], "launch starts with every recommended value");
+        // `recommended` is untouched: the same five values, then its name.
+        let five: Vec<(String, PropValue)> = rec[..5].to_vec();
+        assert_eq!(&launch[..5], &five[..], "launch starts with every recommended value");
         assert_eq!(rec.last(), Some(&("economy.profile".to_owned(), PropValue::Str("recommended".into()))));
-        assert_eq!(rec.len(), 7);
-        let extra: Vec<(&str, PropValue)> = launch[6..launch.len() - 1].iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        assert_eq!(rec.len(), 6);
+        let extra: Vec<(&str, PropValue)> = launch[5..launch.len() - 1].iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
         assert_eq!(
             extra,
             [
-                ("dungeon.loot_wiggenweld_max_band", PropValue::Int(1)),
                 ("dungeon.health_regen", PropValue::Float(LAUNCH_HEALTH_REGEN)),
                 ("market.crowd_fee_share", PropValue::Float(0.2)),
                 ("market.stall_tax_min", PropValue::Int(1)),
@@ -260,7 +258,7 @@ mod tests {
         let file = vec![("economy.profile".to_owned(), PropValue::Str("launch".into())), ("dungeon.health_regen".to_owned(), PropValue::Float(1.0))];
         let some = layer_entries(&file, None).unwrap();
         assert!(!some.iter().any(|(k, _)| k == "dungeon.health_regen" || k == "economy.profile"));
-        assert_eq!(some.len(), 9);
+        assert_eq!(some.len(), 7);
         assert_eq!(active(&file, None), Some(LAUNCH));
         assert_eq!(active(&file, Some("recommended")), Some(RECOMMENDED), "the environment wins");
         assert_eq!(active(&[], None), None);

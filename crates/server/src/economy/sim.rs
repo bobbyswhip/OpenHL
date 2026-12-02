@@ -608,7 +608,7 @@ fn dungeon_potion_supply() {
     println!("|---|---|---:|---:|---:|---:|---:|---:|");
     for on in [true, false] {
         let p: &dyn AnyProp = &crate::dungeon_loot::LOOT_BUFF_POTIONS;
-        p.put((!on).then_some(&PropValue::Bool(false))).expect("prop");
+        p.put(Some(&PropValue::Bool(on))).expect("prop");
         let h = dungeon_potions_hour(&db, Switches::ON, days);
         for (band, (q, v)) in h.iter().enumerate() {
             let (a, b) = TIER_DUNGEONS[band];

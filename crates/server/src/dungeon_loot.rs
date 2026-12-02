@@ -126,7 +126,9 @@ impl Default for LootConfig {
     /// half loot coin and whose Large pool is all Legendary); gear comes from each band's [`GearOdds`]
     /// instead. Every chest pays T1 1-3 ... T5 6-12 (× the Contested 1.25, no cache multiplier: HL's
     /// dungeons are almost all ordinary chests), under the account's [`GOLD_DAILY_MAX`]. The cache bonus pool is trait recipes,
-    /// beast by-products and a little Felix Felicis (no Legendary pool).
+    /// beast by-products and a little Felix Felicis (no Legendary pool). The table is written with the potions; the
+    /// effective table ([`LootConfig::load_with`]) turns them into their inputs by default (`dungeon.loot_buff_potions`,
+    /// `dungeon.loot_wiggenweld_max_band`).
     fn default() -> Self {
         let mut c = LootConfig::stage_a();
         let gold = [[1, 3], [2, 5], [3, 7], [4, 9], [6, 12]];
@@ -372,18 +374,19 @@ pub mod tuning {
         /// Health, damage, drops and chest gold don't change.
         #[prop()]
         pub static ENEMY_LEVEL_BY_TIER: bool = false;
-        /// rc158: dungeon chests hold the buff potions players brew (Maxima, Edurus, Focus: the T2-T5 pools since
-        /// rc75). false: only the potions HL's own dungeon chests hold (Wiggenweld in `DUNG_General_Small`, a Felix in
-        /// a cache); each buff potion's entry holds its HL ingredients instead (same weight, split), so the chest feeds
-        /// a brewer and the fighter buys the potion. The recommended economy profile sets false. Read at start.
+        /// rc158: dungeon chests hold the finished potions players brew (Maxima, Edurus, Focus, Felix Felicis: the
+        /// rc75 pools). false (default since the beast-loop pass): each such entry holds a bottle's worth of its dearer
+        /// HL ingredients instead ([`buff_ingredients`]; same weight, split), so the chest feeds a brewer and the
+        /// fighter buys the potion, and Felix (a N.E.W.T. brew) drops nowhere. Read at start.
         #[prop(reload = Restart)]
-        pub static LOOT_BUFF_POTIONS: bool = true;
-        /// rc159: the highest danger band whose dungeon chests hold Wiggenweld (5: every band, as since rc75). A chest
+        pub static LOOT_BUFF_POTIONS: bool = false;
+        /// rc159: the highest danger band whose dungeon chests hold Wiggenweld (5: every band, as rc75-rc160). A chest
         /// of a higher band holds its HL ingredients instead (Horklump Juice, Dittany leaves; same weight, split), so a
         /// deep clear feeds a brewer, not the fighter's own healing. HL puts Wiggenweld only in its small dungeon chest.
-        /// Fought T1-T3 clears drank 0-3 a clear and found 5-12 (`scratch/notes/rc159-clear-protocol.md`). Read at start.
+        /// Fought T1-T3 clears drank 0-3 a clear and found 5-12 (`scratch/notes/rc159-clear-protocol.md`). Default 1
+        /// since the beast-loop pass: a new player still finds healing in Tier 1. Read at start.
         #[prop(reload = Restart, min = 0.0, max = 5.0)]
-        pub static LOOT_WIGGENWELD_MAX_BAND: u32 = 5;
+        pub static LOOT_WIGGENWELD_MAX_BAND: u32 = 1;
         /// rc159: inside a dungeon a player's natural health regeneration (`combat.health_regen`, after
         /// `combat.health_regen_delay` without damage) runs at this share; 1 = as on the Overland. Fought T1-T3 clears healed
         /// 30-100 % of their damage this way and drank 0-3 Wiggenweld a clear; at 0 they drank 3-7
@@ -395,24 +398,31 @@ pub mod tuning {
 pub use tuning::HEALTH_REGEN as HEALTH_REGEN_IN_DUNGEONS;
 pub use tuning::{ANNOUNCE_LEGENDARY, BAND_ENEMY_DAMAGE, BAND_ENEMY_HEALTH, CHAMPION_DAMAGE, CHAMPION_DROPS, CHAMPION_FROM_BAND, CHAMPION_HEALTH, ENEMY_LEVEL_BY_TIER, GOLD_DAILY_MAX, LOOT_BUFF_POTIONS, LOOT_WIGGENWELD_MAX_BAND, PURSE_DAILY, PURSES_DAILY, RARE_DAILY, RUN_CHESTS};
 
-/// rc158: the brewable buff potions HL never puts in a dungeon chest (`LootContainerContents`: Maxima, Edurus and Focus
-/// come only from shops, missions and the Sanctuary's Hopping Pot; Wiggenweld is in `DUNG_General_Small`).
-pub const BUFF_POTIONS: [&str; 3] = ["Maxima", "Edurus", "AMFillPotion"];
+/// rc158: the brewable potions HL never puts in a dungeon chest (`LootContainerContents`: Maxima, Edurus and Focus
+/// come only from shops, missions and the Sanctuary's Hopping Pot; Wiggenweld is in `DUNG_General_Small`). Beast-loop
+/// pass: and Felix Felicis, which only a N.E.W.T. teaches (`gathering::story_recipes_locked`).
+pub const BUFF_POTIONS: [&str; 4] = ["Maxima", "Edurus", "AMFillPotion", "FelixFelicis"];
 
-/// rc158: HL's `PotionDefinition` ingredients of each [`BUFF_POTIONS`] entry (one of each a bottle).
-pub fn buff_ingredients(potion: &str) -> &'static [&'static str] {
+/// rc158: what a chest holds instead of one bottle of each [`BUFF_POTIONS`] entry (and Wiggenweld past
+/// `dungeon.loot_wiggenweld_max_band`): HL `PotionDefinition` ingredients, units a bottle. Beast-loop pass: the dearer
+/// inputs only (no Spider Fang or Wolf hair, which every fight already drops), sized so an entry is worth about the
+/// bottle at the scaled shop prices (Maxima 60 g = 2 Leech Juice; Edurus 60 = 2 Ashwinder Eggs; Focus 100 ~ 3
+/// Fluxweed or 5 Dugbog Pellets; Felix 50, its Exchange base, = 2 Fluxweed or 2 Lacewing Flies; Wiggenweld 20 = 2
+/// Horklump Juice or 1 Dittany).
+pub fn buff_ingredients(potion: &str) -> &'static [(&'static str, u32)] {
     match potion {
-        "Maxima" => &["LeechJuice", "Spider_Fang"],
-        "Edurus" => &["AshwinderEggs", "Wolf_Byproduct"],
-        "AMFillPotion" => &["LacewingFlies", "Fluxweed_Byproduct", "Dugbog_Pellet"],
+        "Maxima" => &[("LeechJuice", 2)],
+        "Edurus" => &[("AshwinderEggs", 2)],
+        "AMFillPotion" => &[("Fluxweed_Byproduct", 3), ("Dugbog_Pellet", 5)],
+        "FelixFelicis" => &[("Fluxweed_Byproduct", 2), ("LacewingFlies", 2)],
         // rc159 (`dungeon.loot_wiggenweld_max_band`).
-        "WoundCleaning" => &["HorklumpJuice", "Dittany_Byproduct"],
+        "WoundCleaning" => &[("HorklumpJuice", 2), ("Dittany_Byproduct", 1)],
         _ => &[],
     }
 }
 
 /// rc158: `c` with every [`BUFF_POTIONS`] entry (and Exceptional bottle) in a band pool or the cache bonus replaced by
-/// its ingredients: the entry's weight split evenly, each at the entry's quantity range.
+/// its ingredients: the entry's weight split evenly, each at the entry's quantity range × its units a bottle.
 pub fn without_buff_potions(mut c: LootConfig) -> LootConfig {
     for b in &mut c.bands {
         to_ingredients(&mut b.pool, &BUFF_POTIONS);
@@ -422,15 +432,23 @@ pub fn without_buff_potions(mut c: LootConfig) -> LootConfig {
 }
 
 /// rc158 / rc159: every entry of `pool` holding one of `potions` (or its Exceptional bottle) replaced by the potion's
-/// [`buff_ingredients`]: the entry's weight split evenly, each at the entry's quantity range.
+/// [`buff_ingredients`]: the entry's weight split evenly, each at the entry's quantity range × its units a bottle.
 fn to_ingredients(pool: &mut Vec<Entry>, potions: &[&str]) {
     *pool = std::mem::take(pool)
         .into_iter()
         .flat_map(|e| {
             let ins = e.item.as_deref().map(shared::inventory::base_item).filter(|i| potions.contains(i)).map_or(&[][..], buff_ingredients);
-            if ins.is_empty() { vec![e] } else { ins.iter().map(|i| Entry { w: e.w / ins.len() as f32, item: Some((*i).into()), cat: None, qty: e.qty }).collect() }
+            if ins.is_empty() { vec![e] } else { ins.iter().map(|(i, n)| Entry { w: e.w / ins.len() as f32, item: Some((*i).into()), cat: None, qty: e.qty.map(|q| q * n) }).collect() }
         })
         .collect();
+}
+
+/// `c` as chests roll it: its finished potions turned into their inputs by `dungeon.loot_buff_potions` (false) and
+/// `dungeon.loot_wiggenweld_max_band` (below 5).
+pub fn effective(c: LootConfig) -> LootConfig {
+    let c = if LOOT_BUFF_POTIONS.get() { c } else { without_buff_potions(c) };
+    let w = LOOT_WIGGENWELD_MAX_BAND.get();
+    if w >= 5 { c } else { wiggenweld_up_to(c, w) }
 }
 
 /// rc159 (`dungeon.loot_wiggenweld_max_band`): `c` with the Wiggenweld entries of every band above `max_band` (1..5)
@@ -488,10 +506,7 @@ impl LootConfig {
     /// [`Self::load_or_default`] under `sw`: with the purse escape and the table at its Stage A
     /// default, the pre-Stage-A table.
     pub fn load_with(sw: crate::economy::Switches) -> LootConfig {
-        let c = Self::load_table(sw);
-        let c = if LOOT_BUFF_POTIONS.get() { c } else { without_buff_potions(c) };
-        let w = LOOT_WIGGENWELD_MAX_BAND.get();
-        if w >= 5 { c } else { wiggenweld_up_to(c, w) }
+        effective(Self::load_table(sw))
     }
 
     fn load_table(sw: crate::economy::Switches) -> LootConfig {
@@ -891,15 +906,15 @@ mod tests {
         }
     }
 
-    /// rc158: `dungeon.loot_buff_potions` false turns Maxima, Edurus and Focus (and Exceptional bottles) in every pool into
-    /// their HL ingredients at the same total weight; Wiggenweld (HL's `DUNG_General_Small`), the cache's Felix Felicis
-    /// and every other entry stay as they are.
+    /// rc158: `dungeon.loot_buff_potions` false turns Maxima, Edurus, Focus and Felix Felicis (and Exceptional bottles)
+    /// in every pool into a bottle's worth of their dearer HL ingredients at the same total weight; Wiggenweld (HL's
+    /// `DUNG_General_Small`) and every other entry stay as they are.
     #[test]
     fn the_profile_keeps_buff_potions_out_of_the_chests() {
         let mut c = LootConfig::default();
         c.bands[2].pool.push(it(1.0, "Maxima_Exceptional", 1, 1));
         let buffs = |c: &LootConfig| c.bands.iter().flat_map(|b| &b.pool).chain(&c.cache_bonus).filter_map(|e| e.item.clone()).filter(|i| BUFF_POTIONS.contains(&shared::inventory::base_item(i))).count();
-        assert!(buffs(&c) >= 5, "the rc76 pools hold Maxima / Edurus / Focus");
+        assert!(buffs(&c) >= 5, "the rc76 pools hold Maxima / Edurus / Focus / Felix");
         let s = without_buff_potions(c.clone());
         assert_eq!(buffs(&s), 0);
         let total = |p: &[Entry]| p.iter().map(|e| e.w).sum::<f32>();
@@ -910,13 +925,74 @@ mod tests {
                 assert!(b.pool.contains(e), "{e:?} stays");
             }
         }
-        // T3's Maxima (weight 10, one bottle) is Leech Juice and Spider Fang at 5 each.
-        assert!(s.bands[2].pool.contains(&it(5.0, "LeechJuice", 1, 1)) && s.bands[2].pool.contains(&it(5.0, "Spider_Fang", 1, 1)), "{:?}", s.bands[2].pool);
+        // T3's Maxima (weight 10, one bottle) is 2 Leech Juice; T5's (1-2 bottles) 2-4.
+        assert!(s.bands[2].pool.contains(&it(10.0, "LeechJuice", 2, 2)), "{:?}", s.bands[2].pool);
+        assert!(s.bands[4].pool.contains(&it(10.0, "LeechJuice", 2, 4)), "{:?}", s.bands[4].pool);
+        // The cache's Felix (weight 2) is 2 Fluxweed or 2 Lacewing Flies.
+        assert!(s.cache_bonus.contains(&it(1.0, "Fluxweed_Byproduct", 2, 2)) && s.cache_bonus.contains(&it(1.0, "LacewingFlies", 2, 2)), "{:?}", s.cache_bonus);
         assert!(BUFF_POTIONS.iter().all(|p| !buff_ingredients(p).is_empty()));
         let has = |c: &LootConfig, id: &str| c.bands.iter().flat_map(|b| &b.pool).chain(&c.cache_bonus).any(|e| e.item.as_deref() == Some(id));
-        assert!(has(&s, "WoundCleaning") && has(&s, "FelixFelicis"), "HL's own chest potions stay");
-        assert!(LOOT_BUFF_POTIONS.get(), "default: today's table");
-        assert_eq!(LootConfig::load_with(crate::economy::Switches::ON), LootConfig::default(), "off changes nothing");
+        assert!(has(&s, "WoundCleaning"), "HL's own chest potion stays");
+        assert!(!LOOT_BUFF_POTIONS.get(), "default: the inputs");
+        assert_eq!(LootConfig::load_with(crate::economy::Switches::ON), effective(LootConfig::default()));
+    }
+
+    /// Scaled shop prices (HL `EconomyValue` / 5) of the goods in the default pools; Felix Felicis at its Exchange
+    /// base (its ingredients, HL prices it 0). Pools (`cat`) count 0: the same before and after.
+    fn loot_price(item: &str) -> f32 {
+        match shared::inventory::base_item(item) {
+            "Spider_Fang" | "HorklumpJuice" | "Wolf_Byproduct" => 10.0,
+            "WoundCleaning" | "LacewingFlies" | "Dugbog_Pellet" | "TrollMucus" | "StenchOfTheDead" | "Dittany_Byproduct" => 20.0,
+            "LeechJuice" | "AshwinderEggs" | "Fluxweed_Byproduct" | "Puffskein_Byproduct" => 30.0,
+            "Diricawl_Byproduct" => 50.0,
+            "FelixFelicis" => 50.0,
+            "Maxima" | "Edurus" => 60.0,
+            "Kneazle_Byproduct" => 80.0,
+            "AMFillPotion" => 100.0,
+            "Graphorn_Byproduct" => 140.0,
+            "Moonstone" => 4.0,
+            _ => 0.0,
+        }
+    }
+
+    /// One roll's worth of `pool` at [`loot_price`] (the mean quantity of each entry).
+    fn roll_value(pool: &[Entry]) -> f32 {
+        let w: f32 = pool.iter().map(|e| e.w).sum();
+        pool.iter().filter_map(|e| Some(e.w * (e.qty[0] + e.qty[1]) as f32 / 2.0 * loot_price(e.item.as_deref()?))).sum::<f32>() / w.max(1e-9)
+    }
+
+    /// Beast-loop pass: by default no chest holds a finished potion but Tier 1's Wiggenweld (Felix nowhere), every new
+    /// entry is one of the potion's HL ingredients, and a roll is worth what it was within 10 %.
+    #[test]
+    fn chests_drop_ingredients_not_potions() {
+        assert_eq!((LOOT_BUFF_POTIONS.get(), LOOT_WIGGENWELD_MAX_BAND.get()), (false, 1), "the defaults");
+        let (old, new) = (LootConfig::default(), effective(LootConfig::default()));
+        let potion = |e: &Entry| e.item.as_deref().map(shared::inventory::base_item).is_some_and(|i| i == "WoundCleaning" || BUFF_POTIONS.contains(&i));
+        assert!(new.bands[0].pool.iter().any(|e| e.item.as_deref() == Some("WoundCleaning")), "T1 keeps its Wiggenweld");
+        assert!(new.bands[0].pool.iter().filter(|e| potion(e)).all(|e| e.item.as_deref() == Some("WoundCleaning")));
+        assert!(new.bands[1..].iter().flat_map(|b| &b.pool).chain(&new.cache_bonus).all(|e| !potion(e)), "no finished potion past T1");
+        assert!(!new.bands.iter().flat_map(|b| &b.pool).chain(&new.cache_bonus).any(|e| e.item.as_deref() == Some("FelixFelicis")), "Felix drops nowhere");
+        // The replacements are HL recipe inputs of the potion they replace (`PotionDefinition`).
+        let recipe = |p: &str| -> &[&str] {
+            match p {
+                "Maxima" => &["LeechJuice", "Spider_Fang"],
+                "Edurus" => &["AshwinderEggs", "Wolf_Byproduct"],
+                "AMFillPotion" => &["LacewingFlies", "Fluxweed_Byproduct", "Dugbog_Pellet"],
+                "FelixFelicis" => &["LacewingFlies", "Fluxweed_Byproduct"],
+                "WoundCleaning" => &["HorklumpJuice", "Dittany_Byproduct"],
+                _ => &[],
+            }
+        };
+        for p in BUFF_POTIONS.iter().chain(&["WoundCleaning"]) {
+            assert!(buff_ingredients(p).iter().all(|(i, n)| recipe(p).contains(i) && *n >= 1), "{p}");
+        }
+        for (k, (a, b)) in old.bands.iter().zip(&new.bands).enumerate() {
+            let (va, vb) = (roll_value(&a.pool), roll_value(&b.pool));
+            assert!((vb / va - 1.0).abs() <= 0.10, "T{}: {va:.1} g a roll -> {vb:.1} g", k + 1);
+            assert_eq!((a.gold, a.rolls), (b.gold, b.rolls), "gold untouched");
+        }
+        let (va, vb) = (roll_value(&old.cache_bonus), roll_value(&new.cache_bonus));
+        assert!((vb / va - 1.0).abs() <= 0.10, "cache bonus: {va:.1} -> {vb:.1}");
     }
 
     /// rc159: `dungeon.health_regen` scales natural regeneration inside a dungeon only; default 1 = the Overland's.
@@ -930,11 +1006,12 @@ mod tests {
         assert_eq!(regen_share_at(Some(&d), -1.0), 0.0);
     }
 
-    /// rc159: `dungeon.loot_wiggenweld_max_band` 5 (default) changes nothing; 1 keeps T1's Wiggenweld and turns every
-    /// higher band's into Horklump Juice and Dittany at half the weight each, the pool's total weight unchanged.
+    /// rc159: `dungeon.loot_wiggenweld_max_band` 5 changes nothing; 1 (the default since the beast-loop pass) keeps T1's
+    /// Wiggenweld and turns every higher band's into Horklump Juice and Dittany at half the weight each, the pool's
+    /// total weight unchanged.
     #[test]
     fn wiggenweld_stays_in_the_bands_up_to_the_limit() {
-        assert_eq!(LOOT_WIGGENWELD_MAX_BAND.get(), 5, "default: every band");
+        assert_eq!(LOOT_WIGGENWELD_MAX_BAND.get(), 1, "default: Tier 1 only");
         let c = LootConfig::default();
         assert_eq!(wiggenweld_up_to(c.clone(), 5), c);
         let s = wiggenweld_up_to(c.clone(), 1);
@@ -945,10 +1022,10 @@ mod tests {
             let total = |p: &[Entry]| p.iter().map(|e| e.w).sum::<f32>();
             assert!((total(&c.bands[k].pool) - total(&s.bands[k].pool)).abs() < 1e-3);
         }
-        // T3's Wiggenweld (weight 10, 1-2 bottles) is Horklump Juice and Dittany at 5 each, 1-2.
-        assert!(s.bands[2].pool.contains(&it(5.0, "HorklumpJuice", 1, 2)) && s.bands[2].pool.contains(&it(5.0, "Dittany_Byproduct", 1, 2)), "{:?}", s.bands[2].pool);
+        // T3's Wiggenweld (weight 10, 1-2 bottles) is Horklump Juice (2 a bottle) and Dittany (1) at 5 each.
+        assert!(s.bands[2].pool.contains(&it(5.0, "HorklumpJuice", 2, 4)) && s.bands[2].pool.contains(&it(5.0, "Dittany_Byproduct", 1, 2)), "{:?}", s.bands[2].pool);
         assert_eq!(s.cache_bonus, c.cache_bonus);
-        // Both switches together: no finished healing or buff bottle past T1 but the cache's Felix.
+        // Both switches together: no finished healing or buff bottle past T1, the cache's Felix included.
         let both = wiggenweld_up_to(without_buff_potions(c), 1);
         assert!(both.bands[1..].iter().flat_map(|b| &b.pool).all(|e| !e.item.as_deref().is_some_and(|i| i == "WoundCleaning" || BUFF_POTIONS.contains(&i))));
     }
@@ -962,9 +1039,9 @@ mod tests {
         assert_eq!(old.bands[0].gold, [8, 20]);
         assert_eq!((new.cache_gold_mul, new.cache_extra_rolls), (1.5, 1));
         assert!(new.cache_bonus.iter().any(|e| e.cat.as_deref() == Some("RECIPE_GearTrait")));
-        assert_eq!(LootConfig::load_with(crate::economy::Switches::OFF), old, "escape: the old table");
-        assert_eq!(LootConfig::load_with(crate::economy::Switches::RC75), new, "goods escape: rc75's table");
-        assert_eq!(LootConfig::load_with(crate::economy::Switches::ON), LootConfig::default());
+        assert_eq!(LootConfig::load_with(crate::economy::Switches::OFF), effective(old.clone()), "escape: the old table");
+        assert_eq!(LootConfig::load_with(crate::economy::Switches::RC75), effective(new.clone()), "goods escape: rc75's table");
+        assert_eq!(LootConfig::load_with(crate::economy::Switches::ON), effective(LootConfig::default()));
         let stub = |c: &str, _: &str| if c == "DUNG_General_Small" { vec!["Knuts x7".into(), "Knuts x3".into()] } else { vec![format!("{c}_gear x1")] };
         let r = roll(&new, 1, ChestKind::Stash, "chest|ada|0", stub, no_gear);
         assert!((2..=5).contains(&r.gold), "T1 with the contested bonus: {}", r.gold);

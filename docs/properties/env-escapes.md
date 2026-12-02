@@ -2207,6 +2207,7 @@ item than a shop's floor price for it. Console: `/reports [n]`, `/sink <name> </
 | `OPENHL_TITLE_SHOP` | server | on | `0`: no titles for sale (`/titles` unknown, no shop line or "What next?" line). Titles bought stay owned. | `crates/server/src/sinks.rs`, `economy/shoptalk.rs`, `quests/econ_hints.rs` |
 | `OPENHL_VAULT_TIERS` | server | on | `0`: every vault holds `bank.max_stacks` (120) kinds of item (rc77) and `/vault` is unknown; bought tiers are kept. | `crates/server/src/sinks.rs` (`vault_room`), `bank.rs` |
 | `OPENHL_HOUSE_BANNER` | server | on | `0`: no banner gifts (`/banner` unknown); the Prophet prints no banner line. | `crates/server/src/sinks.rs`, `prophet.rs` (`banner_line`) |
+| `OPENHL_ROUND` | server | on | `0`: no rounds at the Three Broomsticks (`/round` unknown, left out of `/help`). Off too while `wellfed.on` is false. | `crates/server/src/sinks.rs` (`round_enabled`, `round`) |
 | `OPENHL_LAUNCH_BOARD` | server | on | `0`: the board is `economy.commissions` whatever the Room (rc77: beast by-product orders while the Room is closed). An empty `economy.commissions_room_closed` does the same. | `crates/server/src/quests/commissions.rs` (`board_spec`) |
 | `OPENHL_COMMISSION_SHOP_CAP` | server | on | `0`: orders pay `commission_pay_mul` x the living value with no shop cap (rc77; a shop's goods could be bought and delivered for more on Market Day). `economy.commission_shop_pay_cap` 0 does the same. | `crates/server/src/quests/commissions.rs` (`shop_cap`, `cap_rows`) |
 | `sinks.vault_free_stacks` | server | 40 | `120` (= `bank.max_stacks`): every vault as large as rc77's before any tier. | `crates/server/src/sinks.rs` |
@@ -3102,7 +3103,8 @@ floor under them.
 Default behaviour unchanged, and `recommended` unchanged. A second opt-in profile: `OPENHL_ECON_PROFILE=launch` or
 `[properties] economy.profile = "launch"`, with the same rules as `recommended` (its values sit under the file's own keys;
 the environment wins; an unknown name refuses to start; the server prints the values it applied at start). Notes and
-measurements: `scratch/notes/rc160-tune-protocol.md`.
+measurements: `scratch/notes/rc160-tune-protocol.md`. Since the beast-loop pass `dungeon.loot_buff_potions` false and
+`dungeon.loot_wiggenweld_max_band` 1 are the defaults, so neither profile sets them any more.
 
 | Property | Off (default) | `recommended` | `launch` |
 |---|---|---|---|
@@ -3111,8 +3113,6 @@ measurements: `scratch/notes/rc160-tune-protocol.md`.
 | `economy.commission_lift_margin` | 0 (off) | 0.15 | 0.15 |
 | `economy.buyback_daily` | 60 g | 40 g | 40 g |
 | `market.stall_min_year_market_day` | 3 | 1 | 1 |
-| `dungeon.loot_buff_potions` | true | false | false |
-| `dungeon.loot_wiggenweld_max_band` (rc159) | 5 | 5 | 1: Wiggenweld only in Tier 1 chests (higher bands hold Horklump Juice + Dittany) |
 | `dungeon.health_regen` (rc159) | 1 | 1 | 0.25: natural regeneration inside a dungeon at a quarter of the Overland rate (the Overland is untouched) |
 | `market.crowd_fee_share` (rc159) | 0 | 0 | 0.2: a fifth of the UTC day's stall licences and rents back into the crowd's purse |
 | `market.stall_tax_min` (rc159) | 0 | 0 | 1 g least goblin cut of a stall sale (never more than half the sale) |

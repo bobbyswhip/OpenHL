@@ -215,6 +215,11 @@ HL's chests roll HL's single-player tables. Ours (`dungeon_loot.rs`) tie to prog
   account's first cycle of a dungeon each UTC day, in 2 dungeons, at most 20 g a day per account
   (`dungeon.gold_daily_max`); stashes are per account a cycle, gear comes from each band's odds, and the
   table is the `dungeon.loot` property. See economy.md §1.3 "As built".
+- **Ingredients, not potions (beast-loop pass):** the pools no longer hand out finished potions. Maxima,
+  Edurus, Focus and Felix Felicis entries hold a bottle's worth of their dearer HL ingredients instead (Leech
+  Juice, Ashwinder Eggs, Fluxweed, Dugbog Pellets, Lacewing Flies), and Wiggenweld above Tier 1 holds Horklump
+  Juice or Dittany (`dungeon.loot_buff_potions` false, `dungeon.loot_wiggenweld_max_band` 1). A roll is worth what
+  it was; Tier 1 keeps its Wiggenweld for new players; Felix drops nowhere. See economy.md §1.3.
 - **Configurable**: `<server state dir>/dungeon_loot.json` (written with the defaults on first run;
   `OPENHL_DUNGEON_LOOT` overrides the path): bands, pools, weights, gold, cache bonus, per-world
   band overrides, the reset time.

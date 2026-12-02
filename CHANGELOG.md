@@ -14,11 +14,17 @@ topic tags) is described in `site/README.md`.
 - [security] Every pack file is checked and rebuilt by OpenHL before use (PNG, Ogg Vorbis and static `.glb` only, nothing that runs), cached only in that rebuilt form, and downloaded only from the server you join.
 - [servers] `openhl-server pack check <folder>` runs the players' validator on a pack and prints why any file is rejected.
 - [plugins] Plugins can play pack sounds and music, place pack props and show pack images as item icons (`openhl:packs`, capabilities `packs.audio` and `packs.props`).
+- [economy] Castle requests: one of your daily tasks can be a request from a member of staff, such as Wiggenweld for Nurse Blainey, spider fangs for Professor Sharp or Mallowsweet for Professor Garlick. Bring the goods to their room and `/deliver`; they are used up. It pays what any daily task pays, once per account per day (`quests.daily_requests`).
+- [economy] Rounds at the Three Broomsticks: `/round` at the bar shows the price for everyone within 10 m (4 g a head, at most 8 heads paid for), `/round confirm` buys it. Everyone there is Well Fed until the next meal, as if they had eaten in the Great Hall; the gold leaves the game (`sinks.round_*`).
 
 ### Changed
 
 - [servers] Network protocol 003d: older clients and servers can't join each other.
 - [economy] Incursion goals pay gold for 2 goals a day per account, across all your characters (it was 2 per character).
+- [beasts] Brood and Peck and Spintwitches post commissions for Puffskein, Kneazle, Fwooper and Jobberknoll by-products. The Magic Neep and Dogweed and Deathcap ask for fewer plants to make room, so the board pays out the same gold as before.
+- [beasts] Beasts eat Mallowsweet first. Penny's Creature Feed costs 10 g (was 2 g) and she sells each account 10 a day, so keepers buy their feed from growers. Feed you already carry still works.
+- [beasts] The Dung Composter works in the open world while the Room of Requirement is closed: `/room conjure composter` (50 Moonstone), then `/room run composter` turns a collection's dung into Fertiliser for your pots or a grower's.
+- [dungeons] Dungeon chests hold brewing ingredients instead of finished potions: Leech Juice, Ashwinder Eggs, Fluxweed, Dugbog Pellets, Lacewing Flies, Horklump Juice and Dittany, worth about what the potions were. Tier 1 chests still hold Wiggenweld, and Felix Felicis no longer drops anywhere.
 - [trading] The trade window is one compact panel: your offer beside theirs, each under its player's name with every item's icon, name and count and the galleons, your bag next to it, and one button that accepts, counts down the 3-second freeze and then confirms. Each side shows when it has accepted or confirmed, refusals appear on the panel, and the HUD hides while it is open, as under the shop screen.
 - [trading] Pressing Confirm in the trade window before the offers have been frozen 3 seconds now says how long is left.
 - [trading] Galleons in a letter before 5 hours of play are refused with the time they unlock, like the trade window.
@@ -35,13 +41,13 @@ topic tags) is described in `site/README.md`.
 - [combat] A character hit by a spell reacts the moment the spell reaches it on your screen (your own spells, and spells aimed at you), instead of up to a second later.
 - [combat] Hit reactions follow the side a spell came from, with HL's own hit and stumble animations from behind, left and right.
 - [npcs] Walking NPCs keep out of each other, whether they meet head-on, cross or overtake, and neighbours no longer walk or idle on the very same frame.
-- [launcher] Text fields keep one comfortable height in every form (create account, reset password, a server's own sign-in, a sign-in with an error) instead of shrinking; the title sits beside Back, and Reset password has one Back.
-- [launcher] Pop-ups (custom content, character link, recovery code, new certificate) have a solid card over a dimmed screen that takes no clicks, and sit under the OpenHL logo instead of over it.
-- [launcher] The custom content prompt names the server as the list does, not by its address; the character link says "Sign in to a server first" plainly when there is nothing to send.
-- [launcher] The server list's address row no longer wraps or squeezes while this PC hosts (hosting has its own row), the Search and address fields have a visible outline, and realms show the OpenHL mark instead of a grey square. A server's page drops the country code beside its flag.
-- [launcher] Settings: the "Clear downloaded content" button is full size like the others.
+- Text fields keep one comfortable height in every form (create account, reset password, a server's own sign-in, a sign-in with an error) instead of shrinking; the title sits beside Back, and Reset password has one Back.
+- Pop-ups (custom content, character link, recovery code, new certificate) have a solid card over a dimmed screen that takes no clicks, and sit under the OpenHL logo instead of over it.
+- The custom content prompt names the server as the list does, not by its address; the character link says "Sign in to a server first" plainly when there is nothing to send.
+- The server list's address row no longer wraps or squeezes while this PC hosts (hosting has its own row), the Search and address fields have a visible outline, and realms show the OpenHL mark instead of a grey square. A server's page drops the country code beside its flag.
+- Settings: the "Clear downloaded content" button is full size like the others.
 - [voice] The first-run voice chat tip shows only in the game, never over the loading screen.
-- [ui] Every item shows an icon in the bag, shops, trade window, Exchange and Owl Post: brooms, mounts, wand, trait and conjuration recipes, Stench of the Dead and hidden gear slots now find their HL art, and items HL has no icon for show their kind's HL icon instead of an empty frame.
+- Every item shows an icon in the bag, shops, trade window, Exchange and Owl Post: brooms, mounts, wand, trait and conjuration recipes, Stench of the Dead and hidden gear slots now find their HL art, and items HL has no icon for show their kind's HL icon instead of an empty frame.
 
 ## [1.0.0] - 2026-12-01
 

@@ -146,8 +146,12 @@ pub mod tuning {
         /// orders' value on fillable goods made it 70.4). Empty: [`COMMISSIONS`] whatever the Room.
         /// rc150: J. Pippin also asks for Wiggenweld (`WoundCleaning`, the potion Year 1 brews), within the same daily
         /// budget (not on [`COMMISSIONS`]: with the Room open, `sim_e`'s bots fill it and their gold keeps growing).
+        /// Beast-loop pass: since rc124 kept beasts produce outside the Room, so Brood and Peck asks for Puffskein fur
+        /// and Kneazle whiskers and Spintwitches for Fwooper and Jobberknoll feathers. Their 550 g of shop value came
+        /// off the growers' lines (Mallowsweet 20 -> 8, Knotgrass 15 -> 8, Mandrake 3 -> 2; Mallowsweet now goes to
+        /// keepers as feed), so the board promises what it did.
         #[prop()]
-        pub static COMMISSIONS_ROOM_CLOSED: String = "PercivalPippin:Maxima:10,PercivalPippin:AMFillPotion:5,PercivalPippin:AutoDamagePotion:2,PercivalPippin:WoundCleaning:10,TimothyTeasdale:Mallowsweet_Byproduct:20,TimothyTeasdale:Knotgrass_Byproduct:15,FlorenceGreen:Mandrake_Byproduct:3,FlorenceGreen:VenomousTentacula_Byproduct:2,ThomasBrown:Moonstone:50,LeonaPeck:Dittany_Byproduct:6,AlbieWeekes:Wolf_Byproduct:10".to_owned();
+        pub static COMMISSIONS_ROOM_CLOSED: String = "PercivalPippin:Maxima:10,PercivalPippin:AMFillPotion:5,PercivalPippin:AutoDamagePotion:2,PercivalPippin:WoundCleaning:10,TimothyTeasdale:Mallowsweet_Byproduct:8,TimothyTeasdale:Knotgrass_Byproduct:8,FlorenceGreen:Mandrake_Byproduct:2,FlorenceGreen:VenomousTentacula_Byproduct:2,ThomasBrown:Moonstone:50,LeonaPeck:Dittany_Byproduct:6,AlbieWeekes:Wolf_Byproduct:10,LeonaPeck:Puffskein_Byproduct:4,LeonaPeck:Kneazle_Byproduct:2,AlbieWeekes:Fwooper_Byproduct:3,AlbieWeekes:Jobberknoll_Byproduct:4".to_owned();
         /// rc78: an order for an item a shop sells pays at most this share of the least that shop line ever
         /// asks (its floor, `economy.price_min_mul` x the scaled price), Market Day included, so buying from
         /// the shop to deliver never pays (arbitrage). 0: no cap (rc77).
@@ -241,7 +245,7 @@ pub fn why(r: &CommissionRow) -> String {
         "PercivalPippin" => "J. Pippin brews with these for his shelves.",
         "TimothyTeasdale" => "The Magic Neep sells these on to the village's gardeners.",
         "FlorenceGreen" => "Dogweed and Deathcap keeps these for its rarer plants.",
-        "LeonaPeck" => "Brood and Peck feeds and treats its beasts with these.",
+        "LeonaPeck" => "Brood and Peck keeps these for its beasts and its customers.",
         "AugustusHill" => "Gladrags is restocking its window with Rare pieces.",
         "AlbieWeekes" => "Spintwitches trims its Quidditch kit with these.",
         "ThomasBrown" => "Tomes and Scrolls conjures with Moonstone.",
@@ -1656,6 +1660,48 @@ mod tests {
             }
         }
         assert!(seen > 0, "Wiggenweld is on the board some days");
+    }
+
+    /// Beast-loop pass: the Room-closed board asks keepers for beast by-products (Brood and Peck's Puffskein fur and
+    /// Kneazle whiskers, Spintwitches' Fwooper and Jobberknoll feathers) and promises what the rc160 board did: the same
+    /// shop value at the scaled prices and the same pay at the living-value rule, so no new gold; any day's budget still
+    /// caps what is posted.
+    #[test]
+    fn the_closed_board_asks_keepers_for_by_products() {
+        const RC160: &str = "PercivalPippin:Maxima:10,PercivalPippin:AMFillPotion:5,PercivalPippin:AutoDamagePotion:2,PercivalPippin:WoundCleaning:10,TimothyTeasdale:Mallowsweet_Byproduct:20,TimothyTeasdale:Knotgrass_Byproduct:15,FlorenceGreen:Mandrake_Byproduct:3,FlorenceGreen:VenomousTentacula_Byproduct:2,ThomasBrown:Moonstone:50,LeonaPeck:Dittany_Byproduct:6,AlbieWeekes:Wolf_Byproduct:10";
+        // HL `EconomyValue` / 5.
+        let shop_price = |i: &str| match i {
+            "Moonstone" => 4,
+            "Wolf_Byproduct" => 10,
+            "WoundCleaning" | "Mallowsweet_Byproduct" | "Dittany_Byproduct" => 20,
+            "Knotgrass_Byproduct" | "Puffskein_Byproduct" | "Jobberknoll_Byproduct" => 30,
+            "Fwooper_Byproduct" => 50,
+            "Maxima" => 60,
+            "Kneazle_Byproduct" => 80,
+            "AMFillPotion" | "Mandrake_Byproduct" => 100,
+            "VenomousTentacula_Byproduct" => 120,
+            "AutoDamagePotion" => 200,
+            other => panic!("{other} unpriced"),
+        };
+        let (old, new) = (parse_board(RC160), parse_board(&COMMISSIONS_ROOM_CLOSED.default_value()));
+        let beasts: Vec<(&str, &str)> = new.iter().filter(|(_, i, _)| !old.iter().any(|o| o.1 == *i)).map(|(v, i, _)| (v.as_str(), i.as_str())).collect();
+        assert_eq!(beasts, [("LeonaPeck", "Puffskein_Byproduct"), ("LeonaPeck", "Kneazle_Byproduct"), ("AlbieWeekes", "Fwooper_Byproduct"), ("AlbieWeekes", "Jobberknoll_Byproduct")]);
+        assert!(beasts.iter().all(|(v, _)| shop(v).0 != shop("").0 && !why(&CommissionRow { vendor: (*v).into(), ..Default::default() }).is_empty()), "named shopkeepers");
+        let value = |b: &[(String, String, u32)], unit: &dyn Fn(&str) -> u32| b.iter().map(|(_, i, q)| unit(i) * q).sum::<u32>();
+        assert_eq!(value(&new, &shop_price), value(&old, &shop_price), "the same shop value");
+        // A fresh Exchange: each order pays 1.2 x half the shop price (`pay_basis`); the board promises the same.
+        let pay = |i: &str| unit_pay(shop_price(i) / 2, 1.0, false);
+        assert_eq!(value(&new, &pay), value(&old, &pay), "the same promised gold");
+        for yesterday_h in [0, 4, 30, 120] {
+            let tpl = reserve_board(&scale_board(&new, yesterday_h * 3600));
+            let budget = board_budget(budget_for(yesterday_h * 3600));
+            for day in 0..new.len() as i64 {
+                let rows = plan(day, budget, &tpl, &[], |i| shop_price(i) / 2, false);
+                assert!(promised(&rows) <= budget as u64, "{yesterday_h} h, day {day}: {} > {budget}", promised(&rows));
+            }
+        }
+        let rich = plan(3, 100_000, &new, &[], |i| shop_price(i) / 2, false);
+        assert!(beasts.iter().all(|(_, b)| rich.iter().any(|r| r.item == *b)), "a big budget posts every beast order");
     }
 
     /// rc153: the board's template as `post_today` builds it (the Room-closed default, Gladrags' gear line, the reserve).

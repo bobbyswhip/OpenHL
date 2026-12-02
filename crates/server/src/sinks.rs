@@ -14,9 +14,14 @@
 //!   your house's common-room banner, named in the next Daily Prophet with the house's total. The galleons are
 //!   destroyed ([`BANNER_KIND`]) and tallied on the house's week ([`WS_BANNER`]`<week>`, shared by every realm);
 //!   one account gives at most [`BANNER_WEEK_CAP`] a UTC week. Never house points (economy.md §11.1 #7).
+//! - **Rounds** (`/round`, `/round confirm` at the Three Broomsticks' bar, in reach of [`ROUND_KEEPER`], Hogsmeade
+//!   rules as a shop's): [`ROUND_PRICE`] × the players within [`ROUND_M`] (the buyer too; at most
+//!   [`ROUND_MAX_HEADS`] paid for), quoted first and charged only on a confirm that doesn't cost more. Everyone in
+//!   range is Well Fed as by a meal eaten now (`school::wellfed::treat`: never longer, never stacked). Announced to
+//!   those near. Gold destroyed: audit kind [`ROUND_KIND`].
 //!
 //! Escapes: `OPENHL_TITLE_SHOP=0`, `OPENHL_VAULT_TIERS=0` (every vault holds `bank.max_stacks`, rc77),
-//! `OPENHL_HOUSE_BANNER=0`. Properties `sinks.*`.
+//! `OPENHL_HOUSE_BANNER=0`, `OPENHL_ROUND=0`. Properties `sinks.*`.
 
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 
@@ -65,6 +70,19 @@ pub mod tuning {
         /// rc78: the smallest banner gift.
         #[prop(unit = "g", min = 1.0)]
         pub static BANNER_MIN: u32 = 10;
+        /// A round at the Three Broomsticks: galleons per head (a dedicated student earns about 300 g a day, so a
+        /// round for five friends is a treat, not a tax).
+        #[prop(unit = "g", min = 1.0)]
+        pub static ROUND_PRICE: u32 = 4;
+        /// The most heads a round charges for; everyone in range still drinks.
+        #[prop(min = 1.0, max = 100.0)]
+        pub static ROUND_MAX_HEADS: u32 = 8;
+        /// Players this close to the buyer share the round (m).
+        #[prop(unit = "m", min = 1.0, max = 50.0)]
+        pub static ROUND_M: f32 = 10.0;
+        /// The bar's keeper (HL `NPC_ID`): rounds are bought in her reach.
+        #[prop()]
+        pub static ROUND_KEEPER: String = "Sirona".to_owned();
     }
 }
 pub use tuning::*;
@@ -72,6 +90,9 @@ pub use tuning::*;
 pub const TITLE_KIND: &str = "title_shop";
 pub const VAULT_KIND: &str = "vault_tier";
 pub const BANNER_KIND: &str = "house_banner";
+pub const ROUND_KIND: &str = "round";
+/// A `/round` quote holds this long for its `/round confirm` (s).
+pub const ROUND_QUOTE_S: i64 = 60;
 /// `world_state` keys (shared by every realm).
 pub const WS_TIERS: &str = "bank:tiers";
 pub const WS_BANNER: &str = "banner:";
@@ -84,6 +105,36 @@ pub fn vault_tiers_enabled() -> bool {
 }
 pub fn banner_enabled() -> bool {
     shared::social::env_on("OPENHL_HOUSE_BANNER")
+}
+/// Rounds at the Three Broomsticks (they give Well Fed, so not without it).
+pub fn round_enabled() -> bool {
+    shared::social::env_on("OPENHL_ROUND") && crate::school::wellfed::ON.get()
+}
+
+/// A round for `near` players in range (the buyer too): (heads paid for, galleons).
+pub fn round_quote(near: usize) -> (u32, u32) {
+    let heads = (near.max(1) as u32).min(ROUND_MAX_HEADS.get().max(1));
+    (heads, heads * ROUND_PRICE.get())
+}
+
+/// What `/round` tells the buyer before they confirm.
+pub fn round_quote_text(near: usize) -> String {
+    let (heads, price) = round_quote(near);
+    let who = match near {
+        0 | 1 => "yourself".to_owned(),
+        n => format!("the {n} of you here"),
+    };
+    let house = if near as u32 > heads { format!(" ({heads} paid for, the rest on the house)") } else { String::new() };
+    format!("A round for {who}: {price} g{house}. /round confirm to buy it.")
+}
+
+/// rc79-style refusal out of the keeper's reach: closed and when, or where.
+pub fn round_away_text(keeper: Option<(String, bool, Option<(u16, u16)>)>) -> String {
+    match keeper {
+        Some((name, false, Some((a, b)))) => format!("The bar is closed: {name} keeps it {:02}:{:02}-{:02}:{:02}.", a / 100, a % 100, b / 100, b % 100),
+        Some((name, false, None)) => format!("The bar is closed: come back when {name} is behind it."),
+        _ => "Rounds are bought at the Three Broomsticks' bar, in Hogsmeade.".to_owned(),
+    }
 }
 
 /// [`TITLES`] parsed: (title, price), in order.
@@ -187,18 +238,21 @@ pub fn is_command(line: &str) -> bool {
         "/titles" => titles_enabled(),
         "/vault" => vault_tiers_enabled(),
         "/banner" => banner_enabled(),
+        "/round" => round_enabled(),
         _ => false,
     }
 }
 
 static QUEUE: Mutex<Vec<(Entity, String)>> = Mutex::new(Vec::new());
+static ROUNDS: Mutex<Vec<(Entity, String)>> = Mutex::new(Vec::new());
 
 /// A chat line from `link` (`plugins`' chat route): `true` = taken.
 pub fn intercept(link: Entity, line: &str) -> bool {
     if !is_command(line) {
         return false;
     }
-    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).push((link, line.to_owned()));
+    let q = if line.split_whitespace().next().is_some_and(|c| c.eq_ignore_ascii_case("/round")) { &ROUNDS } else { &QUEUE };
+    q.lock().unwrap_or_else(|e| e.into_inner()).push((link, line.to_owned()));
     true
 }
 
@@ -214,7 +268,7 @@ fn console(players: Query<(&PlayerName, &ServerPlayer)>) {
     for line in std::mem::take(&mut *CONSOLE.lock().unwrap_or_else(|e| e.into_inner())) {
         let rest = line.trim().strip_prefix("/sink").unwrap_or("").trim();
         let Some((name, cmd)) = rest.split_once(char::is_whitespace) else {
-            println!("usage: /sink <name> </titles ...|/vault ...|/banner ...>");
+            println!("usage: /sink <name> </titles ...|/vault ...|/banner ...|/round ...>");
             continue;
         };
         match players.iter().find(|(p, _)| p.0.eq_ignore_ascii_case(name)) {
@@ -596,6 +650,147 @@ fn handle(
     }
 }
 
+/// `/round` lines for this world only (tests: the chat route's queue is process-wide).
+#[derive(Resource, Default)]
+pub struct RoundLines(pub Vec<(Entity, String)>);
+
+/// A player as a round reads them (the buyer and those who drink).
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+pub struct Drinker {
+    entity: Entity,
+    name: &'static PlayerName,
+    sp: &'static ServerPlayer,
+    pos: &'static Position,
+    world: Option<&'static PlayerWorld>,
+    inv: &'static mut Inventory,
+    persisted: Option<&'static mut Persisted>,
+    student: Option<&'static mut crate::school::Student>,
+    quester: Option<&'static mut crate::quests::Quester>,
+}
+
+/// `/round` quotes, `/round confirm` buys: the gold is destroyed and everyone in range is Well Fed.
+fn round(
+    store: Option<Res<Store>>,
+    barred: Option<Res<crate::school::hogsmeade::HogsmeadeBarred>>,
+    pop: Option<Res<crate::population::Population>>,
+    school: Option<Res<crate::school::SchoolData>>,
+    clock: Option<Res<crate::clock::GameClock>>,
+    infos: Query<&ClientInfo>,
+    npcs: Query<(&shared::net::Npc, &Position)>,
+    mut players: Query<Drinker>,
+    mut links: Query<(&mut MessageSender<QuestNotice>, &mut MessageSender<InventorySync>), With<ClientOf>>,
+    mut chat: Query<&mut MessageSender<shared::plugin_ui::ChatLine>, With<ClientOf>>,
+    mut quotes: Local<std::collections::HashMap<Entity, (u32, i64)>>,
+    own: Option<ResMut<RoundLines>>,
+) {
+    let mut reqs = std::mem::take(&mut *ROUNDS.lock().unwrap_or_else(|e| e.into_inner()));
+    reqs.extend(own.map(|mut o| std::mem::take(&mut o.0)).unwrap_or_default());
+    if reqs.is_empty() {
+        return;
+    }
+    let unix = now();
+    quotes.retain(|_, q| unix - q.1 <= ROUND_QUOTE_S);
+    let tell = |links: &mut Query<(&mut MessageSender<QuestNotice>, &mut MessageSender<InventorySync>), With<ClientOf>>, link: Entity, header: &str, text: String| {
+        if let Ok((mut tx, _)) = links.get_mut(link) {
+            tx.send::<ReliableChannel>(QuestNotice { kind: NoticeKind::Progress, header: Txt::en(header), text: Txt::en(text), have: 0, need: 0, quest: None });
+        }
+    };
+    // Everyone's (entity, link, feet).
+    let bodies: Vec<(Entity, Entity, Option<Vec3>)> = players.iter().map(|d| (d.entity, d.sp.link, crate::wardrobe::overland_feet(Some(d.pos), d.world))).collect();
+    for (link, line) in reqs {
+        let say = |links: &mut Query<(&mut MessageSender<QuestNotice>, &mut MessageSender<InventorySync>), With<ClientOf>>, text: String| {
+            info!("sinks: round: {text}");
+            tell(links, link, "The Three Broomsticks", text);
+        };
+        let Some(me) = infos.get(link).ok().and_then(|i| i.player) else { continue };
+        let Some(&(_, _, Some(feet))) = bodies.iter().find(|b| b.0 == me) else {
+            say(&mut links, round_away_text(None));
+            continue;
+        };
+        let keeper = ROUND_KEEPER.get();
+        let at = feet + Vec3::Y * shared::movement::FLOAT_HEIGHT;
+        if !(crate::inventory::vendor_dev_override() || crate::inventory::shop_in_reach(&keeper, Some(at), npcs.iter().map(|(n, p)| (n, p.0)), pop.as_deref())) {
+            say(&mut links, round_away_text(pop.as_deref().and_then(|p| p.shop_hours(&keeper))));
+            continue;
+        }
+        let near: Vec<(Entity, Entity)> = bodies.iter().filter(|b| b.2.is_some_and(|f| f.distance(feet) <= ROUND_M.get())).map(|b| (b.0, b.1)).collect();
+        let (heads, price) = round_quote(near.len());
+        let confirm = line.split_whitespace().nth(1).is_some_and(|w| w.eq_ignore_ascii_case("confirm"));
+        // Charged only on a confirm of a quote at least this price: a crowd walking in re-quotes.
+        if !confirm || quotes.get(&me).is_none_or(|q| q.0 < price) {
+            quotes.insert(me, (price, unix));
+            say(&mut links, round_quote_text(near.len()));
+            continue;
+        }
+        quotes.remove(&me);
+        if store.as_deref().is_some_and(|s| s.ledgers_closed()) {
+            say(&mut links, crate::store::LEDGERS_CLOSED.into());
+            continue;
+        }
+        if let Some(why) = barred.as_deref().and_then(|x| x.refusal(me)) {
+            say(&mut links, why);
+            continue;
+        }
+        let (Some(school), Some(clock)) = (school.as_deref(), clock.as_deref()) else {
+            say(&mut links, "The bar isn't serving yet.".into());
+            continue;
+        };
+        let Ok(mut b) = players.get_mut(me) else { continue };
+        if b.inv.money < price {
+            say(&mut links, format!("A round costs {price} g; you carry {} g.", b.inv.money));
+            continue;
+        }
+        if b.persisted.as_deref().is_some_and(|p| !p.ready_for_craft()) || b.student.as_deref().is_some_and(|s| !s.loaded) {
+            say(&mut links, "Your belongings are still being fetched.".into());
+            continue;
+        }
+        let name = b.name.0.clone();
+        let detail = format!("round for {heads} at the Three Broomsticks");
+        match b.persisted.as_deref_mut() {
+            Some(p) => {
+                let change = debit_change(p, &mut b.inv, price, ROUND_KIND, detail);
+                if let Some(st) = b.student.as_deref() {
+                    crate::school::commit(store.as_deref(), st, change, vec![]);
+                }
+            }
+            None => {
+                crate::economy::debit(&mut b.inv, price, Reason::Kind(ROUND_KIND));
+            }
+        }
+        if let Ok((_, mut inv_tx)) = links.get_mut(link) {
+            inv_tx.send::<ReliableChannel>(b.inv.sync());
+        }
+        // Everyone in range: the Well Fed a meal now would give.
+        let (until, meal, till) = crate::school::wellfed::treat(school, clock.day, clock.hhmm(), clock.days, clock.scale, unix);
+        let pct = crate::school::wellfed::PCT.get();
+        for &(e, to) in &near {
+            let Ok(mut d) = players.get_mut(e) else { continue };
+            let Some(st) = d.student.as_deref_mut().filter(|s| s.loaded) else { continue };
+            if crate::school::wellfed::refresh(st, until, meal) {
+                let cid = st.ids.map_or(0, |i| i.1);
+                if let Some(q) = d.quester.as_deref_mut().filter(|q| q.loaded) {
+                    q.book.counters.insert(crate::school::wellfed::KEY.into(), until as u64);
+                }
+                crate::school::wellfed::save(store.as_deref(), cid, until);
+            }
+            tell(&mut links, to, "Well Fed", format!("+{pct}% XP and Knowledge until {till}"));
+        }
+        // Announced to those near, in the bar's own words.
+        let keeper_name = pop.as_deref().and_then(|p| p.shop_hours(&keeper)).map_or_else(|| "the barkeep".to_owned(), |k| k.0);
+        let text = format!("* {name} buys a round, and {keeper_name} pours for everyone at the bar.");
+        let r = crate::plugins::tuning::chat::SAY_RADIUS_M.get();
+        for (_, to, f) in &bodies {
+            if f.is_some_and(|f| f.distance(feet) <= r)
+                && let Ok(mut tx) = chat.get_mut(*to)
+            {
+                tx.send::<ReliableChannel>(shared::plugin_ui::ChatLine { channel: shared::plugin_ui::ChatChannel::Say, from: None, text: text.clone(), system: false });
+            }
+        }
+        info!("sinks: {name} bought a round for {} ({heads} paid for) for {price} g", near.len());
+    }
+}
+
 /// A gift past the week's cap (another realm's gifts came first), back by owl.
 fn refund(character: i64, gold: u32) -> crate::store::trade::MailRow {
     crate::store::trade::MailRow {
@@ -615,7 +810,7 @@ pub struct SinksPlugin;
 
 impl Plugin for SinksPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Sinks>().add_systems(Update, (load, console, handle).chain());
+        app.init_resource::<Sinks>().add_systems(Update, (load, console, handle, round).chain());
     }
 }
 
@@ -663,6 +858,95 @@ mod tests {
         assert_eq!(away_text("Tomes and Scrolls", tb(false, None)), "Tomes and Scrolls is closed: come back when Thomas Brown is at the counter.");
         assert_eq!(away_text("Tomes and Scrolls", tb(true, Some((800, 2000)))), "Titles are lettered at Tomes and Scrolls, in Hogsmeade.");
         assert_eq!(away_text("Tomes and Scrolls", None), "Titles are lettered at Tomes and Scrolls, in Hogsmeade.", "no population (--npcs 0)");
+    }
+
+    /// A round's price: per head in range, the buyer counted, at most `sinks.round_max_heads` paid for; quoted first.
+    #[test]
+    fn round_pricing_and_cap() {
+        let (p, cap) = (ROUND_PRICE.get(), ROUND_MAX_HEADS.get());
+        assert_eq!(round_quote(0), (1, p), "the buyer drinks too");
+        assert_eq!(round_quote(1), (1, p));
+        assert_eq!(round_quote(5), (5, 5 * p));
+        assert_eq!(round_quote(200), (cap, cap * p), "a crowd can't bankrupt a mis-click");
+        assert_eq!(round_quote_text(1), format!("A round for yourself: {p} g. /round confirm to buy it."));
+        assert_eq!(round_quote_text(3), format!("A round for the 3 of you here: {} g. /round confirm to buy it.", 3 * p));
+        assert!(round_quote_text(cap as usize + 4).contains(&format!("({cap} paid for, the rest on the house)")));
+        assert_eq!(round_away_text(Some(("Sirona Ryan".into(), false, Some((800, 2200))))), "The bar is closed: Sirona Ryan keeps it 08:00-22:00.");
+        assert_eq!(round_away_text(Some(("Sirona Ryan".into(), true, Some((800, 2200))))), "Rounds are bought at the Three Broomsticks' bar, in Hogsmeade.");
+        assert!(round_enabled() == is_command("/round confirm"));
+    }
+
+    /// Through the systems: `/round` quotes, `/round confirm` charges the quoted price (the gold leaves the purse
+    /// under the round's kind) and feeds everyone within range, never past a longer buff; a bigger crowd re-quotes;
+    /// away from the keeper, or short of gold, nothing is charged.
+    #[test]
+    fn round_system_charges_and_feeds() {
+        if !round_enabled() {
+            return;
+        }
+        use crate::school::{SchoolData, Student, data::MealDef};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(SinksPlugin)
+            .init_resource::<RoundLines>()
+            .insert_resource(SchoolData { meals: vec![MealDef { name: "Breakfast".into(), start: 720, end: 955, days: 0x7f }, MealDef { name: "Dinner".into(), start: 1700, end: 1935, days: 0x7f }], ..Default::default() })
+            .insert_resource(crate::clock::GameClock { day: 1, minutes: 12.0 * 60.0, scale: 0.5, days: 0 });
+        let float = Vec3::Y * shared::movement::FLOAT_HEIGHT;
+        let bar = Vec3::new(100.0, 0.0, 100.0);
+        app.world_mut().spawn((shared::net::Npc { character: ROUND_KEEPER.get(), activity: "HM_ThreeBroomsVendorHours".into(), kind: shared::ambient::NpcKind::Vendor, task: shared::ambient::NpcTask::Idle, look: None }, Position(bar + float)));
+        let spawn = |app: &mut App, name: &str, at: Vec3, money: u32| {
+            let link = app.world_mut().spawn_empty().id();
+            let mut st = Student::new(House::Hufflepuff, true, None);
+            st.loaded = true;
+            let inv = Inventory { money, ..Default::default() };
+            let sp = ServerPlayer { link, peer: lightyear::prelude::PeerId::Netcode(1), placed: true, spawned_at: 0.0, cell: None };
+            let e = app.world_mut().spawn((PlayerName(name.into()), sp, Position(at + float), PlayerWorld::Overland, inv, st)).id();
+            app.world_mut().entity_mut(link).insert(ClientInfo { player: Some(e), ..Default::default() });
+            (e, link)
+        };
+        let (ada, ada_link) = spawn(&mut app, "Ada", bar + Vec3::X, 50);
+        let (bea, _) = spawn(&mut app, "Bea", bar + Vec3::new(-2.0, 0.0, 6.0), 0);
+        let (cy, _) = spawn(&mut app, "Cy", bar + Vec3::new(40.0, 0.0, 0.0), 0);
+        let p = ROUND_PRICE.get();
+        let run = |app: &mut App, line: &str| {
+            assert!(is_command(line));
+            app.world_mut().resource_mut::<RoundLines>().0.push((ada_link, line.to_owned()));
+            app.update();
+        };
+        let money = |app: &App| app.world().get::<Inventory>(ada).unwrap().money;
+        let fed = |app: &App, e: Entity| app.world().get::<Student>(e).unwrap().well_fed_until;
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 50, "no quote yet: a confirm only quotes");
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 50 - 2 * p, "Ada and Bea; Cy is across the room");
+        assert!(app.world().get::<Inventory>(ada).unwrap().ledger.peek().contains(&(ROUND_KIND.to_owned(), -(2 * p as i64))), "the gold is destroyed as a round");
+        let until = fed(&app, bea);
+        assert!(until > now() && fed(&app, ada) == until && fed(&app, cy) == 0);
+        // Fed longer already: left alone, never stacked.
+        app.world_mut().get_mut::<Student>(bea).unwrap().well_fed_until = until + 10_000;
+        run(&mut app, "/round");
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 50 - 4 * p);
+        assert_eq!(fed(&app, bea), until + 10_000, "not stacked");
+        // Cy walks in after the quote: the confirm re-quotes, the next one pays for three.
+        run(&mut app, "/round");
+        app.world_mut().get_mut::<Position>(cy).unwrap().0 = bar + Vec3::new(3.0, 0.0, 3.0) + float;
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 50 - 4 * p, "the price rose: quoted again");
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 50 - 7 * p);
+        assert!(fed(&app, cy) > 0);
+        // Short of gold: nothing taken.
+        app.world_mut().get_mut::<Inventory>(ada).unwrap().money = 1;
+        run(&mut app, "/round");
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 1);
+        // Away from the bar: nothing taken.
+        app.world_mut().get_mut::<Inventory>(ada).unwrap().money = 50;
+        app.world_mut().get_mut::<Position>(ada).unwrap().0 = bar + Vec3::new(0.0, 0.0, 30.0) + float;
+        run(&mut app, "/round");
+        run(&mut app, "/round confirm");
+        assert_eq!(money(&app), 50);
     }
 
     /// The module's systems initialise in a World and load with no store.

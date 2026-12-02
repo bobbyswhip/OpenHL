@@ -129,6 +129,16 @@ materials. Gold comes only in an account's first cycle of a dungeon each UTC day
 rc140), every dungeon, character and realm together. Later cycles pay goods. Source: `dungeon_loot.rs`
 `LootConfig::default`, `dungeon_world.rs` `chests`. The player guide (`docs/guide/30-gold.md`) states the same.
 
+**Ingredients, not potions (beast-loop pass).** The band pools held finished Maxima, Edurus, Focus, Felix Felicis
+(T4, T5 and the cache bonus) and Wiggenweld in every band, refilled every cycle: a potion tap that undercut
+brewers and handed out Felix, a N.E.W.T. brew. By default (`dungeon.loot_buff_potions` false,
+`dungeon.loot_wiggenweld_max_band` 1, both since rc158/rc159 and now on) each such entry holds a bottle's worth of
+the potion's dearer HL ingredients instead, at the same weight: Maxima → 2 Leech Juice, Edurus → 2 Ashwinder Eggs,
+Focus → 3 Fluxweed or 5 Dugbog Pellets, Felix → 2 Fluxweed or 2 Lacewing Flies, Wiggenweld past Tier 1 → 2 Horklump
+Juice or 1 Dittany (`dungeon_loot::buff_ingredients`; no Spider Fang or Wolf hair, which every fight drops). A
+roll is worth what it was within 10 % at the scaled prices (T5 −1 %, the rest equal). Tier 1 keeps its Wiggenweld
+so a new student can heal. Gold is untouched.
+
 ### 1.4 Sinks with lore
 
 | Sink | Where | Amount | Lore |
@@ -138,12 +148,13 @@ rc140), every dungeon, character and realm together. Later cycles pay goods. Sou
 | **Owl Post** | §6.2 | 2 g a letter + 1 g per parcel stack; Cash on Delivery +2 % | the Owlery and the Hogsmeade Post Office (`HM_PostOffice`) |
 | **Floo Powder** | `shared/inventory.rs:302,307` | re-tuned to the new scale: **6 g** a handful at J. Pippin's, **9 g** at Arn's (12/20 today) | unchanged rules (free curfew trip home, free pinch from your own common room) |
 | **Enchanted Loom** | §5.3 | 10 / 25 / 50 g per upgrade level (Rare / Epic / Legendary) + HL's by-product cost | the Loom's thread and Moonstone dust |
-| **Vivarium feed** | §4 | `CreatureFeed` 2 g (sold by `Penny`); 1 per beast per production cycle | beasts must eat |
+| **Vivarium feed** | §4 | 1 per beast per production cycle: a grower's Mallowsweet first, else `CreatureFeed` from `Penny`, **10 g**, at most **10 a day** per account (`vivarium.npc_feed_price`, `vivarium.npc_feed_daily`; 2 g, no limit before the beast-loop pass) | beasts must eat |
 | **Room of Requirement plots** | §3 | weekly rent in **Moonstone** (HL's conjuring material) + gold | the Room conjures what you can pay for |
 | **Licences** (one-off per character) | | Beast-keeping licence 60 g (Year 2+, needed above 4 beasts); Market stall licence 100 g (§6.4) | Ministry's Department for the Regulation and Control of Magical Creatures; Hogsmeade traders |
 | **Fines** | `school/curfew.rs` | unchanged ladder; new **poaching fine** 25 g × Year when caught by a Ministry patrol selling to the poacher fence (§4.3) | Ministry |
 | **Exam retake** | unchanged | 250 × Year | |
 | **Vendor purchases** | unchanged path, finite stock (§7) | | |
+| **Rounds at the Three Broomsticks** | `sinks.rs` (`/round`, `/round confirm`) | 4 g × the players within 10 m, buyer included, at most 8 heads paid for (`sinks.round_price`, `sinks.round_max_heads`, `sinks.round_m`); quoted first, charged only on a confirm that costs no more; audit kind `round` | Sirona pours for the whole bar; everyone there is Well Fed as by a meal eaten now (never longer, never stacked) |
 
 ---
 
@@ -242,6 +253,12 @@ input, so they turn surplus into something useful instead of printing value:
 | Material Refiner `Sanc_MaterialRefiner` | 120 Moonstone | 3 Moonstone → 1 `RONE_Materials` roll | 600 s |
 | Hopping Pot `Sanc_HoppingPot` | Year 5, 200 Moonstone | a potion's full ingredient set → that potion (no station needed) | 720 s |
 
+With the Room closed, two generators work in the Overland (`/room conjure|run|take <generator>`): the Dung
+Composter by default (`plots.composter_outside_room`, beast-loop pass: a keeper's dung becomes Fertiliser for
+growers; Fertiliser is on no board and sells only inside the capped buy-back, so no gold ceiling moves) and the
+Material Refiner only when the owner turns on `plots.refiner_outside_room` (rc127: off, because its output is
+Moonstone, which the board and the sinks take).
+
 ---
 
 ## 4. Beasts and the Vivarium
@@ -256,10 +273,16 @@ HL pieces: `CreatureDefinition` (by-products, 1,500 s), `CreatureFeed`, `Creatur
   per HL expansion for 40 Moonstone + 30 g. `gathering.max_beasts` follows from the pens. A
   **Beast-keeping licence** (60 g) is needed above 4 beasts.
 - **Needs gate production.** A by-product cycle (HL's 1,500 s) produces only if the beast was
-  **fed** (1 `CreatureFeed`, bought from `Penny` for 2 g, or 1 Mallowsweet, HL's other feed) and
+  **fed** (1 Mallowsweet, eaten first, or 1 `CreatureFeed` from `Penny`, HL's two feeds) and
   brushed within the last day (`CreaturePettingBrush`, a tool bought once). An unfed beast stops;
   nothing dies. Each collection also yields 1 **dung** for the Composter. Escape:
   `OPENHL_VIVARIUM_NEEDS=0`.
+- **Keepers need growers (beast-loop pass).** Penny's feed sold at the 2 g floor (HL prices it 0), so no keeper
+  ever bought a grower's Mallowsweet (about 3 g to grow: a 40 g seed gives 3 harvests of 5). Penny now asks 10 g
+  and sells an account at most 10 a day: enough for a starter's 4 beasts for a short session, while a full keeper
+  feeds Mallowsweet from a grower (or grows and picks it). Feed already carried still feeds. The keeper's dung goes
+  back to growers as Fertiliser (§3.2), and Brood and Peck and Spintwitches post by-product orders on the
+  Room-closed board (§7.2).
 - **Breeding** (Beast Husbandry mastery, §5.1): two adults of one species in one biome → one
   `<Species>Offspring` (HL rows) after 2 real hours, colour by `CreatureColorVariationBreeding`.
   Offspring produce from day one. The pen cap still applies, so breeding fills pens.
@@ -456,7 +479,7 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
 | Gladrags Wizardwear (`AugustusHill`, `HM_GladragsWizardwear`) | 2 × Rare gear piece (any slot), 30 Moonstone |
 | Spintwitches (`AlbieWeekes`, `HM_Spintwitches`) | 10 × Fwooper / Jobberknoll by-product (broom bristles and tail feathers) |
 | Tomes and Scrolls (`ThomasBrown`, `HM_TomesnScrolls`) | 20 Moonstone (it sells HL's conjuration recipes, which conjure with Moonstone) |
-| Professors (Sharp, Garlick, Howin via the quest engine) | classwork potions and plants, house points only |
+| Castle staff (castle requests, below) | 2-5 potions, plants, by-products, Moonstone or drops, among the daily tasks |
 
 - **A server-wide daily budget** sets the gold: `economy.commission_budget_per_active_hour`
   (default 40 g) × yesterday's total active player-hours. The budget is spread over the day's
@@ -466,6 +489,24 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
 - Built on the quest engine: a `Commission` quest kind with a new `Matcher::Deliver { item, qty }`
   objective consumed at the shop, shown on the existing quest screen (`UI_BP_FG_QuestsScreen`)
   with the shop's waypoint. Escape `OPENHL_COMMISSIONS=0`.
+- **The Room-closed board** (`economy.commissions_room_closed`, the launch default). rc78 wrote it with no beast
+  orders, because nothing regrew by-products with the Room closed. Since rc124 kept beasts produce in the Overland,
+  so the beast-loop pass gives keepers four orders: Brood & Peck 4 Puffskein and 2 Kneazle by-products,
+  Spintwitches 3 Fwooper and 4 Jobberknoll by-products. Their 550 g of shop value came off the growers' lines
+  (Mallowsweet 20 → 8, Knotgrass 15 → 8, Mandrake 3 → 2; Mallowsweet now also sells to keepers as feed, §4), so
+  the board promises the same gold at the living-value pay and the day's budget, account caps and shop cap are
+  unchanged (`commissions::the_closed_board_asks_keepers_for_by_products`; the launch sim at 20 players: 63.4 g a
+  player-hour with the old board and with the new).
+- **Castle requests** (`quests/requests.rs`): ten daily tasks that are deliveries to named staff in their own room
+  (Nurse Blainey: Wiggenweld or Dittany; Professor Sharp: spider fangs or Leech Juice; Professor Garlick:
+  Mallowsweet; Professor Ronen: Moonstone; the Kitchens' house-elves: Shrivelfigs, Year 2; Professor Howin: Puffskein
+  fluff or Mooncalf fur, Year 3; Professor Hecat: Troll Mucus, Year 3). At most `quests.daily_requests` (1) of the 3
+  dailies is a request, so two always need nothing in the bag. `/deliver` in the room (or within `quests.request_m`
+  of HL's point) hands them in, partial hand-ins welcome, whether the member of staff is there or not. The goods are
+  destroyed (audit kind `request`). No new gold: each pays a generic daily's Galleons (20-25 g hand-written, scaled
+  by `quests.repeat_gold_scale`) under the same once-per-account-per-day rule; their average is at or below the
+  generic dailies' at every Year and the best day's three tasks pay what they did
+  (`requests::tests::requests_add_no_gold`).
 
 ### 7.3 Events that move markets
 

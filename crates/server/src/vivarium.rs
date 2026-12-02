@@ -3,7 +3,8 @@
 //!
 //! - **Needs gate production** (`OPENHL_VIVARIUM_NEEDS=0`: HL's free by-products). A by-product
 //!   cycle (HL `ByproductProductionTimeSec`) yields only if the beast was **fed** for it (one
-//!   `CreatureFeed` or `Mallowsweet_Byproduct`, HL's two feeds) and **brushed** within the last day
+//!   `Mallowsweet_Byproduct` or, failing that, Penny's `CreatureFeed`, HL's two feeds; the beast-loop pass made
+//!   Penny's a dearer fallback with a daily limit, [`NPC_FEED_PRICE`]) and **brushed** within the last day
 //!   (HL's `CreaturePettingBrush`, handed over with the first beast). An unfed beast finishes the cycle
 //!   it is in and then stops (nothing dies); feeding it starts a fresh cycle. Beasts arrive fed and
 //!   brushed for their first cycle. Each yielding collection also leaves one **dung** for the Room's
@@ -55,10 +56,19 @@ use crate::{
 pub mod tuning {
     shared::tunables! {
         prefix = "vivarium";
-        /// Economy Stage C (docs/design/economy.md §4): what a beast eats, one per production cycle
-        /// (HL's `CreatureFeed`, then Mallowsweet).
+        /// Economy Stage C (docs/design/economy.md §4): what a beast eats, one per production cycle, the first
+        /// one carried in this order. Beast-loop pass: Mallowsweet (grown, gathered or bought from a grower) first,
+        /// then HL's `CreatureFeed` (Penny's fallback).
         #[prop()]
-        pub static FEED_ITEMS: Vec<String> = vec!["CreatureFeed".to_owned(), "Mallowsweet_Byproduct".to_owned()];
+        pub static FEED_ITEMS: Vec<String> = vec!["Mallowsweet_Byproduct".to_owned(), "CreatureFeed".to_owned()];
+        /// Beast-loop pass: Penny's price for HL's `CreatureFeed` (HL prices it 0, so it sold at the 2 g floor and
+        /// no keeper needed a grower's Mallowsweet, which costs a grower about 3 g). Read at start.
+        #[prop(unit = "g", min = 1.0, reload = Restart)]
+        pub static NPC_FEED_PRICE: u32 = 10;
+        /// Beast-loop pass: the most `CreatureFeed` one account buys from Penny a UTC day, every character and realm
+        /// together (enough for a starter's beasts for a short session). 0: no limit.
+        #[prop(min = 0.0)]
+        pub static NPC_FEED_DAILY: u32 = 10;
         /// A brushing lasts this long (s): production needs one within it.
         #[prop(unit = "s", min = 0.0)]
         pub static BRUSH_S: f32 = 86_400.0;
@@ -96,6 +106,17 @@ pub use self::tuning::*;
 
 /// HL's `CreaturePettingBrush`.
 pub const BRUSH: &str = "CreaturePettingBrush";
+/// HL's `CreatureFeed`, sold by Penny ([`NPC_FEED_PRICE`], [`NPC_FEED_DAILY`]).
+pub const NPC_FEED: &str = "CreatureFeed";
+/// The `economy_daily` tally of Creature Feed bought from a shop today (`economy::EconomyDaily::tally`).
+pub const FEED_TALLY: &str = "feed";
+
+/// Beast-loop pass: the refusal of a buy of `qty` Creature Feed by an account that bought `bought` today, past
+/// [`NPC_FEED_DAILY`] (`daily`; 0: no limit). `None`: the buy may go through.
+pub fn feed_refusal(qty: u32, bought: u32, daily: u32) -> Option<String> {
+    let left = daily.saturating_sub(bought);
+    (daily > 0 && qty > left).then(|| if left == 0 { format!("Penny sells {daily} Creature Feed a day; feed Mallowsweet until tomorrow") } else { format!("only {left} more Creature Feed today") })
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -1431,6 +1452,33 @@ mod tests {
         assert_eq!((m.shed_day, m.shed_count), (0, 0), "nothing on the row");
         SHED_DAY.lock().unwrap().as_mut().map(|g| g.remove(&7_103));
         assert_eq!(shed_collect_with(&t, "Unicorn_Byproduct", 3, &mut m, day0 + 2000, false).0, 3, "RC61: a restart's extra hair");
+    }
+
+    /// Beast-loop pass: a keeper carrying both feeds feeds Mallowsweet first and keeps Penny's Creature Feed for when it
+    /// runs out; Penny's is a dearer fallback (10 g against a grower's ~3 g Mallowsweet, the 2 g floor before) and an
+    /// account buys at most `vivarium.npc_feed_daily` a day, whatever it already carries (old stock still feeds).
+    #[test]
+    fn mallowsweet_is_the_feed_and_pennys_a_fallback() {
+        assert_eq!(FEED_ITEMS.get(), ["Mallowsweet_Byproduct", NPC_FEED], "Mallowsweet first");
+        assert_eq!((NPC_FEED_PRICE.get(), NPC_FEED_DAILY.get()), (10, 10));
+        let cat = cat();
+        let rules = HusbandryRules::default();
+        let mut c = Crafting::default();
+        let mut inv = Inventory::default();
+        c.beasts.extend([beast(1, 1500), beast(2, 1500)]);
+        inv.add("Mallowsweet_Byproduct", 1);
+        inv.add(NPC_FEED, 3);
+        collect(&cat, &mut c, &mut inv, &rules, 1500).unwrap();
+        assert_eq!(feed(&cat, &mut c, &mut inv, 1, &rules, 1500).unwrap().lost, [ItemStack { id: "Mallowsweet_Byproduct".into(), qty: 1 }], "the Mallowsweet first");
+        assert_eq!(feed(&cat, &mut c, &mut inv, 0, &rules, 1500).unwrap().lost, [ItemStack { id: NPC_FEED.into(), qty: 1 }], "then Penny's");
+        assert_eq!(feed(&cat, &mut c, &mut inv, 0, &rules, 1500).unwrap_err(), "nobody is hungry");
+        assert_eq!((inv.qty("Mallowsweet_Byproduct"), inv.qty(NPC_FEED)), (0, 2));
+        // Penny's daily limit, per account.
+        assert_eq!(feed_refusal(10, 0, 10), None);
+        assert_eq!(feed_refusal(4, 6, 10), None);
+        assert_eq!(feed_refusal(5, 6, 10).as_deref(), Some("only 4 more Creature Feed today"));
+        assert!(feed_refusal(1, 10, 10).is_some_and(|w| w.contains("Mallowsweet")), "spent: Mallowsweet until tomorrow");
+        assert_eq!(feed_refusal(500, 9_999, 0), None, "0: no limit");
     }
 
     /// The proof's second line (economy.md §10 Stage C): an unfed beast yields its first cycle,

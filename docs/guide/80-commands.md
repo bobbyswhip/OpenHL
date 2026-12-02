@@ -62,16 +62,18 @@
 | `/trade <name>` · `yes` · `no` · `offer [item:qty ...] [g:N]` · `accept` · `confirm` · `cancel` | trade window | beside the player |
 | `/owl` · `send` · `write` · `order <item> [qty]` · `collect [id\|all]` · `return [id]` | Owl Post | Owlery, Post Office |
 | `/ex` · `book <item>` · `buy\|sell <item> <qty> <price>` · `cancel <id>` | Gringotts Exchange | banker; by owl at the Owlery |
-| `/deliver [commission]` | fill a commission | the shop |
+| `/deliver [commission]` | fill a commission, or a castle request | the shop; the request's room |
 | `/vault [expand]` | vault space | banker |
 | `/stall licence` · `open` · `sell <item> <qty> <price>` · `unlist <item>` · `close` · `list` · `buy <name> <item> <qty>` · `visit <name>` | Market stalls | Hogsmeade Plaza |
 | `/fence <item> [qty]` | sell beast by-products to poachers | a poacher camp |
 | `/fund [<n>g]` | Relief Fund | Owlery, Post Office |
 | `/banner [<n>g]` | gift to your house banner | Owlery, Post Office |
 | `/titles [buy <number>]` | vanity titles | Tomes and Scrolls |
+| `/round [confirm]` | buy everyone near you a round: Well Fed until the next meal | the Three Broomsticks' bar |
 | `/craft [master\|drop <craft>]` | craft skills and masteries | anywhere |
 | `/project [donate <item> [qty]]` | house project | your house chest |
 | `/room vivarium` · `feed` · `brush` · `release <beast>` · `licence` | your beasts | open world |
+| `/room conjure` · `run` · `take composter` | your Dung Composter | open world |
 | `/group invite <name>` · `accept` · `decline` · `leave` · `kick <name>` · `lead <name>` | study group | anywhere |
 | `/mentor [<name> \| accept \| decline \| end [name]]` | mentoring | anywhere |
 | `/duel <name> [1\|3] [<n>g]` · `accept` · `decline` · `forfeit` · `ladder` · `club [leave]` | formal duels | near the player |

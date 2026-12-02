@@ -32,6 +32,8 @@ pub mod hotspots;
 // Lore-loop §6: Isidora's papers and the Keepers' trail.
 pub mod isidora;
 pub mod model;
+// Castle requests: named staff ask for goods among the daily tasks.
+pub mod requests;
 
 use std::{
     collections::BTreeSet,
@@ -82,6 +84,13 @@ pub mod tuning {
         /// House board tasks per week (the same for the whole house).
         #[prop(min = 0.0, max = 6.0)]
         pub static HOUSE_BOARD: u32 = 3;
+        /// The most of a day's tasks that are castle requests (goods handed to a member of staff); the rest ask for
+        /// nothing in the bag. 0: no requests.
+        #[prop(min = 0.0, max = 8.0)]
+        pub static DAILY_REQUESTS: u32 = 1;
+        /// How close to a request's HL location (or inside its volume) a student hands the goods in (m).
+        #[prop(unit = "m", min = 1.0, max = 100.0)]
+        pub static REQUEST_M: f32 = 15.0;
         /// The same two players' knock-outs count as a duel win for quests at most once per this long (s).
         #[prop(unit = "s", min = 0.0)]
         pub static DUEL_REPEAT_S: f32 = 3600.0;
@@ -296,6 +305,7 @@ impl Plugin for QuestsPlugin {
                     (feed::feed_hooks, feed::feed_presence),
                     process,
                     receive_actions,
+                    requests::hand_in,
                     tick_happenings,
                     (econ_hints::count_owls, econ_hints::gather),
                     send_syncs,
@@ -1124,6 +1134,8 @@ pub fn act(cat: &Catalog, name: &str, qs: &mut Quester, student: Option<&Student
         }
         QuestAction::Journal => qs.full_sync = true,
         // Economy Stage E: a delivery needs the inventory and the shop (`commissions::deliver_requests`).
+        // Castle requests first (`requests::hand_in`, which passes a plain `/deliver` it can't use on to the shops).
+        QuestAction::Deliver(inst) if requests::claims(cat, &qs.book, &inst) => requests::queue(name, inst),
         QuestAction::Deliver(inst) => commissions::queue_delivery(name, inst),
         QuestAction::Title(t) => {
             let ok = t.is_empty() || student.is_some_and(|s| s.titles.contains(&t));
@@ -1542,6 +1554,7 @@ fn sample_event(m: &Matcher) -> Option<Ev> {
         Matcher::QuestDone(_) => return None,
         Matcher::Detention => Ev::Detention,
         Matcher::Deliver { item, commission } => Ev::Deliver { item: item.clone(), qty: 1, commission: commission.clone().unwrap_or_default() },
+        Matcher::HandIn { item, place } => Ev::HandIn { item: item.clone(), qty: 1, place: place.clone() },
     })
 }
 

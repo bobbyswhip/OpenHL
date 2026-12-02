@@ -130,7 +130,7 @@ pub const GAME_COMMANDS: &[(&str, &str)] = &[
     ("trade", "/trade <name> | yes | no | offer [item:qty ...] [g:N] | accept | confirm | cancel — trade with a player beside you (or T)"),
     ("owl", "/owl [open] | send <name> [item:qty ...] [g:N] [cod:N] <text> | write [name] | order <item> [qty] | collect [id|all] | return [id] — Owl Post at the Owlery or the Post Office (order: Hogsmeade's shops by owl)"),
     ("ex", "/ex [open] | book <item> | buy|sell <item> <qty> <price> | cancel <id> — the Gringotts Exchange (Gringotts' agent behind Honeydukes' counter, X; by owl at the Owlery)"),
-    ("deliver", "/deliver [commission] — fill a shopkeeper's commission from your bag (C at the shop's counter)"),
+    ("deliver", "/deliver [commission] — fill a shopkeeper's commission from your bag (C at the shop's counter), or a castle request in its room"),
     ("room", "/room plot | vivarium | rent [1|2] | conjure|run|take <generator> | feed | brush | release <beast> | breed <species> | licence | pens <biome> | visit <name> | home | invite <name|group> | uninvite <name> | guests group|invited — your Room of Requirement"),
     ("decor", "/decor | conjure <kind> [style N] [colour C] [spot N|near|here] | move <id> [spot N|near|here] | style <id> <N> [colour] | vanish <id> — decorate your Room of Requirement (Conjuration in the Room)"),
     ("fence", "/fence <item> [qty] — sell beast by-products to a poacher at a camp (risky)"),
@@ -151,11 +151,13 @@ pub const GAME_COMMANDS: &[(&str, &str)] = &[
     ("titles", "/titles [buy <number>] — titles for your nameplate, lettered at Tomes and Scrolls"),
     ("vault", "/vault [expand] — your Gringotts vault's room, and more of it"),
     ("banner", "/banner [<n>g] — give to your house's common-room banner at the Owlery or the Post Office"),
+    ("round", "/round [confirm] — buy everyone near you at the Three Broomsticks' bar a round: Well Fed until the next meal"),
 ];
 
 /// rc124: `/room`'s line while the Room is closed and keepers care for their beasts outside it.
 static ROOM_BEASTS: (&str, &str) = ("room", "/room vivarium | feed | brush | release <beast> — your beasts");
 static ROOM_REFINER: (&str, &str) = ("room", "/room conjure|run|take refiner — your Material Refiner");
+static ROOM_COMPOSTER: (&str, &str) = ("room", "/room conjure|run|take composter — your Dung Composter");
 
 /// `/help`'s list of [`GAME_COMMANDS`] (empty with `OPENHL_HELP_GAME_COMMANDS=0`). rc76 (launch audit A5):
 /// while the Room of Requirement is closed (`ror.enabled` false) its `/room`, `/decor` and `/loom` are left out
@@ -174,12 +176,15 @@ pub fn game_commands() -> Vec<&'static (&'static str, &'static str)> {
             "titles" => titles,
             "vault" => vault,
             "banner" => banner,
+            "round" => crate::sinks::round_enabled(),
             _ => true,
         })
         // rc124: with the Room closed, its beast commands still work (`vivarium.care_outside_room`).
         .chain((hide && crate::vivarium::care_outside_room()).then_some(&ROOM_BEASTS))
         // rc127: and the Material Refiner (`plots.refiner_outside_room`).
         .chain((hide && crate::plots::refiner_outside_room()).then_some(&ROOM_REFINER))
+        // Beast-loop pass: and the Dung Composter (`plots.composter_outside_room`).
+        .chain((hide && crate::plots::composter_outside_room()).then_some(&ROOM_COMPOSTER))
         .collect()
 }
 
@@ -2433,10 +2438,11 @@ mod tests {
         // rc76 (A5): the Room's commands only while the Room is open.
         for cmd in ["/room ", "/loom ", "/decor "] {
             // rc124: `/room`'s beast line stays while keepers care for their beasts outside the Room.
-            let want = shared::ror::enabled() || (cmd == "/room " && (crate::vivarium::care_outside_room() || crate::plots::refiner_outside_room()));
+            let want = shared::ror::enabled() || (cmd == "/room " && (crate::vivarium::care_outside_room() || crate::plots::refiner_outside_room() || crate::plots::composter_outside_room()));
             assert_eq!(help.lines().any(|l| l.starts_with(cmd)), want, "{cmd} in /help with the Room open: {}", shared::ror::enabled());
         }
         assert!(shared::ror::enabled() || help.contains("release <beast>") == crate::vivarium::care_outside_room(), "{help}");
+        assert!(shared::ror::enabled() || help.contains("take composter") == crate::plots::composter_outside_room(), "{help}");
         for (n, line) in GAME_COMMANDS {
             assert!(line.starts_with(&format!("/{n} ")) && line.contains(" — "), "{line}");
         }

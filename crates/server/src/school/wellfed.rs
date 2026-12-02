@@ -11,6 +11,8 @@
 //! - The expiry is a Unix second, kept in the quest counters ([`KEY`]) so a relog or restart keeps it.
 //! - Notices on gain and expiry; "What next?" names the next meal to anyone not fed. No replicated state.
 //! - No gold, no items.
+//! - A round bought at the Three Broomsticks (`crate::sinks`, `/round`) gives everyone at the bar the same buff
+//!   ([`treat`], [`refresh`]): the end a meal eaten now would give, never longer, never stacked.
 //!
 //! Off: `wellfed.on = false`.
 
@@ -143,7 +145,27 @@ pub struct Meals {
     told: bool,
 }
 
-fn save(store: Option<&Store>, cid: i64, until: i64) {
+/// A round at the Three Broomsticks (`crate::sinks`): the Well Fed a meal eaten now would give, never more: (the Unix
+/// second it ends, the meal being served, "dinner").
+pub fn treat(data: &SchoolData, weekday: u8, hhmm: u16, days: u32, scale: f32, unix: i64) -> (i64, Option<u64>, String) {
+    let (ahead, till) = match DURATION_MIN.get() {
+        0 => next_start(&data.meals, weekday, hhmm).map_or((1440, "tomorrow".to_owned()), |(n, mins)| (mins, lower(&data.meals[n]))),
+        d => (d, format!("{d} game min")),
+    };
+    (until(unix, ahead, scale), current(&data.meals, weekday, hhmm).map(|i| meal_key(days, i)), till)
+}
+
+/// Feeds `st` until `until` unless already fed as long (one buff: refreshed, never stacked). `true`: it changed.
+pub fn refresh(st: &mut Student, until: i64, meal: Option<u64>) -> bool {
+    if until <= st.well_fed_until {
+        return false;
+    }
+    st.well_fed_until = until;
+    st.well_fed_meal = meal;
+    true
+}
+
+pub(crate) fn save(store: Option<&Store>, cid: i64, until: i64) {
     if let Some(store) = store.filter(|_| cid > 0) {
         let ops = vec![QuestOp::Counter { key: KEY.into(), value: until }];
         store.save("well fed", move |r| r.commit_quests(cid, &ops, now()));

@@ -114,6 +114,8 @@ pub enum Ev {
     Hotspot { name: String },
     /// rc149: an order placed on the Gringotts Exchange (the guide's first steps: the Exchange tried).
     Trade,
+    /// Goods handed to a castle request (`super::requests`): HL item, units, the HL location handed in at.
+    HandIn { item: String, qty: u32, place: String },
 }
 
 /// What an objective counts.
@@ -148,6 +150,8 @@ pub enum Matcher {
     /// Economy Stage E: units of this HL item delivered to a commission (`crate::quests::commissions`). rc155:
     /// `commission` `Some`: only deliveries to that order count (`None`: any order for the item, rc154).
     Deliver { item: String, commission: Option<String> },
+    /// Units of this HL item handed in at this HL location for a castle request (`super::requests`).
+    HandIn { item: String, place: String },
 }
 
 fn eq_ci(a: &str, b: &str) -> bool {
@@ -186,6 +190,7 @@ impl Matcher {
             (Matcher::QuestDone(k), Ev::QuestDone(d)) => yes(k.is_none_or(|w| w == *d)),
             (Matcher::Detention, Ev::Detention) => 1,
             (Matcher::Deliver { item, commission }, Ev::Deliver { item: i, qty, commission: c }) if eq_ci(item, i) && commission.as_deref().is_none_or(|w| w == c) => *qty,
+            (Matcher::HandIn { item, place }, Ev::HandIn { item: i, qty, place: p }) if eq_ci(item, i) && eq_ci(place, p) => *qty,
             _ => 0,
         }
     }
@@ -332,6 +337,10 @@ impl QuestDef {
     /// rc146: the dungeon this quest sends you into (its `EnterDungeon { key: Some(..) }` step).
     pub fn named_dungeon(&self) -> Option<&str> {
         self.objectives.iter().find_map(|o| if let Matcher::EnterDungeon { key: Some(k) } = &o.matcher { Some(k.as_str()) } else { None })
+    }
+    /// A castle request (`super::requests`): goods handed in to a named member of staff.
+    pub fn is_request(&self) -> bool {
+        self.objectives.iter().any(|o| matches!(o.matcher, Matcher::HandIn { .. }))
     }
 }
 
@@ -588,7 +597,12 @@ impl Book {
         let graduate = ctx.year >= shared::school::MAX_YEAR && shared::social::env_on("OPENHL_GRADUATE_CLASS_TASKS");
         let fits = |id: &String| cat.quest(id).is_some_and(|d| ctx.year >= d.min_year && !(graduate && d.objectives.iter().any(|o| matches!(o.matcher, Matcher::Attend { .. }))));
         let pool = |p: &[String]| p.iter().filter(|i| fits(i)).cloned().collect::<Vec<_>>();
-        let mut out = pick(&pool(&cat.daily_pool), dailies, &format!("{}:{}", ctx.character, day_period(ctx.now)));
+        // At most `quests.daily_requests` of the day's tasks are castle requests; the rest need nothing in the bag.
+        let seed = format!("{}:{}", ctx.character, day_period(ctx.now));
+        let (requests, plain): (Vec<String>, Vec<String>) = pool(&cat.daily_pool).into_iter().partition(|i| cat.quest(i).is_some_and(QuestDef::is_request));
+        let n = (super::DAILY_REQUESTS.get() as usize).min(dailies).min(requests.len());
+        let mut out = pick(&plain, dailies - n, &seed);
+        out.extend(pick(&requests, n, &format!("{seed}/requests")));
         out.extend(pick(&pool(&cat.weekly_pool), weeklies, &format!("{}:{}", ctx.character, week_period(ctx.now))));
         // The house board is the same for the whole house (and differs between houses).
         out.extend(pick(&pool(&cat.house_pool), board, &format!("{house}:{}", week_period(ctx.now))));

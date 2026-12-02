@@ -34,6 +34,8 @@ A warning bell rings one real minute before each of your classes, and again at t
 
 Sit at your own house's table for 10 game minutes during breakfast or dinner. You get +5 % combat XP and Knowledge until the next meal starts.
 
+A round bought at the Three Broomsticks (`/round`) gives everyone at the bar the same buff. It never stacks with a meal or lasts longer.
+
 ## House points and the House Cup
 
 | Earn | Points |

@@ -6,6 +6,10 @@
 |---|---|---|---|---|---|---|---|---|
 | `sinks.banner_min` | u32 | `10` | g | ≥ 1.0 | server | live | rc78: the smallest banner gift. | `crates/server/src/sinks.rs` |
 | `sinks.banner_week_cap` | u32 | `500` | g | ≥ 0.0 | server | live | rc78: the most one account gives to its house banner in a UTC week. | `crates/server/src/sinks.rs` |
+| `sinks.round_keeper` | string | `"Sirona"` |  |  | server | live | The bar's keeper (HL `NPC_ID`): rounds are bought in her reach. | `crates/server/src/sinks.rs` |
+| `sinks.round_m` | f32 | `10.0` | m | 1.0 – 50.0 | server | live | Players this close to the buyer share the round (m). | `crates/server/src/sinks.rs` |
+| `sinks.round_max_heads` | u32 | `8` |  | 1.0 – 100.0 | server | live | The most heads a round charges for; everyone in range still drinks. | `crates/server/src/sinks.rs` |
+| `sinks.round_price` | u32 | `4` | g | ≥ 1.0 | server | live | A round at the Three Broomsticks: galleons per head (a dedicated student earns about 300 g a day, so a round for five friends is a treat, not a tax). | `crates/server/src/sinks.rs` |
 | `sinks.title_vendor` | string | `"ThomasBrown"` |  |  | server | live | rc78: the shopkeeper (HL `NPC_ID`) who letters them. | `crates/server/src/sinks.rs` |
 | `sinks.titles` | string | `"Village Regular:300,Lover of Lore:300,Keeper of Quills:750,Patron of the Arts:750,Gentle Scholar:1500,Collector of Curios:1500,Benefactor of Hogsmeade:3000,Illustrious Patron:6000"` |  |  | server | live | rc78: the vanity titles Tomes and Scrolls letters, `Title:galleons` comma-separated, cheapest first. Priced against the launch world's spendable gold (`economy::sim_launch`): a few hours of play for the first, about a hundred for the last. | `crates/server/src/sinks.rs` |
 | `sinks.vault_free_stacks` | u32 | `40` |  | 1.0 – 10000.0 | server | live | rc78: kinds of item a vault holds before any tier (economy.md §1.4). | `crates/server/src/sinks.rs` |
