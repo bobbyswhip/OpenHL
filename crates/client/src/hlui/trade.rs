@@ -674,7 +674,7 @@ fn refresh(
     let s = TradeSync { partner: format!("Owl to {}", draft.to.clone().unwrap_or_default()), mine: draft.parcel.clone(), ..default() };
     let bag: Vec<(String, u32)> = inv.items.iter().filter(|i| i.id != shared::inventory::FLOO_POWDER_ID).map(|i| (i.id.clone(), i.qty)).collect();
     ui.request_icons(bag.iter().map(|r| r.0.as_str()));
-    let icons = bag.iter().filter(|r| ui.icon(&r.0).is_some()).count();
+    let icons = bag.iter().filter(|r| ui.item_icon(&r.0).is_some()).count();
     let key = hash_of((state.bag, &state.selected, &s, &bag, inv.money, icons, (scale * 100.0) as i32, &draft.text));
     if key == state.key {
         return;
@@ -840,7 +840,7 @@ fn trade_screen(
         return;
     }
     let (label, enabled, act) = action(&view, now);
-    let icons = ids.iter().filter(|id| ui.icon(id).is_some()).count();
+    let icons = ids.iter().filter(|id| ui.item_icon(id).is_some()).count();
     let view_w = win.single().map(|w| crate::shot::view_size(w).x).unwrap_or(1920.0);
     let key = hash_of(((show_bag, &state.selected, state.selected_bag), (&s.partner, &s.mine, &s.theirs, s.accepted, s.confirmed, frozen, enabled), (&bag, inv.money, icons, (scale * 100.0) as i32, view_w as i32)));
     if key != state.trade_key {

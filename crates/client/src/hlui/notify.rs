@@ -181,7 +181,7 @@ fn show(
     // Wait for this one's icon (if it has one) so it pops in complete.
     let n = st.queue[0].clone();
     if let Some(id) = &n.item
-        && !ui.icons.contains_key(id.as_str())
+        && ui.item_icon_pending(id)
     {
         return;
     }
@@ -204,7 +204,7 @@ fn show(
             set_tint(&mut commands, t, super::vendor::rarity_color(&theme, r, "Text"));
         }
     }
-    match n.item.as_deref().and_then(|id| ui.icon(id)) {
+    match n.item.as_deref().and_then(|id| ui.item_icon(id)) {
         Some(img) => {
             if let Some(e) = item.get("Icon") {
                 set_image(&mut commands, e, img);

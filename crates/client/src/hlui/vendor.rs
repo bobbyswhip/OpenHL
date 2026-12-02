@@ -828,7 +828,7 @@ fn refresh(
     ui.request_icons(rows.iter().map(|r| r.0.as_str()));
     let shop_icon = format!("/Game/UI/Icons/Vendors/UI_T_VendorShopIcon_{vendor}");
     ui.request_images([shop_icon.as_str()]);
-    let icons_ready = rows.iter().filter(|r| ui.icon(&r.0).is_some()).count();
+    let icons_ready = rows.iter().filter(|r| ui.item_icon(&r.0).is_some()).count();
 
     // Texts / header.
     let tkey = hash_of((&vendor, state.sell, inv.money, vault_gold, &state.selected, ui.image(&shop_icon).is_some(), ui.loc.is_some(), rows.len()));
@@ -942,7 +942,7 @@ fn refresh(
 
 /// Fills one `UI_BP_InventoryIconButton` for an item.
 pub fn bind_icon(commands: &mut Commands, ui: &HlUi, theme: &UiTheme, b: &HlInstance, id: &str, qty: u32, selected: bool) {
-    if let (Some(e), Some(img)) = (b.get("TheImage"), ui.icon(id)) {
+    if let (Some(e), Some(img)) = (b.get("TheImage"), ui.item_icon(id)) {
         set_image(commands, e, img);
     }
     if let Some(e) = b.get("ItemCountNumber") {

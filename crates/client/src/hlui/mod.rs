@@ -182,9 +182,17 @@ impl HlUi {
         self.fonts.get(&format!("{font}|{typeface}")).or_else(|| self.fonts.iter().find(|(k, _)| k.starts_with(&format!("{font}|"))).map(|(_, v)| v)).cloned()
     }
 
-    /// Requests the icon textures of these item ids (see [`HlUi::icon`]).
+    /// Requests the icon textures of these item ids (see [`HlUi::icon`]), and each one's
+    /// [`fallback_icon`] (drawn by [`HlUi::item_icon`] when HL has no icon for the item).
     pub fn request_icons<'a>(&mut self, ids: impl IntoIterator<Item = &'a str>) {
-        let want: Vec<String> = ids.into_iter().filter(|id| !self.icons.contains_key(*id) && !self.pending_icons.contains(*id)).map(str::to_owned).collect();
+        let mut want: Vec<String> = vec![];
+        for id in ids {
+            for id in [id, fallback_icon(id)] {
+                if !self.icons.contains_key(id) && !self.pending_icons.contains(id) && !want.iter().any(|w| w == id) {
+                    want.push(id.to_owned());
+                }
+            }
+        }
         if want.is_empty() {
             return;
         }
@@ -219,6 +227,29 @@ impl HlUi {
     pub fn icon(&self, id: &str) -> Option<Handle<Image>> {
         let path = self.icons.get(id)?.as_ref()?;
         self.images.get(path).map(|(h, _)| h.clone())
+    }
+
+    /// An item tile's icon: the item's HL icon, else (once HL is known to have none) its
+    /// [`fallback_icon`]. Every screen that draws items uses this, so none shows an empty frame.
+    pub fn item_icon(&self, id: &str) -> Option<Handle<Image>> {
+        match self.icons.get(id)? {
+            Some(_) => self.icon(id),
+            None => self.icon(fallback_icon(id)),
+        }
+    }
+
+    /// [`HlUi::item_icon`] is still on its way (resolving, or its texture not uploaded yet).
+    pub fn item_icon_pending(&self, id: &str) -> bool {
+        let shown = match self.icons.get(id) {
+            None => return true,
+            Some(Some(_)) => id,
+            Some(None) => fallback_icon(id),
+        };
+        match self.icons.get(shown) {
+            None => true,
+            Some(None) => false,
+            Some(Some(p)) => !self.images.contains_key(p),
+        }
     }
 
     /// Design units (HL's 1080p layout) → logical px for a window of this logical size, by
@@ -421,7 +452,8 @@ fn read_scale_curve(p: &Provider) -> Option<Vec<(f32, f32)>> {
 
 #[derive(Default)]
 struct LoaderState {
-    done_res: HashSet<String>,
+    /// Brush resources already tried, and whether each loaded.
+    done_res: HashMap<String, bool>,
     done_fonts: HashSet<String>,
     done_bps: HashSet<String>,
     icon_index: Option<HashMap<String, String>>,
@@ -434,16 +466,11 @@ impl LoaderState {
             Req::Icons(ids) => {
                 let mut out = Loaded::default();
                 let index = self.icon_index.get_or_insert_with(|| icon_index(p));
-                let mut want = vec![];
-                for id in ids {
-                    let path = icon_path(index, &id);
-                    if let Some(pth) = &path {
-                        want.push(pth.clone());
-                    }
+                let paths: Vec<(String, Option<String>)> = ids.into_iter().map(|id| (id.clone(), icon_path(index, &id))).collect();
+                for (id, path) in paths {
+                    // An icon whose texture does not load is no icon (the item's fallback is drawn instead).
+                    let path = path.filter(|pth| self.load_res(p, pth, None, &mut out));
                     out.icons.push((id, path));
-                }
-                for path in want {
-                    self.load_res(p, &path, None, &mut out);
                 }
                 out
             }
@@ -511,9 +538,15 @@ impl LoaderState {
 
     /// Loads a brush resource (texture, or a UI material's look) once. Returns whether it loaded.
     fn load_res(&mut self, p: &Provider, path: &str, class: Option<&str>, out: &mut Loaded) -> bool {
-        if !self.done_res.insert(path.to_owned()) {
-            return true;
+        if let Some(&ok) = self.done_res.get(path) {
+            return ok;
         }
+        let ok = self.load_res_once(p, path, class, out);
+        self.done_res.insert(path.to_owned(), ok);
+        ok
+    }
+
+    fn load_res_once(&mut self, p: &Provider, path: &str, class: Option<&str>, out: &mut Loaded) -> bool {
         let class = class.map(str::to_owned).or_else(|| {
             let h = p.header_by_path(path).ok()?;
             let i = h.main_export()?;
@@ -615,7 +648,8 @@ fn icon_index(p: &Provider) -> HashMap<String, String> {
 }
 
 /// rc104: HL's own icon for a craft item that has no `UI_T_<ItemID>` (lowercased id → lowercased texture name).
-/// PepperUp, PolyJuice and StenchOfTheDead have no inventory icon in HL (StenchOfTheDead only a collection drawing).
+/// PepperUp and PolyJuice have no icon in HL (their tiles show [`fallback_icon`]); StenchOfTheDead has only its
+/// collection drawing ([`icon_path`]'s last rule).
 fn icon_alias(lc: &str) -> Option<&'static str> {
     Some(match lc {
         "dittany_byproduct" => "ui_t_dittany",
@@ -679,7 +713,79 @@ fn icon_path(index: &HashMap<String, String>, id: &str) -> Option<String> {
             return Some(p.clone());
         }
     }
-    None
+    let get = |k: String| index.get(&k).cloned();
+    // HL's own art under other names: brooms (`UI_T_Item_Broom<Name>`), an empty gear slot (`UI_T_GA_<Slot>_Hidden`).
+    if let Some(p) = get(format!("ui_t_item_{lc}")).or_else(|| get(format!("ui_t_ga_{lc}"))) {
+        return Some(p);
+    }
+    // Mounts: `<Beast>Mount` -> `UI_T_Mount_<Beast>...`, else the beast's own portrait.
+    if let Some(beast) = lc.strip_suffix("mount").filter(|b| !b.is_empty()) {
+        if let Some(p) = get(format!("ui_t_mount_{beast}")).or_else(|| first_with_prefix(index, &format!("ui_t_mount_{beast}_"))).or_else(|| get(format!("ui_t_{beast}_m_default"))) {
+            return Some(p);
+        }
+    }
+    if let Some(rest) = lc.strip_prefix("recipe_") {
+        // A wand recipe: the wand's drawing. A trait recipe: HL's trait art (`UI_T_Gear_<Trait>`).
+        if let Some(p) = get(format!("ui_t_{rest}_drawing")).or_else(|| rest.strip_prefix("geartrait_").and_then(|t| get(format!("ui_t_gear_{t}")))) {
+            return Some(p);
+        }
+        // A conjuration recipe: HL's recipe card, else the conjured piece's art (its first variant).
+        if let Some(t) = rest.strip_prefix("transfiguration_")
+            && let Some(p) = get(format!("ui_t_recipe_transfig_{t}")).or_else(|| get(format!("ui_t_{t}"))).or_else(|| first_with_prefix(index, &format!("ui_t_{t}_")))
+        {
+            return Some(p);
+        }
+        // A tiered recipe (`Recipe_CaptureDevice_Tier3`): the thing it makes.
+        if let Some((thing, tier)) = rest.rsplit_once("_tier")
+            && tier.chars().all(|c| c.is_ascii_digit())
+            && let Some(p) = get(format!("ui_t_{thing}"))
+        {
+            return Some(p);
+        }
+    }
+    // HL's collection drawing of the item (StenchOfTheDead has no other icon).
+    get(format!("ui_t_col_{lc}_drawing"))
+}
+
+/// The shortest (then first by name) icon whose name starts with `prefix`.
+fn first_with_prefix(index: &HashMap<String, String>, prefix: &str) -> Option<String> {
+    index.iter().filter(|(k, _)| k.starts_with(prefix)).min_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0))).map(|(_, p)| p.clone())
+}
+
+/// The HL icon an item tile shows when HL has no icon for the item ([`HlUi::item_icon`]): its kind's
+/// icon (gear, broom, wand, conjuration, recipe, potion, note, key, creature, quest item, ingredient),
+/// else HL's unknown-item icon. An icon id like any other ([`icon_path`] resolves each by its `UI_T_` name).
+pub fn fallback_icon(id: &str) -> &'static str {
+    let id = shared::inventory::base_item(id);
+    let lc = id.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| lc.contains(w));
+    if shared::inventory::gear_slot_of_id(id).is_some() || lc.starts_with("jewelry_") {
+        "RewardCostume"
+    } else if lc.starts_with("recipe_transfig") {
+        "RewardConjuration"
+    } else if lc.starts_with("recipe_wand") {
+        "RewardWands"
+    } else if lc.starts_with("recipe_") {
+        "Category_Recipes"
+    } else if lc.contains("broom") {
+        "RewardBrooms"
+    } else if shared::inventory::consumable(id).is_some() || has(&["polyjuice", "pepperup"]) {
+        "PotionsCategory"
+    } else if has(&["note", "letter", "journal", "diary", "page", "paper", "flyer", "notice", "record", "citation", "detention", "chart", "map", "contract", "ledger", "book", "tome", "hamlet_", "hogwarts_"]) {
+        "Category_Notes"
+    } else if has(&["potion"]) {
+        "PotionsCategory"
+    } else if has(&["key"]) {
+        "DungeonKey"
+    } else if has(&["creature"]) {
+        "Category_CapturedCreatures"
+    } else if has(&["quest_", "curr_", "collection", "mission", "token", "trial"]) {
+        "Category_Quests"
+    } else if has(&["byproduct", "ingredient", "seed", "egg", "juice", "fang", "fur", "feather", "stone", "dead", "mucus", "pellet", "tongue", "wing", "timber", "fertili"]) {
+        "Category_Resources"
+    } else {
+        "UnknownItem"
+    }
 }
 
 #[cfg(test)]
@@ -740,5 +846,129 @@ mod tests {
         assert_eq!(d.get("Edurus_Exceptional"), Some("Exceptional Potion E"));
         assert_eq!(d.get("Edurus_Exceptional_desc"), Some("Stone skin."));
         assert_eq!(d.get("Maxima_Exceptional"), None, "no HL name, no invented one");
+    }
+
+    fn index_of(paths: &[&str]) -> HashMap<String, String> {
+        paths.iter().map(|p| (p.rsplit('/').next().unwrap().to_ascii_lowercase(), (*p).to_owned())).collect()
+    }
+
+    /// HL's art under other names: brooms, empty gear slots, mounts, wand / trait / conjuration / tiered recipes,
+    /// and an item with only a collection drawing.
+    #[test]
+    fn items_find_hls_art_under_its_other_names() {
+        let idx = index_of(&[
+            "/Game/UI/Icons/Items/UI_T_Item_BroomSkyScythe",
+            "/Game/UI/Icons/UI_T_Item_BroomHouse",
+            "/Game/UI/Icons/Gear/UI_T_GA_Back_Hidden",
+            "/Game/UI/Icons/Beasts/UI_T_Mount_Hippogriff_M_Default",
+            "/Game/UI/Icons/Beasts/UI_T_Graphorn_M_Default",
+            "/Game/UI/Icons/Collections/UI_T_Wand03_Var2_Drawing",
+            "/Game/UI/Icons/Traits/UI_T_Gear_Generic_FocusModifier_2",
+            "/Game/UI/Icons/Generated/UI_T_Sanc_Chair_01_Potnr",
+            "/Game/UI/Icons/Generated/UI_T_Sanc_Chair_01",
+            "/Game/UI/Icons/Generated/UI_T_Sanc_Chairs_Big",
+            "/Game/UI/Icons/QuestItems/UI_T_Recipe_Transfig_Biome_MagicChime",
+            "/Game/UI/Icons/Generated/UI_T_Biome_MagicChime_01",
+            "/Game/UI/Icons/Nurture/UI_T_CaptureDevice",
+            "/Game/UI/Icons/Collections/UI_T_COL_StenchOfTheDead_Drawing",
+        ]);
+        let p = |id: &str| icon_path(&idx, id).map(|s| s.rsplit('/').next().unwrap().to_owned());
+        assert_eq!(p("BroomSkyScythe").as_deref(), Some("UI_T_Item_BroomSkyScythe"));
+        assert_eq!(p("BroomHouse").as_deref(), Some("UI_T_Item_BroomHouse"));
+        assert_eq!(p("Back_Hidden").as_deref(), Some("UI_T_GA_Back_Hidden"));
+        assert_eq!(p("HippogriffMount").as_deref(), Some("UI_T_Mount_Hippogriff_M_Default"));
+        assert_eq!(p("GraphornMount").as_deref(), Some("UI_T_Graphorn_M_Default"));
+        assert_eq!(p("Recipe_Wand03_Var2").as_deref(), Some("UI_T_Wand03_Var2_Drawing"));
+        assert_eq!(p("Recipe_GearTrait_Generic_FocusModifier_2").as_deref(), Some("UI_T_Gear_Generic_FocusModifier_2"));
+        assert_eq!(p("Recipe_Transfiguration_Sanc_Chair").as_deref(), Some("UI_T_Sanc_Chair_01"), "the piece's first variant, never a longer name");
+        assert_eq!(p("Recipe_Transfiguration_Biome_MagicChime").as_deref(), Some("UI_T_Recipe_Transfig_Biome_MagicChime"), "HL's recipe card first");
+        assert_eq!(p("Recipe_CaptureDevice_Tier3").as_deref(), Some("UI_T_CaptureDevice"));
+        assert_eq!(p("StenchOfTheDead").as_deref(), Some("UI_T_COL_StenchOfTheDead_Drawing"));
+        assert_eq!(p("PepperUp"), None);
+    }
+
+    /// An item HL has no icon for draws its kind's HL icon; anything else HL's unknown-item icon.
+    #[test]
+    fn items_without_an_hl_icon_fall_back_to_their_kind() {
+        for (id, want) in [
+            ("PepperUp", "PotionsCategory"),
+            ("PolyJuice_Complete", "PotionsCategory"),
+            ("Back_073_Rare", "RewardCostume"),
+            ("Back_073_Rare~3.1", "RewardCostume"),
+            ("Jewelry_Generic_01", "RewardCostume"),
+            ("BroomFlyingClass1", "RewardBrooms"),
+            ("Recipe_Wand_Miriam", "RewardWands"),
+            ("Recipe_Transfiguration_Sanc_Bookcase", "RewardConjuration"),
+            ("Recipe_GearTrait_Dark_SpellDamage_1", "Category_Recipes"),
+            ("Quest_WE_DeadNPC_Note_Rats01", "Category_Notes"),
+            ("Hamlet_Keenbridge_DadNote", "Category_Notes"),
+            ("Hogwarts_PotionsClassroom_SharpOfficeNote", "Category_Notes"),
+            ("Quest_CCS_PotionItem", "PotionsCategory"),
+            ("Quest_CVL_EyeOfMorgan", "Category_Quests"),
+            ("CURR_Infiltrator_Token", "Category_Quests"),
+            ("HouseToken", "Category_Quests"),
+            ("KeyOfAdmittance", "DungeonKey"),
+            ("Collection_RelicKey_Sly_Bronze", "DungeonKey"),
+            ("CapturedCreature", "Category_CapturedCreatures"),
+            ("StenchOfTheDead", "Category_Resources"),
+            ("Wiggenweld", "UnknownItem"),
+        ] {
+            assert_eq!(fallback_icon(id), want, "{id}");
+        }
+    }
+
+    /// An item tile shows HL's icon, or its fallback once HL is known to have none; requesting an item asks
+    /// for its fallback too, so the tile never stays an empty frame.
+    #[test]
+    fn item_tiles_draw_the_fallback_once_hl_has_no_icon() {
+        let mut ui = HlUi::default();
+        ui.request_icons(["PepperUp"]);
+        assert!(ui.pending_icons.contains("PepperUp") && ui.pending_icons.contains("PotionsCategory"), "the fallback is asked for with the item");
+        assert!(ui.item_icon_pending("PepperUp") && ui.item_icon("PepperUp").is_none());
+        ui.icons.insert("PepperUp".into(), None);
+        let cat = "/Game/UI/Icons/Transfiguration/Categories/UI_T_PotionsCategory".to_owned();
+        ui.icons.insert("PotionsCategory".into(), Some(cat.clone()));
+        assert!(ui.item_icon_pending("PepperUp"), "its fallback's texture is not uploaded yet");
+        ui.images.insert(cat, (Handle::default(), UVec2::splat(64)));
+        assert!(!ui.item_icon_pending("PepperUp") && ui.item_icon("PepperUp").is_some());
+        assert!(ui.icon("PepperUp").is_none(), "plain `icon` stays HL's own (key glyphs, spell icons pick by it)");
+    }
+
+    /// Every item a player can hold (HL's inventory items and ours, rolled gear and Exceptional potions included)
+    /// draws HL art in its tile: its own icon, or its fallback (whose textures decode). Skipped without an HL
+    /// install; `--nocapture` prints the items that draw a fallback.
+    #[test]
+    fn every_catalogue_item_draws_an_icon() {
+        let Ok(install) = hlassets::locate::find_install() else { return };
+        let Ok(p) = Provider::for_install(&install) else { return };
+        let Ok(db) = hlassets::gamedb::GameDb::open(&install) else { return };
+        let index = icon_index(&p);
+        let rows = db.text_rows("SELECT ItemID FROM ItemDefinition WHERE Inventoryable = 1").expect("ItemDefinition");
+        let mut ids: Vec<String> = rows.into_iter().filter_map(|r| r.into_iter().next().flatten()).collect();
+        ids.extend(shared::inventory::CONSUMABLES.iter().chain(shared::inventory::EXCEPTIONAL).map(|c| c.id.to_owned()));
+        ids.push(shared::inventory::rolled_id("Back_002_Rare", 3, 1));
+        ids.sort();
+        ids.dedup();
+        assert!(ids.len() > 1500, "HL's item table read ({} items)", ids.len());
+        let mut own = 0;
+        let mut fallback: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+        for id in &ids {
+            if icon_path(&index, id).is_some() {
+                own += 1;
+            } else {
+                fallback.entry(fallback_icon(id)).or_default().push(id);
+            }
+        }
+        println!("{} items: {own} with HL's own icon, {} with a fallback", ids.len(), ids.len() - own);
+        for (f, v) in &fallback {
+            println!("  {f} ({}): {v:?}", v.len());
+        }
+        for f in fallback.keys() {
+            let path = icon_path(&index, f).unwrap_or_else(|| panic!("fallback {f} has no HL icon"));
+            crate::ui_theme::load_tex(&p, &path, 1024).unwrap_or_else(|e| panic!("fallback {f} ({path}) does not decode: {e:#}"));
+        }
+        for id in ["StenchOfTheDead", "BroomHouse", "HippogriffMount", "Recipe_Wand01_Var1", "Recipe_CaptureDevice_Tier2", "Recipe_Transfiguration_Sanc_Chair", "Back_Hidden", "WoundCleaning", "Mandrake_Byproduct"] {
+            assert!(icon_path(&index, id).is_some(), "{id} has HL's own icon");
+        }
     }
 }

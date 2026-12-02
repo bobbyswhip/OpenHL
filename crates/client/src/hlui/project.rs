@@ -220,7 +220,7 @@ fn refresh(
     };
     let gs: Vec<(String, Vec<(String, u32)>)> = gs.into_iter().map(|(l, t)| (if state.bag { ui.loc(&l).unwrap_or(&l).to_owned() } else { l }, t)).collect();
     ui.request_icons(gs.iter().flat_map(|g| g.1.iter().map(|t| t.0.as_str())));
-    let icons = gs.iter().flat_map(|g| g.1.iter()).filter(|t| ui.icon(&t.0).is_some()).count();
+    let icons = gs.iter().flat_map(|g| g.1.iter()).filter(|t| ui.item_icon(&t.0).is_some()).count();
     let key = hash_of((state.bag, &state.selected, format!("{project:?}"), &bag, inv.money, icons, (scale * 100.0) as i32));
     if key == state.key {
         return;

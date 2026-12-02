@@ -999,6 +999,7 @@ pub fn admin_commands(
     store: Option<Res<Store>>,
     mut players: Query<(&PlayerName, &ServerPlayer, Option<&mut Persisted>, Option<&mut crate::inventory::Inventory>, &Position, &Rotation, &PlayerWorld, &Vitals)>,
     mut links: Query<&mut MessageSender<InventorySync>, With<ClientOf>>,
+    catalog: Option<Res<crate::inventory::ItemCatalog>>,
 ) {
     for line in std::mem::take(&mut cmds.0) {
         let w: Vec<&str> = line.split_whitespace().collect();
@@ -1111,6 +1112,10 @@ pub fn admin_commands(
                         None => inv.items.push(ItemStack { id: (*item).to_owned(), qty }),
                     }
                     println!("gave {qty} x {item}");
+                    // A typo or display name (`Wiggenweld` for `WoundCleaning`) is given as typed, but drawn as an unknown item.
+                    if catalog.as_deref().is_some_and(|c| !c.known(item)) && shared::inventory::consumable(item).is_none() {
+                        println!("/give: {item} is not an HL item id; it shows as an unknown item");
+                    }
                 } else {
                     let Some(d) = w.get(2).and_then(|d| d.parse::<i64>().ok()) else {
                         println!("usage: /gold <name> <+-amount>");

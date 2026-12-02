@@ -85,6 +85,8 @@ pub struct PluginUiState {
     wins: Vec<Win>,
     beacons: HashMap<String, Beacon>,
     dirty: bool,
+    /// Cell icons drawn at the last build (an icon arriving later rebuilds the window).
+    icons: usize,
     root: Option<Entity>,
     /// We set `InputBlocked` (and must clear it when the last window closes).
     blocking: bool,
@@ -491,13 +493,15 @@ fn render(
         return;
     };
     ui.request_icons(w.cells.iter().map(|c| c.item.as_str()));
-    if !st.dirty && st.root.is_some() {
+    let icons = w.cells.iter().filter(|c| ui.item_icon(&c.item).is_some()).count();
+    if !st.dirty && st.root.is_some() && icons == st.icons {
         return;
     }
     if !theme.settled() || [POPUP, BUTTON, INPUT, ICON_BUTTON].iter().any(|n| ui.ready(n).is_none()) {
         return;
     }
     st.dirty = false;
+    st.icons = icons;
     if let Some(r) = st.root.take() {
         commands.entity(r).try_despawn();
     }

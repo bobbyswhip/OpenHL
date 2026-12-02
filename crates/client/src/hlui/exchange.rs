@@ -345,7 +345,7 @@ fn refresh(
     let bag: Vec<(String, u32)> = inv.items.iter().filter(|i| i.id != shared::inventory::FLOO_POWDER_ID).map(|i| (i.id.clone(), i.qty)).collect();
     let gs = groups(&view, &ui, state.tab, &bag);
     ui.request_icons(gs.iter().flat_map(|g| g.1.iter().map(|t| t.0.as_str())));
-    let icons = gs.iter().flat_map(|g| g.1.iter()).filter(|t| ui.icon(&t.0).is_some()).count();
+    let icons = gs.iter().flat_map(|g| g.1.iter()).filter(|t| ui.item_icon(&t.0).is_some()).count();
     let key = hash_of((state.tab, &state.selected, state.price, state.qty, &view.sync, &bag, inv.money, icons, (scale * 100.0) as i32));
     if key == state.key {
         return;

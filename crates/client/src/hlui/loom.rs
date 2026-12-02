@@ -261,7 +261,7 @@ fn refresh(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLo
         ids.extend(c.items.iter().map(|i| i.0.as_str()));
     }
     ui.request_icons(ids.iter().copied());
-    let icons = ids.iter().filter(|i| ui.icon(i).is_some()).count();
+    let icons = ids.iter().filter(|i| ui.item_icon(i).is_some()).count();
     let key = hash_of((&pieces, &state.selected, stat, &cost, icons, (scale * 100.0) as i32));
     if key == state.key {
         return;
@@ -346,7 +346,7 @@ fn refresh(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLo
         if let Some(e) = inst.get(&format!("{base}/requiredCount")) {
             set_text(&mut commands, e, need.to_string());
         }
-        if let (Some(e), Some(img)) = (inst.get(&format!("{base}/IngredientIconStub")), ui.icon(id)) {
+        if let (Some(e), Some(img)) = (inst.get(&format!("{base}/IngredientIconStub")), ui.item_icon(id)) {
             set_image(&mut commands, e, img);
         }
     }

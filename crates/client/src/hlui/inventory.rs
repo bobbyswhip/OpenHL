@@ -434,7 +434,7 @@ fn refresh(
     let (scale, phys) = window_scale(&ui, &win);
     let equipped: Vec<&str> = inv.equipped.iter().flatten().map(String::as_str).collect();
     ui.request_icons(inv.items.iter().map(|s| s.id.as_str()).chain(equipped.iter().copied()));
-    let icons = inv.items.iter().map(|s| s.id.as_str()).chain(equipped.iter().copied()).filter(|id| ui.icon(id).is_some()).count();
+    let icons = inv.items.iter().map(|s| s.id.as_str()).chain(equipped.iter().copied()).filter(|id| ui.item_icon(id).is_some()).count();
     let key = hash_of((&inv.items.iter().map(|s| (&s.id, s.qty)).collect::<Vec<_>>(), &inv.equipped, inv.money, state.slot, state.items, state.cat, state.sort, &state.selected, icons, ui.loc.is_some()));
     if key == state.key {
         return;
@@ -460,7 +460,7 @@ fn refresh(
         }
         let eq = inv.equipped[i].as_deref();
         if let Some(img) = inst.get(&format!("{button}/TheImage")) {
-            match eq.and_then(|id| ui.icon(id)) {
+            match eq.and_then(|id| ui.item_icon(id)) {
                 Some(h) => {
                     set_image(&mut commands, img, h);
                     set_shown(&mut commands, img, true);

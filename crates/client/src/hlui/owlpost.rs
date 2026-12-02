@@ -235,7 +235,7 @@ fn refresh(mut commands: Commands, mut view: ResMut<MailView>, mut state: ResMut
     if view.selected.is_none_or(|id| !view.letters().iter().any(|m| m.id == id)) {
         view.selected = view.letters().first().map(|m| m.id);
     }
-    let icons = items.iter().filter(|i| ui.icon(i).is_some()).count();
+    let icons = items.iter().filter(|i| ui.item_icon(i).is_some()).count();
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -307,7 +307,7 @@ fn refresh(mut commands: Commands, mut view: ResMut<MailView>, mut state: ResMut
         let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(10.0 * scale), ..default() }, ChildOf(list))).id();
         for it in &cur.items {
             let Some((_, b)) = spawn_widget(&mut commands, &ui, &theme, ITEM, Some(row), Some(Node { width: px(cell.x * scale), height: px(cell.y * scale), ..default() }), scale, phys) else { continue };
-            if let (Some(e), Some(img)) = (b.get("TheImage"), ui.icon(&it.id)) {
+            if let (Some(e), Some(img)) = (b.get("TheImage"), ui.item_icon(&it.id)) {
                 set_image(&mut commands, e, img);
             }
             if let Some(e) = b.get("newItem") {

@@ -41,6 +41,7 @@ topic tags) is described in `site/README.md`.
 - [launcher] The server list's address row no longer wraps or squeezes while this PC hosts (hosting has its own row), the Search and address fields have a visible outline, and realms show the OpenHL mark instead of a grey square. A server's page drops the country code beside its flag.
 - [launcher] Settings: the "Clear downloaded content" button is full size like the others.
 - [voice] The first-run voice chat tip shows only in the game, never over the loading screen.
+- [ui] Every item shows an icon in the bag, shops, trade window, Exchange and Owl Post: brooms, mounts, wand, trait and conjuration recipes, Stench of the Dead and hidden gear slots now find their HL art, and items HL has no icon for show their kind's HL icon instead of an empty frame.
 
 ## [1.0.0] - 2026-12-01
 
