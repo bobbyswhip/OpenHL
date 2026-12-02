@@ -170,6 +170,15 @@ pub mod tuning {
         /// rc161: centre-to-centre reach (m) of [`DUNGEON_WAKE_CAP`]'s cluster.
         #[prop(unit = "m", min = 0.0)]
         pub static DUNGEON_WAKE_CLUSTER_M: f32 = 25.0;
+        /// A body walking straight for its goal stops at an edge with no floor within this far below the step ahead,
+        /// and looks for a way round instead (Cav_Dungeon_06's spiders walked into a 14 m pit after the player).
+        /// 0 = off (the default: in play it cut falls by two thirds but did not stop them; `fall_reset_m` does).
+        #[prop(unit = "m", min = 0.0)]
+        pub static LEDGE_DROP_M: f32 = 0.0;
+        /// A body that falls further than this (knocked off a ledge, slid into a pit) is put back at its spawn point
+        /// when it lands, still in its fight. 0 = off.
+        #[prop(unit = "m", min = 0.0)]
+        pub static FALL_RESET_M: f32 = 4.0;
     }
 }
 #[allow(unused_imports)]
@@ -3130,7 +3139,7 @@ fn think(
     instances: Res<DungeonInstances>,
     (mut board, mut barks, mut kos): (ResMut<TicketBoard>, ResMut<BarkQueue>, MessageReader<KnockedOut>),
     // HL counters: coloured-shield bounces (`combat::ShieldDeflects`), and Ancient Magic bolts already remarked on.
-    (deflects, mut am_seen): (Query<&ShieldDeflects>, Local<Vec<(u64, u32)>>),
+    (deflects, mut am_seen, mut falls): (Query<&ShieldDeflects>, Local<Vec<(u64, u32)>>, Local<HashMap<Entity, (f32, Option<f32>)>>),
 ) {
     let t0 = std::time::Instant::now();
     let now = time.elapsed_secs();
@@ -3171,6 +3180,10 @@ fn think(
             barks.push(f.0, Bark::WitnessAncient);
         }
     }
+    if falls.len() > 512 {
+        let live: std::collections::HashSet<Entity> = bodies.iter().map(|b| b.0).collect();
+        falls.retain(|e, _| live.contains(e));
+    }
     if am_seen.len() > 64 {
         am_seen.drain(..32);
     }
@@ -3192,7 +3205,7 @@ fn think(
     let mut buffs: Vec<(Entity, Vec3, PlayerWorld)> = vec![];
     let mut world_filters: HashMap<PlayerWorld, SpatialQueryFilter> = HashMap::new();
     let mut ran = 0u32;
-    for (e, pos, _, name, pid, faction, mut brain, mut cs, mut vit, mut st, la, world, rot, mut cd) in &mut bodies {
+    for (e, pos, vel, name, pid, faction, mut brain, mut cs, mut vit, mut st, la, world, rot, mut cd) in &mut bodies {
         if now < brain.next_think {
             continue;
         }
@@ -3713,6 +3726,19 @@ fn think(
             }
         }
         brain.target_flags = tflags;
+        // A body that fell further than `enemy.fall_reset_m` (off a ledge, into a pit) is put back at its spawn point
+        // when it lands, still in its fight.
+        let (prev_y, start) = falls.get(&e).copied().unwrap_or((feet.y, None));
+        let (start, fell) = fall_step(start, prev_y, feet.y, vel.0.y, FALL_RESET_M.get());
+        falls.insert(e, (feet.y, start));
+        if let Some(depth) = fell {
+            info!("enemy {}: fell {depth:.1} m at ({:.1}, {:.1}, {:.1}); back at its spawn point", name.0, feet.x, feet.y, feet.z);
+            brain.teleport = Some(brain.home + Vec3::Y * (FLOAT_HEIGHT + 0.05));
+            brain.path.clear();
+            brain.search = None;
+            brain.blocked_since = None;
+            brain.goal = None;
+        }
         // Phase machine.
         let home_d = feet.distance(brain.home);
         match brain.phase {
@@ -4452,14 +4478,18 @@ fn hop_dist(r: f32) -> f32 {
     lo + (hi - lo).max(0.0) * r
 }
 
+/// A hop's landing stands at most this far above or below its target's feet (m). It was 4 m, and the ground snap
+/// (first surface down from 4 m up) put burrowing spiders on rock tops 4 m over the player (Hogsmeade_Dungeon_02).
+const HOP_RISE_M: f32 = 2.0;
+
 /// Where an apparate hop lands (feet): the first of [`enemy_ai::apparate_spots`] around the target
-/// (bodies, `me` and `target`) with ground under it and a clear line to the target.
+/// (bodies, `me` and `target`) with ground under it, within [`HOP_RISE_M`] of its height and a clear line to it.
 fn hop_dest(spatial: &SpatialQuery, filter: &SpatialQueryFilter, me: Vec3, target: Vec3, dist: f32) -> Option<Vec3> {
     let (me_f, t_f) = (me - Vec3::Y * FLOAT_HEIGHT, target - Vec3::Y * FLOAT_HEIGHT);
     enemy_ai::apparate_spots(t_f, me_f, dist, 6)
         .into_iter()
         .filter_map(|p| nav::snap_to_ground(spatial, filter, p, 4.0))
-        .find(|f| (f.y - t_f.y).abs() < 4.0 && sees(spatial, filter, *f + Vec3::Y * FLOAT_HEIGHT, target))
+        .find(|f| (f.y - t_f.y).abs() < HOP_RISE_M && sees(spatial, filter, *f + Vec3::Y * FLOAT_HEIGHT, target))
 }
 
 /// rc109: whether a hit pulls this body (back) into the fight. A body walking home from past its leash keeps
@@ -4769,6 +4799,8 @@ fn act(
             if flat.length() > 0.6 {
                 // Straight if clear, else along a nav detour.
                 let mut aim_at = goal;
+                // No floor ahead (`enemy.ledge_drop_m`): stand at the edge until a detour is found.
+                let mut edge = false;
                 if !brain.path.is_empty() && brain.wp < brain.path.len() {
                     let wp = brain.path[brain.wp];
                     if (wp - feet).with_y(0.0).length() < 0.8 {
@@ -4782,9 +4814,12 @@ fn act(
                 } else {
                     let probe = Collider::sphere(0.3);
                     let dir = Dir3::new(flat).unwrap_or(Dir3::NEG_Z);
-                    let blocked = spatial
+                    let wall = spatial
                         .cast_shape(&probe, feet + Vec3::Y * 0.9, Quat::IDENTITY, dir, &ShapeCastConfig::from_max_distance(flat.length().min(3.0)), &filter)
                         .is_some();
+                    let drop = LEDGE_DROP_M.get();
+                    edge = drop > 0.0 && !floor_ahead(|from, max| spatial.cast_ray(from, Dir3::NEG_Y, max, true, &filter).map(|h| (h.distance, h.normal.y.abs())), feet, *dir, drop);
+                    let blocked = wall || edge;
                     if blocked {
                         let since = *brain.blocked_since.get_or_insert(now);
                         if now - since > 0.6 && brain.search.is_none() {
@@ -4822,6 +4857,9 @@ fn act(
                 } else {
                     next.yaw = move_yaw;
                     next.move_dir = Vec2::Y;
+                }
+                if edge && brain.path.is_empty() {
+                    next.move_dir = Vec2::ZERO;
                 }
             } else {
                 brain.goal = None;
@@ -4868,6 +4906,38 @@ fn act(
             next.seq = input.seq.wrapping_add(1);
             *input = next;
         }
+    }
+}
+
+/// A body falling faster than this (m/s down) is in a fall ([`fall_step`]); a walk down a steep slope stays under it.
+const FALL_SPEED: f32 = 7.0;
+
+/// One think of a body's fall: `start` is the feet height where its current fall began, `prev_y` its feet height at
+/// the last think, `y` now, `vy` its vertical speed. Returns the fall's new start and, when a fall deeper than `max`
+/// just ended (0 = off), its depth.
+fn fall_step(start: Option<f32>, prev_y: f32, y: f32, vy: f32, max: f32) -> (Option<f32>, Option<f32>) {
+    if vy < -FALL_SPEED {
+        return (Some(start.unwrap_or(prev_y)), None);
+    }
+    match start {
+        Some(s) if max > 0.0 && s - y > max => (None, Some(s - y)),
+        _ => (None, None),
+    }
+}
+
+/// How far ahead of its feet a walking body looks for floor ([`floor_ahead`], m).
+const LEDGE_LOOK_M: f32 = 1.0;
+
+/// Whether the step [`LEDGE_LOOK_M`] ahead of `feet` along `dir` (flat, unit) has floor within `max_drop` below it:
+/// `down(from, max)` is the first surface straight down (distance, |normal.y|). A start inside a solid (a wall or
+/// rock ahead) counts as floor: the wall check deals with it. Only a walkable surface counts: a steep slope into a pit
+/// does not.
+fn floor_ahead(down: impl Fn(Vec3, f32) -> Option<(f32, f32)>, feet: Vec3, dir: Vec3, max_drop: f32) -> bool {
+    let lift = 0.6;
+    match down(feet + dir * LEDGE_LOOK_M + Vec3::Y * lift, lift + max_drop) {
+        Some((d, _)) if d <= 1e-4 => true,
+        Some((_, n)) => n >= shared::movement::WALKABLE_NORMAL_Y,
+        None => false,
     }
 }
 
@@ -5268,6 +5338,51 @@ mod spawn_walk_tests {
             }
             hits.into_iter().filter(|d| *d <= max).min_by(f32::total_cmp).map(|d| (d, 1.0))
         }
+    }
+
+    /// Cachecheck (Cav_Dungeon_06): spiders chasing the player walked straight into a pit and fell 14 m to the level
+    /// below. A body stops where the step ahead has no floor within `enemy.ledge_drop_m`.
+    #[test]
+    fn a_body_does_not_walk_off_an_edge() {
+        // Floor at y 0 from z +2 to z -4, a hole beyond; the level below 14 m down everywhere.
+        let pit = |from: Vec3, max: f32| {
+            let floor = if from.z >= -4.0 && from.z <= 2.0 { 0.0 } else { -14.0 };
+            let d = from.y - floor;
+            (d >= 0.0 && d <= max).then_some((d, 1.0))
+        };
+        let fwd = Vec3::NEG_Z;
+        assert!(floor_ahead(pit, Vec3::ZERO, fwd, 3.0), "the floor goes on");
+        assert!(!floor_ahead(pit, Vec3::new(0.0, 0.0, -3.5), fwd, 3.0), "the pit's edge: stop");
+        assert!(floor_ahead(pit, Vec3::new(0.0, 0.0, -3.5), fwd, 20.0), "a drop allowed that deep");
+        // A 2 m step down, a wall ahead (the ray starts in it), a sheer face.
+        let step = |from: Vec3, max: f32| {
+            let d = from.y + if from.z < -1.0 { 2.0 } else { 0.0 };
+            (d <= max).then_some((d, 1.0))
+        };
+        assert!(floor_ahead(step, Vec3::ZERO, fwd, 3.0), "a step down within reach");
+        assert!(floor_ahead(|_: Vec3, _: f32| Some((0.0, 0.0)), Vec3::ZERO, fwd, 3.0), "in a wall: the wall check's");
+        assert!(!floor_ahead(|from: Vec3, _: f32| Some((from.y, 0.1)), Vec3::ZERO, fwd, 3.0), "a sheer face is no floor");
+        assert!(!floor_ahead(|from: Vec3, _: f32| Some((from.y, 0.5)), Vec3::ZERO, fwd, 3.0), "too steep to walk");
+        assert!(LEDGE_DROP_M.get() == 0.0 && FALL_RESET_M.get() > 0.0, "the guard is opt-in; the fall reset is on");
+    }
+
+    /// The other half: a body that falls anyway (a slide, a knock-back) is put back at its spawn point on landing.
+    #[test]
+    fn a_long_fall_ends_at_the_spawn_point() {
+        let max = 4.0;
+        // Walking down a slope: never a fall.
+        assert_eq!(fall_step(None, 0.0, -0.4, -4.0, max), (None, None));
+        // A 14 m drop: the start is where it left the floor; it ends when it lands.
+        let (s, f) = fall_step(None, 0.0, -0.9, -9.0, max);
+        assert_eq!((s, f), (Some(0.0), None));
+        let (s, f) = fall_step(s, -0.9, -8.0, -15.0, max);
+        assert_eq!((s, f), (Some(0.0), None));
+        assert_eq!(fall_step(s, -8.0, -14.0, 0.0, max), (None, Some(14.0)));
+        // A short hop down a step: no reset.
+        assert_eq!(fall_step(Some(0.0), -2.0, -2.5, 0.0, max), (None, None));
+        // Off: never.
+        assert_eq!(fall_step(Some(0.0), -8.0, -14.0, 0.0, 0.0), (None, None));
+        assert!(FALL_RESET_M.get() > 0.0, "default on");
     }
 
     #[test]

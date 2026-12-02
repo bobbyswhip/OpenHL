@@ -42,7 +42,7 @@ keys = ["pvp.default"]
 | [dungeon](dungeon.md) | 30 |
 | [dungeons](dungeons.md) | 7 |
 | [economy](economy.md) | 60 |
-| [enemy](enemy.md) | 78 |
+| [enemy](enemy.md) | 80 |
 | [exchange](exchange.md) | 16 |
 | [flight](flight.md) | 6 |
 | [floo](floo.md) | 6 |

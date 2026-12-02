@@ -51,6 +51,7 @@
 | `enemy.eggsac_spiders` | u32 | `3` |  | ≥ 0.0 | server | live | Spiderlings per destroyed egg sac (HL `BP_EggSackA.SpawnEnemySpiders`). | `crates/server/src/enemy_ai.rs` |
 | `enemy.enrage_hp_frac` | f32 | `0.5` |  | ≥ 0.0 | server | live | Named-boss phases (docs/design/enemies.md §7): below this fraction of max hp, a boss enrages. | `crates/server/src/enemies.rs` |
 | `enemy.enrage_tempo_mul` | f32 | `0.6` |  | ≥ 0.0 | server | live | Enraged attack cooldowns are multiplied by this (lower = faster). | `crates/server/src/enemies.rs` |
+| `enemy.fall_reset_m` | f32 | `4.0` | m | ≥ 0.0 | server | live | A body that falls further than this (knocked off a ledge, slid into a pit) is put back at its spawn point when it lands, still in its fight. 0 = off. | `crates/server/src/enemies.rs` |
 | `enemy.flank_step_deg` | f32 | `40.0` | deg | 0.0 – 120.0 | server | live | Fan step between attackers of one target (HL `MoveChanceStartAngle` 30-60). | `crates/server/src/enemy_ai.rs` |
 | `enemy.goblin_buff_dmg_mul` | f32 | `1.5` |  | ≥ 1.0 | server | live | Goblin mage buff: outgoing melee damage multiplier (HL's `NpcDamageBuff` amount is native code, not data: an estimate). | `crates/server/src/enemy_ai.rs` |
 | `enemy.goblin_buff_range_m` | f32 | `20.0` | m | ≥ 0.0 | server | live | Goblin mage buff: allies within this of the mage are buffed. | `crates/server/src/enemy_ai.rs` |
@@ -64,6 +65,7 @@
 | `enemy.hearing_m` | f32 | `6.0` | m | ≥ 0.0 | server | live | HL target sense: heard (any direction, no sight needed) inside this (`HearingRadius` 600 cm). | `crates/server/src/enemy_ai.rs` |
 | `enemy.hit_interrupt_chance` | f32 | `0.35` |  | 0.0 – 1.0 | server | live | Chance that a hit during a (non-boss) wind-up staggers it off (HL hit reactions). | `crates/server/src/enemy_ai.rs` |
 | `enemy.leash_m` | f32 | `45.0` | m | ≥ 0.0 | server | live | Beyond this from home an enemy gives up and walks back (HL leashes its enemies to their encounter). | `crates/server/src/enemies.rs` |
+| `enemy.ledge_drop_m` | f32 | `0.0` | m | ≥ 0.0 | server | live | A body walking straight for its goal stops at an edge with no floor within this far below the step ahead, and looks for a way round instead (Cav_Dungeon_06's spiders walked into a 14 m pit after the player). 0 = off (the default: in play it cut falls by two thirds but did not stop them; `fall_reset_m` does). | `crates/server/src/enemies.rs` |
 | `enemy.ranrok_barks` | bool | `true` |  |  | server | live | Ranrok speaks his own recorded fight lines (spotting, taunts, enraged, efforts). Off: he stays silent (HL's `VO_Enemy_*` events have no lines in his voice). | `crates/server/src/enemy_barks.rs` |
 | `enemy.recover_mul` | f32 | `1.0` |  | ≥ 0.0 | server | live | Multiplier on HL's get-up time after crowd control (`EnemyDefenseParams.GetUpTimeSinceLastAttack`, 1 s for most enemies): the body stands there recovering, then acts. 0 = no recovery pause. | `crates/server/src/enemy_ai.rs` |
 | `enemy.remember_s` | f32 | `8.0` | s | ≥ 0.0 | server | live | A target out of sight and earshot this long is lost (HL `FOVAndHearingTime` 8 s). | `crates/server/src/enemy_ai.rs` |
