@@ -1419,10 +1419,14 @@ impl Enemies {
         final_volume(&vols, arrival).map(|i| self.spawners[i].center)
     }
 
-    /// Every volume of `world_key` at `spot` (a final volume and its champion) is cleared.
-    pub fn cleared_at(&self, world_key: &str, spot: Vec3) -> bool {
-        let mut at = self.spawners.iter().filter(|s| matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key) && s.center.distance(spot) < 0.5).peekable();
-        at.peek().is_some() && at.all(|s| matches!(s.state, SpawnState::Cleared { .. }))
+    /// Every volume of `world_key` at `spot` (a final volume and its champion) is cleared, and no volume within
+    /// `room` metres of it is still fighting. A volume nobody woke does not count: it may sit behind a wall.
+    pub fn cleared_at(&self, world_key: &str, spot: Vec3, room: f32) -> bool {
+        let here = |s: &&Spawner| matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key);
+        let mut at = self.spawners.iter().filter(here).filter(|s| s.center.distance(spot) < 0.5).peekable();
+        at.peek().is_some()
+            && at.all(|s| matches!(s.state, SpawnState::Cleared { .. }))
+            && !self.spawners.iter().filter(here).any(|s| s.center.distance(spot) <= room && matches!(s.state, SpawnState::Active { .. }))
     }
 
     /// rc102 (`crate::worldboss`): a world boss's fight grew to `party` (latecomers): its health scale × `hp_k` (the
@@ -5718,11 +5722,16 @@ mod ai_tests {
         assert_eq!(en.guardian_spot("d", Vec3::new(70.0, 0.0, 0.0)), Some(Vec3::new(5.0, 0.0, 0.0)), "from the arrival");
         assert_eq!(en.guardian_spot("x", Vec3::ZERO), None, "no volumes");
         let spot = Vec3::new(60.0, 0.0, 0.0);
-        assert!(!en.cleared_at("d", spot), "dormant");
+        assert!(!en.cleared_at("d", spot, 25.0), "dormant");
         en.spawners[1].state = SpawnState::Cleared { until: 100.0 };
-        assert!(!en.cleared_at("d", spot), "its champion still stands");
+        assert!(!en.cleared_at("d", spot, 25.0), "its champion still stands");
         en.spawners[2].state = SpawnState::Cleared { until: 100.0 };
-        assert!(en.cleared_at("d", spot) && !en.cleared_at("e", spot));
+        assert!(en.cleared_at("d", spot, 25.0) && !en.cleared_at("e", spot, 25.0));
+        // A group still fighting in the same room keeps the cache shut; one nobody woke does not.
+        en.spawners[0].state = SpawnState::Active { since: 0.0, empty_since: None };
+        assert!(en.cleared_at("d", spot, 25.0) && !en.cleared_at("d", spot, 60.0));
+        en.spawners[0].state = SpawnState::Dormant;
+        assert!(en.cleared_at("d", spot, 60.0));
         en.spawners.push(at(5.0, "d", true, false));
         assert_eq!(en.guardian_spot("d", Vec3::ZERO), None, "a boss guards its own caches");
     }

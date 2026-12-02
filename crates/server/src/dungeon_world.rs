@@ -1437,7 +1437,7 @@ pub(crate) fn chests(
         if let Ok(mut tx) = loot_tx.get_mut(sp.link) {
             let mut items = roll.items.clone();
             if roll.gold > 0 {
-                items.insert(0, format!("{} galleons", roll.gold));
+                items.insert(0, galleons(roll.gold));
             }
             tx.send::<ReliableChannel>(ChestLooted { id: id.clone(), items });
         }
@@ -1457,7 +1457,7 @@ pub(crate) fn chests(
         if let Ok(mut tx) = loot_tx.get_mut(sp.link) {
             let mut shown = items.clone();
             if gold > 0 {
-                shown.insert(0, format!("{gold} galleons"));
+                shown.insert(0, galleons(gold));
             }
             tx.send::<ReliableChannel>(ChestLooted { id: chest, items: shown });
         }
@@ -1496,7 +1496,7 @@ fn boss_events(
     // `dungeon.guardian_cache`: the final room cleared opens its guardian's cache.
     if let Some(en) = enemies.as_deref() {
         for w in dw.worlds.values_mut().filter(|w| !w.boss_down) {
-            if guardian_opens(w, |k, at| en.cleared_at(k, at)) {
+            if guardian_opens(w, |k, at| en.cleared_at(k, at, BOSS_CACHE_M.get())) {
                 info!("dungeon {}: the final room is clear; the guardian's cache opens (cycle {})", w.key, w.cycle);
                 notices.push((w.key.clone(), GUARDIAN_OPEN.to_owned()));
             }
@@ -1527,6 +1527,12 @@ fn boss_events(
     for (k, t) in notices {
         notify_world(&mut links, &players, &k, &t);
     }
+}
+
+/// "1 galleon", "12 galleons".
+fn galleons(n: impl Into<i64>) -> String {
+    let n = n.into();
+    format!("{n} galleon{}", if n == 1 { "" } else { "s" })
 }
 
 /// What everyone inside hears when the final room's guardian falls.
@@ -1635,8 +1641,8 @@ pub(crate) fn contested_pvp(
         }
         let goods = match (amount, &took) {
             (0, Some(s)) => format!("{} {}", s.qty, crate::quests::model::item_label(&s.id)),
-            (a, Some(s)) => format!("{a} galleons and {} {}", s.qty, crate::quests::model::item_label(&s.id)),
-            (a, None) => format!("{a} galleons"),
+            (a, Some(s)) => format!("{} and {} {}", galleons(a), s.qty, crate::quests::model::item_label(&s.id)),
+            (a, None) => galleons(a),
         };
         info!("contested {key}: {} defeated {} on Contested ground: {goods} change hands", kname.0, vname.0);
         for (link, inv, text) in [(vsp.link, &*vinv, format!("{} took {goods} from you.", kname.0)), (ksp.link, &*kinv, format!("You took {goods} from {}.", vname.0))] {
