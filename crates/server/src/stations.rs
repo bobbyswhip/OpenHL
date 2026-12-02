@@ -96,6 +96,12 @@ pub fn along_edge(class: &str) -> bool {
 /// rc183: two held station places are never closer than this (horizontally, same storey).
 pub const PLACE_CLEARANCE: f32 = 0.45;
 
+/// A crowd member's standing place keeps a body width from every other held place, its own
+/// station's slots included, so two never arrive at or set off from spots almost touching (a
+/// conversation circle of eight fills every other slot). Rail and wall places, 0.6 m apart, stay
+/// usable; seated places keep [`PLACE_CLEARANCE`] (HL authors bench seats side by side).
+pub const STANDING_CLEARANCE: f32 = 0.59;
+
 /// rc183: a station place is refused while another station's held place overlaps it
 /// ([`Stations::overlaps_held`]); `OPENHL_NPC_PLACE_EXCLUSIVE=0`: only the exact (station, slot)
 /// is exclusive (before rc183).
@@ -161,8 +167,9 @@ impl Stations {
         let exclusive = places_exclusive();
         for k in 0..n {
             let i = candidates[(start + k) % n];
+            let clear = if matches!(who, Holder::Crowd(..)) && !self.all[i].task.seated() { STANDING_CLEARANCE } else { PLACE_CLEARANCE };
             for slot in 0..self.all[i].slots {
-                if self.held.contains_key(&(i, slot)) || (exclusive && self.overlaps_held(i, slot)) {
+                if self.held.contains_key(&(i, slot)) || (exclusive && self.held_within(i, slot, clear)) {
                     continue;
                 }
                 self.held.insert((i, slot), who);
@@ -178,12 +185,18 @@ impl Stations {
     /// into the next station's place: two bodies stood inside each other (rc182: crowd members 1
     /// and 5 of one row on the same point).
     pub fn overlaps_held(&self, i: usize, slot: u32) -> bool {
+        self.held_within(i, slot, PLACE_CLEARANCE)
+    }
+
+    /// Someone holds another place within `clear` of slot `slot` of station `i` ([`overlaps_held`],
+    /// [`STANDING_CLEARANCE`]).
+    fn held_within(&self, i: usize, slot: u32, clear: f32) -> bool {
         let (p, _) = self.slot_pose(i, slot);
         self.near(p, 3.0, 1.0, &self.all[i].kind).into_iter().any(|j| {
             (0..self.all[j].slots).any(|s| {
                 (j, s) != (i, slot) && self.held.contains_key(&(j, s)) && {
                     let (q, _) = self.slot_pose(j, s);
-                    q.with_y(0.0).distance(p.with_y(0.0)) < PLACE_CLEARANCE && (q.y - p.y).abs() < 1.0
+                    q.with_y(0.0).distance(p.with_y(0.0)) < clear && (q.y - p.y).abs() < 1.0
                 }
             })
         })
@@ -268,6 +281,34 @@ mod access_tests {
         // A 2-place seat (0.6 m apart, `slot_pose`) holds two.
         assert!(s.claim(&[bench], Holder::Crowd(1, 0), 0).is_some() && s.claim(&[bench], Holder::Crowd(1, 1), 0).is_some());
         assert_eq!(s.held_count(), 3);
+    }
+
+    /// Crowd members never take standing places closer than a body width: a circle of eight (0.57 m
+    /// between neighbours) fills every other slot, a spot 0.5 m from a held one is refused; a named
+    /// character keeps the old clearance, and seats side by side still fill.
+    #[test]
+    fn crowd_standing_places_keep_a_body_width() {
+        if !places_exclusive() {
+            return;
+        }
+        let mut s = Stations::default();
+        let circle = s.push_for_test(st("c", "BP_StationTalk8P_C", Vec3::ZERO, 8));
+        let filled: Vec<_> = (0..8u16).filter_map(|i| s.claim(&[circle], Holder::Crowd(0, i), 0)).collect();
+        assert_eq!(filled.len(), 4, "{filled:?}");
+        for (k, a) in filled.iter().enumerate() {
+            for b in &filled[k + 1..] {
+                assert!(s.slot_pose(a.0, a.1).0.distance(s.slot_pose(b.0, b.1).0) >= STANDING_CLEARANCE);
+            }
+        }
+        let a = s.push_for_test(st("a", "BP_StationLean1P_C", Vec3::new(20.0, 0.0, 0.0), 1));
+        let b = s.push_for_test(st("b", "BP_StationLean1P_C", Vec3::new(20.5, 0.0, 0.0), 1));
+        assert!(s.claim(&[a], Holder::Crowd(1, 0), 0).is_some());
+        assert_eq!(s.claim(&[b], Holder::Crowd(1, 1), 0), None, "0.5 m from a held standing place");
+        assert_eq!(s.claim(&[b], Holder::Named(4), 0), Some((b, 0)), "named: the old clearance");
+        let mut bench = st("bench", "BP_Bench3PStation_C", Vec3::new(40.0, 0.0, 0.0), 3);
+        bench.task = NpcTask::Sit;
+        let bench = s.push_for_test(bench);
+        assert_eq!((0..3u16).filter_map(|i| s.claim(&[bench], Holder::Crowd(2, i), 0)).count(), 3, "seats side by side");
     }
 
     /// rc183: a rail pair stands side by side at the rail facing its way, a free-standing pair faces

@@ -646,6 +646,29 @@ pub fn yield_to_bodies(feet: Vec3, goal: Vec3, bodies: &[Vec3]) -> Steer {
 /// Centre distance (m) inside which two NPCs ease apart ([`separate`]).
 pub const SEPARATE_M: f32 = 0.8;
 
+/// How near (m) the last stretch to a walker's own spot another NPC may stand before the walker
+/// holds back ([`arrival_blocked`]): bodies touching. Under `stations::STANDING_CLEARANCE`, so a
+/// neighbour on its own place beside the spot never holds anyone up.
+pub const ARRIVE_CLEAR_M: f32 = 0.5;
+
+/// Is another NPC (`others`: feet, key; `me` skipped) standing in, or stepping across, the last
+/// stretch from `feet` to the walker's own spot `to`: within [`ARRIVE_CLEAR_M`] of it, ahead of the
+/// walker, on its storey? The walker then waits rather than walk into them ([`separate`] does not
+/// steer the last metre: the walker must reach its spot).
+pub fn arrival_blocked(feet: Vec3, to: Vec3, me: u64, others: &[(Vec3, u64)]) -> bool {
+    let seg = (to - feet).with_y(0.0);
+    let len2 = seg.length_squared();
+    others.iter().any(|&(p, key)| {
+        let rel = (p - feet).with_y(0.0);
+        let along = rel.dot(seg);
+        if key == me || (p.y - feet.y).abs() > 1.0 || along <= 0.0 {
+            return false;
+        }
+        let t = if len2 > 1e-6 { (along / len2).min(1.0) } else { 0.0 };
+        (rel - seg * t).length() < ARRIVE_CLEAR_M
+    })
+}
+
 /// How far ahead (m) a walker starts to swing wide of an NPC on its line ([`separate`]).
 const SEPARATE_LOOK_M: f32 = 2.5;
 
@@ -1137,6 +1160,20 @@ mod step_tests {
         let walk = walk_apart(&walkers, 30.0, |_| true, 0.0);
         assert!(walk.closest > 0.7, "{:.2} m apart", walk.closest);
         assert!(walk.arrived.iter().all(|a| *a), "{:?}", walk.arrived);
+    }
+
+    /// The last metre to its own spot: someone standing on it, or crossing the stretch ahead, holds
+    /// the walker; a neighbour on the next place (0.6 m off), someone behind, another storey or the
+    /// walker itself does not.
+    #[test]
+    fn arrival_waits_for_someone_in_its_last_stretch() {
+        let (feet, to) = (Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));
+        assert!(arrival_blocked(feet, to, 1, &[(to, 2)]), "on its spot");
+        assert!(arrival_blocked(feet, to, 1, &[(Vec3::new(0.3, 0.0, -0.5), 2)]), "crossing ahead");
+        assert!(arrival_blocked(feet, to, 1, &[(Vec3::new(0.0, 0.0, -1.3), 2)]), "just past the spot");
+        assert!(!arrival_blocked(feet, to, 1, &[(Vec3::new(0.6, 0.0, -1.0), 2)]), "a neighbour on the next place");
+        assert!(!arrival_blocked(feet, to, 1, &[(Vec3::new(0.0, 0.0, 0.4), 2)]), "behind");
+        assert!(!arrival_blocked(feet, to, 1, &[(Vec3::new(0.0, 3.0, -0.5), 2), (Vec3::new(0.0, 0.0, -0.5), 1)]), "another storey, itself");
     }
 
     /// Head-on in a corridor: 1.4 m wide, they pass apart without leaving it; 0.5 m wide (no room

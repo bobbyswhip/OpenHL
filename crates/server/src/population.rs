@@ -755,6 +755,24 @@ struct CrowdWalk {
     /// (`nav::Search`) where the straight line is refused (the Grand Staircase: up a flight to another
     /// landing). Empty: straight to `to`.
     via: Vec<Vec3>,
+    /// When it sets off (real seconds): a companion leaves a moment after its stroller, and nobody
+    /// sets off within [`SET_OFF_GAP_SECS`] of a neighbour doing so (`stroll_crowd`).
+    start: f32,
+}
+
+/// Two crowd members within [`SET_OFF_NEAR_M`] never set off within this many seconds of each other
+/// (side by side, in step, they'd leave as one body).
+const SET_OFF_GAP_SECS: f32 = 1.0;
+const SET_OFF_NEAR_M: f32 = 1.2;
+
+/// A crowd walker held in its last metre by someone in the way ([`nav::arrival_blocked`]) gives
+/// its spot up after this many seconds and picks another soon after.
+const ARRIVE_WAIT_SECS: f32 = 3.0;
+
+/// Does a walker (feet, set-off time) within [`SET_OFF_NEAR_M`] of `from` set off within
+/// [`SET_OFF_GAP_SECS`] of `now` (just left, or about to)?
+fn setting_off_near(from: Vec3, now: f32, walkers: impl Iterator<Item = (Vec3, f32)>) -> bool {
+    walkers.into_iter().any(|(p, start)| (start - now).abs() < SET_OFF_GAP_SECS && p.with_y(0.0).distance(from.with_y(0.0)) < SET_OFF_NEAR_M && (p.y - from.y).abs() < 1.0)
 }
 
 /// rc94: a strolling crowd member's path search under way (`stroll_crowd`): the station it claimed
@@ -3795,6 +3813,7 @@ fn stroll_crowd(
     mut taken_waits: Local<HashMap<(usize, u16), f32>>,
     mut cache: ResMut<nav::NavCache>,
     mut searches: Local<HashMap<(usize, u16), StrollSearch>>,
+    mut arrive_waits: Local<HashMap<(usize, u16), f32>>,
 ) {
     let now = time.elapsed_secs();
     let dt = time.delta_secs().min(0.1);
@@ -3807,6 +3826,7 @@ fn stroll_crowd(
     let fg = crate::npc_stairs::enabled().then_some(&*flights);
     stair_waits.retain(|k, _| pop.crowd.get(k).is_some_and(|b| b.walk.is_some()));
     taken_waits.retain(|k, _| pop.crowd.get(k).is_some_and(|b| b.walk.is_some()));
+    arrive_waits.retain(|k, _| pop.crowd.get(k).is_some_and(|b| b.walk.is_some()));
     // rc94: strolls in the Grand Staircase may search a path (up a flight to another landing) where
     // the straight line is refused; searches whose member is gone or busy give their station back.
     let path_budget = if fg.is_some() { tuning::CROWD_PATH_BUDGET.get() as usize } else { 0 };
@@ -3844,8 +3864,13 @@ fn stroll_crowd(
             if now < b.next_pick || plans == 0 || b.react.is_some() || searches.contains_key(&key) {
                 continue;
             }
-            plans -= 1;
             let (from, old) = (b.pos, b.place);
+            // Not the moment a neighbour sets off: a little later.
+            if setting_off_near(from, now, pop.crowd.iter().filter(|(k, _)| **k != key).filter_map(|(_, c)| c.walk.as_ref().map(|w| (c.pos, w.start)))) {
+                pop.crowd.get_mut(&key).unwrap().next_pick = now + SET_OFF_GAP_SECS;
+                continue;
+            }
+            plans -= 1;
             let seed = hash(&crowd_member_id(row, m.i), (now / 5.0) as u64 + 3);
             let Some(loc) = row.loc else {
                 pop.crowd.get_mut(&key).unwrap().stroller = false;
@@ -3876,12 +3901,12 @@ fn stroll_crowd(
                 let floor = fg.is_none_or(|fg| crate::npc_stairs::spot_ok(&spatial, filter, fg, to));
                 if floor && clear_walk(&spatial, filter, fg, from, to) {
                     claimed = Some((si, slot));
-                    next = Some(CrowdWalk { to, yaw, task: stations.all[si].task, hurry: 1.0, via: vec![] });
+                    next = Some(CrowdWalk { to, yaw, task: stations.all[si].task, hurry: 1.0, via: vec![], start: now });
                     break;
                 }
                 cands.retain(|&c| c != si);
                 if floor && may_path && by_path.is_none() {
-                    let walk = CrowdWalk { to, yaw, task: stations.all[si].task, hurry: 1.0, via: vec![] };
+                    let walk = CrowdWalk { to, yaw, task: stations.all[si].task, hurry: 1.0, via: vec![], start: now };
                     by_path = Some(StrollSearch { search: nav::Search::new(from, to), walk, place: (si, slot) });
                     continue;
                 }
@@ -3960,6 +3985,29 @@ fn stroll_crowd(
                 if npc.task != task {
                     npc.task = task;
                 }
+            }
+            continue;
+        }
+        // Not off yet (a companion a moment after its stroller), or someone in the way of its last
+        // metre (`nav::arrival_blocked`): stand. A spot still blocked after `ARRIVE_WAIT_SECS` is given
+        // up and another picked soon after.
+        let waiting = now < b.walk.as_ref().map_or(0.0, |w| w.start);
+        let blocked = !waiting && !pathed && len <= 1.0 && nav::arrival_blocked(b.pos, to, crowd_key(m.row, m.i), &others);
+        if !blocked {
+            arrive_waits.remove(&key);
+        }
+        if waiting || blocked {
+            if vel.0 != Vec3::ZERO {
+                vel.0 = Vec3::ZERO;
+                net.tick = tick;
+            }
+            if blocked && now - *arrive_waits.entry(key).or_insert(now) >= ARRIVE_WAIT_SECS {
+                arrive_waits.remove(&key);
+                if let Some(p) = b.place.take() {
+                    stations.release(p);
+                }
+                b.walk = None;
+                b.next_pick = now + 1.0;
             }
             continue;
         }
@@ -4136,7 +4184,8 @@ fn stroll_crowd(
         let to_lead = (to - spot).with_y(0.0);
         if let Some(c) = pop.crowd.get_mut(&mate) {
             c.place = None;
-            c.walk = Some(CrowdWalk { to: spot, yaw: f32::atan2(-to_lead.x, -to_lead.z), task: NpcTask::Talk, hurry: 1.0, via: vec![] });
+            // ... a moment after the stroller, not in step with it.
+            c.walk = Some(CrowdWalk { to: spot, yaw: f32::atan2(-to_lead.x, -to_lead.z), task: NpcTask::Talk, hurry: 1.0, via: vec![], start: now + SET_OFF_GAP_SECS });
         }
         if let Some(p) = old {
             stations.release(p);
@@ -4243,7 +4292,7 @@ fn spell_clear(
         if b.walk.is_none()
             && let Some(r) = b.react.take_if(|r| now >= r.until)
         {
-            b.walk = Some(CrowdWalk { to: r.back, yaw: r.yaw, task: r.task, hurry: 1.0, via: vec![] });
+            b.walk = Some(CrowdWalk { to: r.back, yaw: r.yaw, task: r.task, hurry: 1.0, via: vec![], start: now });
             b.next_pick = b.next_pick.max(now + tuning::CROWD_STROLL_DWELL_SECS.get());
         }
     }
@@ -4295,7 +4344,7 @@ fn spell_clear(
         let look = (impact - to).with_y(0.0);
         let travel = to.distance(from) / (tuning::CROWD_STROLL_SPEED.get() * 1.8);
         let (step_at, until) = react_schedule(now, flinch, travel, hold);
-        let step = CrowdWalk { to, yaw: f32::atan2(-look.x, -look.z), task: NpcTask::Idle, hurry: 1.8, via: vec![] };
+        let step = CrowdWalk { to, yaw: f32::atan2(-look.x, -look.z), task: NpcTask::Idle, hurry: 1.8, via: vec![], start: now };
         if flinch > 0.0 {
             // Held where it stands under the reaction clip, then the step back.
             b.react = Some(CrowdReact { until, back, yaw, task, step: Some(step), step_at });
@@ -4908,6 +4957,18 @@ mod tests {
         s.initialize(&mut w);
         let mut l = IntoSystem::into_system(log_stalls);
         l.initialize(&mut w);
+    }
+
+    /// Neighbours don't set off together: a walker beside `from` that left, or leaves, within
+    /// `SET_OFF_GAP_SECS` holds the pick back; one further off, long gone, or on another storey does not.
+    #[test]
+    fn neighbours_set_off_apart() {
+        let from = Vec3::ZERO;
+        assert!(setting_off_near(from, 10.0, [(Vec3::new(0.3, 0.0, 0.0), 10.0)].into_iter()), "same moment");
+        assert!(setting_off_near(from, 10.0, [(Vec3::new(0.3, 0.0, 0.0), 10.0 + SET_OFF_GAP_SECS * 0.5)].into_iter()), "a companion about to leave");
+        assert!(!setting_off_near(from, 10.0, [(Vec3::new(0.3, 0.0, 0.0), 8.0)].into_iter()), "left a while ago");
+        assert!(!setting_off_near(from, 10.0, [(Vec3::new(2.0, 0.0, 0.0), 10.0)].into_iter()), "further off");
+        assert!(!setting_off_near(from, 10.0, [(Vec3::new(0.3, 3.0, 0.0), 10.0)].into_iter()), "another storey");
     }
 
     #[test]
