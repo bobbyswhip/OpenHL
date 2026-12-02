@@ -654,6 +654,8 @@ pub(crate) mod tests {
         // A development key as `--print-key` prints it.
         assert_eq!(parse_trust_key(&s.jwk()), Some(pk));
         assert_eq!(parse_trust_key("{\"kid\":\"x\",\"alg\":\"RS256\",\"x\":\"a\",\"y\":\"b\"}"), None);
-        assert!(KeySet::with_built_in(vec![], None).is_empty(), "no production key is built in yet");
+        // The production key is built in and parses: a server verifies tickets with the service unreachable.
+        let built = KeySet::with_built_in(vec![], None);
+        assert!(BUILT_IN_KEYS.iter().all(|(k, ..)| built.find(k, NOW).is_some()) && !built.is_empty());
     }
 }
