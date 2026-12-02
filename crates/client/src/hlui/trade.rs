@@ -606,17 +606,32 @@ fn refresh(
         g
     } else {
         let me = ui.loc("Menu_You").unwrap_or("You").to_owned();
+        let accepted = ui.loc("UI_Accepted").or_else(|| ui.loc("Accepted")).unwrap_or("Accepted").to_owned();
         let sides = [(s.partner.clone(), &s.theirs, s.accepted.1, false), (me, &s.mine, s.accepted.0, true)];
         sides
             .into_iter()
             .filter(|side| !state.letter || side.3)
-            .map(|(name, o, _, mine)| (format!("{name} · {} g", o.gold), o.items.iter().map(|i| (i.id.clone(), i.qty)).collect(), mine))
+            .map(|(name, o, ok, mine)| {
+                // Each side reads on its own: who, the gold only when some is offered, and their accept.
+                let mut label = name;
+                if o.gold > 0 {
+                    label.push_str(&format!(" · {} g", o.gold));
+                }
+                if ok && !state.letter {
+                    label.push_str(&format!(" · {accepted}"));
+                }
+                (label, o.items.iter().map(|i| (i.id.clone(), i.qty)).collect(), mine)
+            })
             .collect()
     };
+    // The offers (not the bag, not a letter): one row per item, its icon and then its name and count, so what is on
+    // the table reads without selecting anything (HL's vendor grid shows icons only; trailer review 2026-12-02).
+    let rows_view = !state.bag && !state.letter;
     let cell = desired_size(&ui, ICON_BUTTON).max(Vec2::splat(64.0));
     let gap = 8.0;
     for (label, items, mine) in groups {
-        let rows = items.len().div_ceil(STRIDE).max(1);
+        let stride = if rows_view { 1 } else { STRIDE };
+        let rows = items.len().div_ceil(stride).max(1);
         let height = 40.0 + rows as f32 * (cell.y + gap) + 16.0;
         let Some((_, g)) = spawn_widget(&mut commands, &ui, &theme, ITEM_GROUP, Some(list), Some(Node { width: percent(100), height: px(height * scale), flex_shrink: 0.0, ..default() }), scale, phys) else { continue };
         if let Some(t) = g.get("ItemCategoryLabel") {
@@ -625,14 +640,29 @@ fn refresh(
         let Some(grid) = g.get("ItemGrid") else { continue };
         commands.entity(grid).entry::<Node>().and_modify(move |mut n| {
             n.display = Display::Grid;
-            n.grid_template_columns = vec![RepeatedGridTrack::px(STRIDE as u16, cell.x * scale)];
+            n.grid_template_columns = if rows_view {
+                vec![RepeatedGridTrack::px(1, cell.x * scale), RepeatedGridTrack::flex(1, 1.0)]
+            } else {
+                vec![RepeatedGridTrack::px(STRIDE as u16, cell.x * scale)]
+            };
             n.grid_auto_rows = vec![GridTrack::px(cell.y * scale)];
             n.grid_template_rows = vec![];
             n.column_gap = px(gap * scale);
             n.row_gap = px(gap * scale);
         });
         for (k, (id, qty)) in items.iter().enumerate() {
-            let node = Node { grid_row: GridPlacement::start((k / STRIDE + 1) as i16), grid_column: GridPlacement::start((k % STRIDE + 1) as i16), width: px(cell.x * scale), height: px(cell.y * scale), ..default() };
+            let node = Node { grid_row: GridPlacement::start((k / stride + 1) as i16), grid_column: GridPlacement::start((k % stride + 1) as i16), width: px(cell.x * scale), height: px(cell.y * scale), ..default() };
+            if rows_view {
+                let name = ui.item_name(id).unwrap_or(id.as_str());
+                let text = if *qty > 1 { format!("{name}  ×{qty}") } else { name.to_owned() };
+                commands.spawn((
+                    Text::new(text),
+                    TextFont { font: bevy::text::FontSource::Handle(theme.body.clone().unwrap_or_default()), font_size: (30.0 * scale).into(), ..default() },
+                    TextColor(theme.text),
+                    Node { grid_row: GridPlacement::start((k + 1) as i16), grid_column: GridPlacement::start(2), align_self: AlignSelf::Center, margin: UiRect::left(px(16.0 * scale)), ..default() },
+                    ChildOf(grid),
+                ));
+            }
             let Some((_, b)) = spawn_widget(&mut commands, &ui, &theme, ICON_BUTTON, Some(grid), Some(node), scale, phys) else { continue };
             bind_icon(&mut commands, &ui, &theme, &b, id, *qty, state.selected.as_deref() == Some(id.as_str()));
             // Offered from the bag: dim what is already all on the table.

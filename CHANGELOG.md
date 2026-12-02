@@ -19,6 +19,7 @@ topic tags) is described in `site/README.md`.
 
 - [servers] Network protocol 003d: older clients and servers can't join each other.
 - [economy] Incursion goals pay gold for 2 goals a day per account, across all your characters (it was 2 per character).
+- [trading] The trade window lists each offered item by name and count beside its icon, and each side shows when it has accepted.
 - [trading] Pressing Confirm in the trade window before the offers have been frozen 3 seconds now says how long is left.
 - [trading] Galleons in a letter before 5 hours of play are refused with the time they unlock, like the trade window.
 - [trading] Paying Cash on Delivery also needs 5 hours of play, like every other way of sending galleons.
