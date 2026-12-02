@@ -1406,6 +1406,11 @@ impl Enemies {
         self.spawners.iter().filter(|s| s.boss && matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key)).map(|s| s.center).collect()
     }
 
+    /// An enemy type's name as its body is called (`GoblinChieftain` → "Goblin Chieftain").
+    pub fn display_name(&self, id: &str) -> Option<&str> {
+        self.data.by_id.get(id).copied().or_else(|| self.data.defs.iter().position(|d| d.id == id)).map(|d| self.data.defs[d].name.as_str())
+    }
+
     /// `dungeon.guardian_cache`: where `world_key`'s final volume sits ([`final_volume`]: the one farthest from
     /// `arrival`; `None` with a boss or no volumes). Its chest is the guardian's cache (`crate::dungeon_world`).
     pub fn guardian_spot(&self, world_key: &str, arrival: Vec3) -> Option<Vec3> {

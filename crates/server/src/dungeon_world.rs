@@ -1318,15 +1318,15 @@ pub(crate) fn chests(
             say("The cache is sealed while its guardian lives.".into());
             continue;
         }
-        if c.cache && c.taken {
-            info!("dungeon {key}: {} tried cache {id}: already taken this cycle", name.0);
-            say("Someone got here first — the cache is empty.".into());
-            continue;
-        }
         // rc76: a stash is looted once per account a cycle (a relog or an alt doesn't roll it again).
         let account = crate::economy::account_key(persisted, pid.0);
         let looter = if goods { account as u64 } else { pid.0 };
-        if !c.cache && !c.looted_by.insert(looter) {
+        if c.cache && c.taken {
+            info!("dungeon {key}: {} tried cache {id}: already taken this cycle", name.0);
+            say(taken_notice(c, looter).into());
+            continue;
+        }
+        if !c.looted_by.insert(looter) && !c.cache {
             continue;
         }
         if c.cache {
@@ -1514,17 +1514,13 @@ fn boss_events(
         if !dungeon_loot_is_boss(&drop.enemy) {
             continue;
         }
-        if let Some(w) = dw.worlds.get_mut(key) {
-            if !w.boss_down {
-                info!("dungeon {key}: boss {} defeated; boss caches open (cycle {})", drop.enemy, w.cycle);
-            }
-            w.boss_down = true;
-            for (c, n) in &mut w.chests {
-                if c.boss {
-                    n.dirty = true;
-                }
-            }
-            notices.push((key.clone(), format!("{} has fallen — the guardian's cache is open!", drop.enemy)));
+        // A second boss of the same cycle (GobMine_Dungeon_07 has two chieftains) opens nothing new: no second notice.
+        let name = enemies.as_deref().and_then(|e| e.display_name(&drop.enemy)).unwrap_or(&drop.enemy);
+        if let Some(w) = dw.worlds.get_mut(key)
+            && let Some(text) = boss_falls(w, name)
+        {
+            info!("dungeon {key}: boss {} defeated; boss caches open (cycle {})", drop.enemy, w.cycle);
+            notices.push((key.clone(), text));
         }
     }
     *cursor = loot.0.len();
@@ -1535,6 +1531,26 @@ fn boss_events(
 
 /// What everyone inside hears when the final room's guardian falls.
 const GUARDIAN_OPEN: &str = "The last room is clear — the guardian's cache is open!";
+
+/// Boss `name` (as its body is called) fell in `w`: its caches open, and everyone inside hears so, the first time
+/// this cycle only.
+fn boss_falls(w: &mut DWorld, name: &str) -> Option<String> {
+    if w.boss_down {
+        return None;
+    }
+    w.boss_down = true;
+    for (c, n) in &mut w.chests {
+        if c.boss {
+            n.dirty = true;
+        }
+    }
+    Some(format!("{name} has fallen — the guardian's cache is open!"))
+}
+
+/// What `looter` hears at a cache taken this cycle: their own, or someone else's.
+fn taken_notice(c: &Chest, looter: u64) -> &'static str {
+    if c.looted_by.contains(&looter) { "You have already emptied this cache." } else { "Someone got here first — the cache is empty." }
+}
 
 /// A world whose guardian (its final volume) `cleared(key, spot)` says is beaten opens its guardian's cache this
 /// cycle. Returns whether it just opened.
@@ -2232,6 +2248,24 @@ mod tests {
         w.reset();
         assert!(!w.boss_down && w.guardian == Some(spot), "a new cycle seals it again");
         assert!(!guardian_opens(&mut b, |_, _| true), "a boss's dungeon opens on the boss, not the room");
+    }
+
+    /// Loopcheck 2 (GobMine_Dungeon_07): both chieftains fell together and everyone heard "GoblinChieftain has fallen"
+    /// twice; and the player who emptied a cache was told someone else got there first.
+    #[test]
+    fn a_boss_falls_once_a_cycle_and_a_cache_knows_its_opener() {
+        let mut w = test_world("GobMine_Dungeon_07", 4, &[("L:Cache", Vec3::ZERO, true)]);
+        w.chests[0].0.boss = true;
+        assert_eq!(boss_falls(&mut w, "Goblin Chieftain").as_deref(), Some("Goblin Chieftain has fallen — the guardian's cache is open!"));
+        assert!(w.boss_down && w.chests[0].1.dirty);
+        assert_eq!(boss_falls(&mut w, "Goblin Chieftain"), None, "the second chieftain: no second notice");
+        w.reset();
+        assert!(boss_falls(&mut w, "Goblin Chieftain").is_some(), "a new cycle");
+        let c = &mut w.chests[0].0;
+        c.taken = true;
+        c.looted_by.insert(7);
+        assert_eq!(taken_notice(c, 7), "You have already emptied this cache.");
+        assert_eq!(taken_notice(c, 8), "Someone got here first — the cache is empty.");
     }
 
     #[test]

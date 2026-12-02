@@ -48,6 +48,7 @@ topic tags) is described in `site/README.md`.
 - The bow and dance emotes no longer lift the character into the air.
 - The dance emote stays on the spot instead of drifting a metre or more away from where the character really stands.
 - [gathering] Harvesting plays a pick animation, for the gatherer and for everyone nearby: the character bends down and picks the plant instead of swinging an arm at chest height.
+- [gathering] Picking a plant just as you stop walking plays the whole pick. The last step of the walk used to cancel it at once, so the plant vanished with no pick. A picked Horklump or toadstool now leaves as your hand reaches it, not as you start to bend.
 - Characters no longer turn their heads past what a neck can: a head looks at most 70° away from the body, however many face meshes the character has.
 - [combat] A character hit by a spell reacts the moment the spell reaches it on your screen (your own spells, and spells aimed at you), instead of up to a second later.
 - [combat] Hit reactions follow the side a spell came from, with HL's own hit and stumble animations from behind, left and right.

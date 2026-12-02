@@ -99,6 +99,11 @@ const FIDGET_CUT_S: f32 = 0.2;
 /// standing, full-body clips: like a fidget, moving cuts them (an emote cancels on movement).
 const MOVE_CUT_PREFIXES: [&str; 2] = ["emote_", "interact_"];
 
+/// An emote or interaction clip is not cut by movement in its first this-many seconds: E pressed
+/// (or a harvest granted) while the character still coasts to a stop would otherwise cut the pick
+/// before it showed (trailer8: the bend-down harvest was cut 30 ms in, on arrival at the plant).
+const MOVE_CUT_GRACE_S: f32 = 0.5;
+
 /// `OPENHL_EMOTE_MOVE_CUT=0`: emotes and interaction clips play to their end even while moving.
 fn emote_move_cut() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -211,8 +216,10 @@ impl OverlayState {
     /// Returns how many were cut this call.
     fn cut_fidgets(&mut self, overlays: &[OverlayRt]) -> usize {
         let mut n = 0;
-        let cuts = |name: &str| name.starts_with(FIDGET_PREFIX) || (emote_move_cut() && MOVE_CUT_PREFIXES.iter().any(|p| name.starts_with(p)));
-        for a in self.active.iter_mut().filter(|a| !a.cut && overlays.get(a.idx).is_some_and(|o| cuts(&o.name))) {
+        let cuts = |o: &OverlayRt, a: &ActiveOverlay| {
+            o.name.starts_with(FIDGET_PREFIX) || (emote_move_cut() && MOVE_CUT_PREFIXES.iter().any(|p| o.name.starts_with(p)) && a.time - o.start >= MOVE_CUT_GRACE_S)
+        };
+        for a in self.active.iter_mut().filter(|a| !a.cut && overlays.get(a.idx).is_some_and(|o| cuts(o, a))) {
             a.leaving = true;
             a.cut = true;
             n += 1;
@@ -1903,6 +1910,25 @@ mod fidget_tests {
         }
         assert_eq!(s.cut_fidgets(&overlays), 0);
         assert!(s.active.iter().all(|a| !a.leaving && !a.cut));
+    }
+
+    /// trailer8: a harvest granted as the player coasts to a stop at the plant played no pick (the
+    /// first moving frame cut `interact_harvest` 30 ms in). Coasting inside MOVE_CUT_GRACE_S keeps it;
+    /// still moving after that (walking off mid-pick) cuts it, as before.
+    #[test]
+    fn coasting_into_a_pick_keeps_it() {
+        let overlays = vec![overlay("interact_harvest", 5.03, 0.2, 0.3)];
+        let mut s = OverlayState::default();
+        s.active.push(playing(0));
+        for _ in 0..2 {
+            s.step(&overlays, DT);
+        }
+        assert_eq!(s.cut_fidgets(&overlays), 0, "coasting at the start of the pick");
+        let frames = (MOVE_CUT_GRACE_S / DT).ceil() as usize;
+        for _ in 0..frames {
+            s.step(&overlays, DT);
+        }
+        assert_eq!(s.cut_fidgets(&overlays), 1, "walking off after the grace");
     }
 
     fn clip(name: &str, trunk_moves: bool) -> ClipRt {

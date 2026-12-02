@@ -34,7 +34,7 @@ use crate::appearance::Appearance;
 pub const API: &str = "/v1";
 /// The OpenHL service (realms, the community directory, OpenHL accounts and join tickets:
 /// docs/design/accounts.md). The launcher's realms URL and the server's `auth.service_url` default to it.
-pub const SERVICE_URL: &str = "https://tcw4nuatebbajqvborjuae5cfq0lgeyg.lambda-url.us-east-2.on.aws";
+pub const SERVICE_URL: &str = "https://api.openhl.app";
 /// Largest response body the client accepts.
 const MAX_RESPONSE: usize = 1 << 20;
 

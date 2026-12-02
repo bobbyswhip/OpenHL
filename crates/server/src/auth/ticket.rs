@@ -12,7 +12,7 @@
 //! server's certificate SHA-256, `ip` = the connection's peer (IPv4-mapped IPv6 read as IPv4; loopback and
 //! private peers excepted only by [`Expect::lan_ok`]), then `jti` single use. `addr` is informational.
 //!
-//! Keys ([`KeySet`]): the built-in [`BUILT_IN_KEYS`] (none yet: filled at release), a development key from
+//! Keys ([`KeySet`]): the built-in [`BUILT_IN_KEYS`], a development key from
 //! `auth.trust_key`, and `GET <auth.service_url>/v1/keys`, cached for an hour, fetched again on an unknown
 //! `kid` at most once a minute; when the service is unreachable the cached and built-in keys keep working.
 //! Tickets are never logged.
@@ -41,9 +41,9 @@ pub const REFETCH_S: i64 = 60;
 pub const MAX_SEEN: usize = 200_000;
 
 /// The OpenHL service's production ticket keys, built into the server: `(kid, x, y)` as `GET /v1/keys`
-/// lists them (base64url, 32 bytes each). EMPTY: the production key does not exist yet. Fill it at
-/// release; until then keys come only from the service (`auth.service_url`) and `auth.trust_key`.
-pub const BUILT_IN_KEYS: &[(&str, &str, &str)] = &[];
+/// lists them (base64url, 32 bytes each). A rotated key reaches servers from the service
+/// (`auth.service_url`) or `auth.trust_key` until the next release adds it here.
+pub const BUILT_IN_KEYS: &[(&str, &str, &str)] = &[("oR95jXw4Ju-fHYa0", "bqIcPUpQb-xfMZzArxz7GBgH0q8SMW6ZpM0_K8blQaU", "LHVB1QFPAe-DJ5KZSLhZGUHuEht9c_2tm24t3FyJJ4k")];
 
 /// One ES256 public key.
 #[derive(Clone, Debug, PartialEq, Eq)]

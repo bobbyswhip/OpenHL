@@ -9,7 +9,8 @@
 //! - **Base loop** (the set's initial state) + **random idle layers** every few seconds.
 //! - **Proximity** (Horklump, toadstools): HL's Proximity start -> loop while a player's within
 //!   [`NEAR_M`], end when they leave; the Wwise `horklump_cower_Play` as it starts.
-//! - **Collect**: when a node starts regrowing for us the visual plays HL's Collect clip, then goes.
+//! - **Collect**: when a node starts regrowing for us the visual plays HL's Collect clip as the
+//!   picker's hand reaches it ([`COLLECT_DELAY_S`]), then goes.
 //! - **Proxy swap**: for the kinds whose proxy is a copy of the animated mesh (leech, toadstools) the
 //!   tier instance is hidden while the living one stands there ([`ProxyHide`], read by `ui::hide_regrowing`).
 //!
@@ -38,6 +39,12 @@ const MAX_VISUALS: usize = 14;
 /// Scans per second (and new visuals per scan).
 const SCAN_S: f32 = 0.25;
 const SPAWNS_PER_SCAN: usize = 2;
+/// A picked node's Collect clip waits this long (s), so it leaves as the picker's hand reaches it
+/// (the bend-down `interact_harvest` touches the ground ~0.8 s in); started at once it was gone
+/// before the hand got there (trailer8).
+const COLLECT_DELAY_S: f32 = 0.7;
+/// How long the Collect clip plays before the visual is dropped (s).
+const COLLECT_S: f32 = 1.6;
 
 /// One kind of living forageable.
 struct Art {
@@ -162,8 +169,15 @@ struct ForageVisual {
     seed: u32,
     next_idle: f32,
     near: bool,
-    /// Collect clip playing; despawn at this time.
+    /// Picked: despawn at this time.
     leaving_at: Option<f32>,
+    /// Picked: HL's Collect clip starts at this time ([`COLLECT_DELAY_S`]).
+    collect_at: Option<f32>,
+}
+
+/// When a node picked at `now` starts its Collect clip and when its visual goes.
+fn collect_times(now: f32) -> (f32, f32) {
+    (now + COLLECT_DELAY_S, now + COLLECT_DELAY_S + COLLECT_S)
 }
 
 pub struct LivingForagePlugin;
@@ -242,9 +256,11 @@ fn scan(
             continue;
         }
         if by_id.get(&v.node).is_some_and(|n| !view.node_ready(n, now)) {
-            // Picked (by us, or picked clean for everyone): HL's Collect clip, then it's gone.
-            o.play = Some("collect".into());
-            v.leaving_at = Some(now + 1.6);
+            // Picked (by us, or picked clean for everyone): HL's Collect clip as the hand reaches it
+            // (`animate`), then it's gone.
+            let (start, leave) = collect_times(now);
+            v.collect_at = Some(start);
+            v.leaving_at = Some(leave);
             have.insert(v.node);
             continue;
         }
@@ -274,7 +290,7 @@ fn scan(
         let (every_lo, every_hi) = art.idle_every;
         commands.spawn((
             Name::new(format!("ForageVisual {}", art.class)),
-            ForageVisual { node: n.id, art: ai, seed, next_idle: now + every_lo + unit(seed, 2) * (every_hi - every_lo), near: false, leaving_at: None },
+            ForageVisual { node: n.id, art: ai, seed, next_idle: now + every_lo + unit(seed, 2) * (every_hi - every_lo), near: false, leaving_at: None, collect_at: None },
             AnimSet::new(art.set),
             shared::Locomotion::IDLE,
             AnimOverlay::default(),
@@ -305,6 +321,10 @@ fn animate(
     let mut sfx = sfx;
     for (gt, mut v, mut o) in &mut visuals {
         if v.leaving_at.is_some() {
+            if v.collect_at.is_some_and(|t| now >= t) {
+                v.collect_at = None;
+                o.play = Some("collect".into());
+            }
             continue;
         }
         let art = &ARTS[v.art];
@@ -404,6 +424,15 @@ mod tests {
         IntoSystem::into_system(scan).initialize(&mut world);
         IntoSystem::into_system(animate).initialize(&mut world);
         IntoSystem::into_system(lacewing_hosts).initialize(&mut world);
+    }
+
+    /// trailer8: a picked toadstool leapt away the moment the pick was granted, before the bend-down
+    /// hand reached it. Its Collect clip now starts as the hand gets there and plays out before it goes.
+    #[test]
+    fn collect_waits_for_the_hand() {
+        let (start, leave) = collect_times(10.0);
+        assert!((start - 10.0 - COLLECT_DELAY_S).abs() < 1e-5 && (0.5..1.0).contains(&COLLECT_DELAY_S));
+        assert!((leave - start - COLLECT_S).abs() < 1e-5);
     }
 
     #[test]
