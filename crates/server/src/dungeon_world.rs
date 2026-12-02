@@ -175,6 +175,8 @@ struct Chest {
     cache: bool,
     /// A boss cache: sealed until the boss has fallen this cycle.
     boss: bool,
+    /// A real container ([`is_container`]), the only kind that can be a boss cache.
+    container: bool,
     lock: Option<Option<u8>>,
     /// Who looted this stash this cycle: accounts (rc76), else characters (`PlayerId`; `OPENHL_DUNGEON_GOODS=0`).
     looted_by: HashSet<u64>,
@@ -577,8 +579,9 @@ fn parse_world(key: &str, dir: &Path, v: &Value, layer: u32, room: RoomId, band:
             }
             "chest" => {
                 let lock = shared::locks::initial_lock(o.get("params"));
-                let boss = boss_spots.iter().any(|b| b.distance(t.translation) <= BOSS_CACHE_M.get());
-                chests.push((Chest { id: id.to_owned(), pos: t.translation, cache: boss || lock.is_some(), boss, lock, looted_by: HashSet::new(), taken: false }, Net::default()));
+                let container = is_container(class);
+                let boss = container && boss_spots.iter().any(|b| b.distance(t.translation) <= BOSS_CACHE_M.get());
+                chests.push((Chest { id: id.to_owned(), pos: t.translation, cache: boss || lock.is_some(), boss, container, lock, looted_by: HashSet::new(), taken: false }, Net::default()));
             }
             _ => {}
         }
@@ -641,30 +644,62 @@ fn parse_world(key: &str, dir: &Path, v: &Value, layer: u32, room: RoomId, band:
         let kinds: Vec<String> = movers.iter().map(|(m, _)| format!("{:?} {} ({} switch(es), {} collider(s), {} level part(s), {} object(s))", m.def.kind, m.def.id, m.triggers.len().max(m.rings.len()), m.def.colliders.len(), m.def.level_parts.len(), m.def.objects.len())).collect();
         info!("dungeon {key}: {} mover(s): {}", movers.len(), kinds.join("; "));
     }
-    let guardian = if boss_spots.is_empty() { guard_nearest(&mut chests, guardian) } else { None };
+    let guardian = if boss_spots.is_empty() { guard_nearest(key, &mut chests, guardian) } else { None };
     // A boss with no chest within reach still guards one: the chest nearest it.
     if !chests.iter().any(|(c, _)| c.boss) {
-        guard_nearest(&mut chests, boss_spots.first().copied());
+        guard_nearest(key, &mut chests, boss_spots.first().copied());
     }
     DWorld { key: key.to_owned(), layer, room, band, doors, burnables, braziers, clusters, pieces, movers, moths, carrying: HashMap::new(), gates, chests, boss_spots, guardian, cycle: 0, opened_at: crate::store::now(), boss_down: false, occupants: 0, empty_since: None }
 }
 
 /// `dungeon.guardian_cache`: the chest nearest `spot` (the final volume of a dungeon with no boss) becomes its
-/// guardian's cache (a boss cache), however far it stands: every dungeon with a chest has one. Returns `spot` when
-/// one did.
-fn guard_nearest(chests: &mut [(Chest, Net)], spot: Option<Vec3>) -> Option<Vec3> {
+/// guardian's cache (a boss cache), however far it stands: every dungeon with a container has one. [`CACHE_AT`]
+/// names the chest where the nearest one stands badly. Returns `spot` when one did.
+fn guard_nearest(key: &str, chests: &mut [(Chest, Net)], spot: Option<Vec3>) -> Option<Vec3> {
     let spot = spot?;
-    let (c, _) = chests.iter_mut().min_by(|a, b| a.0.pos.distance_squared(spot).total_cmp(&b.0.pos.distance_squared(spot)))?;
-    c.cache = true;
-    c.boss = true;
+    let named = CACHE_AT.iter().find(|c| c.0 == key).map(|c| c.1);
+    let pick = match named.and_then(|id| chests.iter().position(|(c, _)| c.id == id)) {
+        Some(i) => &mut chests[i].0,
+        None => {
+            // A container, unless the nearest stands a whole wing away (Pensieve_Tomb_2's arena holds only statues).
+            let near = |only: bool| chests.iter().enumerate().filter(|(_, (c, _))| c.container || !only).min_by(|a, b| a.1.0.pos.distance_squared(spot).total_cmp(&b.1.0.pos.distance_squared(spot))).map(|(i, (c, _))| (i, c.pos.distance(spot)));
+            let i = near(true).filter(|(_, d)| *d <= CACHE_FAR_M).or_else(|| near(false))?.0;
+            &mut chests[i].0
+        }
+    };
+    pick.cache = true;
+    pick.boss = true;
     Some(spot)
+}
+
+/// Beyond this from the fight (m) a container is no longer its cache: the nearest stash of any kind is.
+const CACHE_FAR_M: f32 = 150.0;
+
+/// Guardian's caches placed by hand where the nearest-chest rule lands badly: (world key, chest id, the centre of the
+/// volume that guards it, when that is not the final volume).
+const CACHE_AT: &[(&str, &str, Option<Vec3>)] = &[
+    // The final volume is two snipers; the Accromantula's arena is the fight. Its medium chest, ~27 m from the arena.
+    ("Cav_Dungeon_03", "Sub_Cav_Dungeon_03_Tech:BP_M_Container_0", Some(Vec3::new(22.12, -0.42, 61.03))),
+    // The nearest chest to the final fight (63 m) is nearer the arrival (58 m); this one is 69 m from the fight, 101 m in.
+    ("Castle_Dungeon_19", "Sub_Castle_Dungeon_19_Tech:BP_M_Container2_5", None),
+];
+
+/// [`CACHE_AT`]: the volume guarding `key`'s cache, when it is not the final volume.
+fn guardian_override(key: &str) -> Option<Vec3> {
+    CACHE_AT.iter().find(|c| c.0 == key).and_then(|c| c.2)
+}
+
+/// A real container (HL's chests and bags). Every actor with a loot drop is exported as a "chest": also corpses, egg
+/// sacs, Moonstone nodes and Tomb Protector statues, which stay plain stashes and never become a boss cache.
+fn is_container(class: &str) -> bool {
+    (class.contains("Container") || class.contains("Chest")) && !class.contains("Corpse")
 }
 
 /// The econ sim and tests: a dungeon world with only chests, `(id, position, cache)`.
 #[cfg(test)]
 pub(crate) fn test_world(key: &str, band: u8, chests: &[(&str, Vec3, bool)]) -> DWorld {
     let room: RoomId = serde_json::from_str("0").expect("room id");
-    let chests = chests.iter().map(|(id, pos, cache)| (Chest { id: (*id).to_owned(), pos: *pos, cache: *cache, boss: false, lock: None, looted_by: HashSet::new(), taken: false }, Net::default())).collect();
+    let chests = chests.iter().map(|(id, pos, cache)| (Chest { id: (*id).to_owned(), pos: *pos, cache: *cache, boss: false, container: true, lock: None, looted_by: HashSet::new(), taken: false }, Net::default())).collect();
     DWorld {
         key: key.to_owned(),
         layer: 0,
@@ -743,7 +778,7 @@ fn load_worlds(
         let room = rooms.room(key, &mut alloc);
         let band = dw.cfg.band_of(key);
         let bosses = enemies.as_ref().map(|e| e.boss_spots(key)).unwrap_or_default();
-        let guardian = enemies.as_ref().filter(|_| bosses.is_empty() && dungeon_loot::GUARDIAN_CACHE.get()).and_then(|e| e.guardian_spot(key, instances.arrival_of(key)));
+        let guardian = enemies.as_ref().filter(|_| bosses.is_empty() && dungeon_loot::GUARDIAN_CACHE.get()).and_then(|e| e.guardian_spot(key, instances.arrival_of(key))).map(|g| guardian_override(key).unwrap_or(g));
         let v = crate::objcache::get(dir);
         let key = key.to_owned();
         let (k, dir) = (key.clone(), dir.to_owned());
@@ -2263,6 +2298,36 @@ mod tests {
         w.reset();
         assert!(!w.boss_down && w.guardian == Some(spot), "a new cycle seals it again");
         assert!(!guardian_opens(&mut b, |_, _| true), "a boss's dungeon opens on the boss, not the room");
+    }
+
+    /// Cachecheck: Pensieve_Tomb_2's boss caches were Tomb Protector statues and Cav_Dungeon_05's corpses and Moonstone
+    /// nodes (every loot-drop actor is exported as a "chest"); Cav_Dungeon_03's cache followed two snipers, not the
+    /// Accromantula's arena, and Castle_Dungeon_19's stood nearer the arrival than the fight.
+    #[test]
+    fn only_containers_are_caches_and_some_are_placed_by_hand() {
+        let obj = |id: &str, class: &str, x: f32| serde_json::json!({"id": id, "family": "chest", "class": class, "t": [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]});
+        let named = "Sub_Cav_Dungeon_03_Tech:BP_M_Container_0";
+        let v = serde_json::json!({"objects": [
+            obj("L:Statue", "BP_TombProtector_C", 100.0), obj("L:Corpse", "BP_Corpse_Container_WebbedBody_A_C", 101.0),
+            obj("L:Ore", "BP_Moonstone_L_C", 99.0), obj("L:Bag", "BP_S_BagContainer_C", 130.0), obj(named, "BP_M_Container_C", 400.0)
+        ]});
+        let room = || RoomAllocator::default().allocate();
+        let spot = Vec3::new(100.0, 0.0, 0.0);
+        let caches = |w: &DWorld| w.chests.iter().filter(|c| c.0.boss).map(|c| c.0.id.clone()).collect::<Vec<_>>();
+        let b = parse_world("Pensieve_Tomb_2", Path::new("."), &v, 2, room(), 5, vec![spot], None);
+        assert_eq!(caches(&b), ["L:Bag"], "a boss among a statue, a corpse and an ore node guards the nearest container");
+        assert!(b.chests.iter().filter(|c| c.0.id != "L:Bag").all(|c| !c.0.cache), "the others stay stashes");
+        let w = parse_world("Cav_Dungeon_05", Path::new("."), &v, 2, room(), 2, vec![], Some(spot));
+        assert_eq!((caches(&w), w.guardian), (vec!["L:Bag".to_owned()], Some(spot)));
+        let c = parse_world("Cav_Dungeon_03", Path::new("."), &v, 2, room(), 1, vec![], Some(spot));
+        assert_eq!(caches(&c), [named], "the hand-placed chest, however far");
+        let far = parse_world("Pensieve_Tomb_2", Path::new("."), &v, 2, room(), 5, vec![Vec3::new(-400.0, 0.0, 0.0)], None);
+        assert_eq!(caches(&far), ["L:Ore"], "no container within reach of the fight: the nearest stash");
+        assert_eq!(guardian_override("Cav_Dungeon_03"), Some(Vec3::new(22.12, -0.42, 61.03)));
+        assert_eq!((guardian_override("Castle_Dungeon_19"), guardian_override("Cav_Dungeon_05")), (None, None));
+        assert!(CACHE_AT.iter().any(|c| c.0 == "Castle_Dungeon_19"));
+        assert!(["BP_M_Container_C", "BP_S_Container_C", "BP_S_BagContainer_C", "BP_M_ContainerBlue_C", "BP_M_TreasureChest_C", "BP_Chest_C"].iter().all(|c| is_container(c)));
+        assert!(["BP_SpiderEggs_C", "BP_Moonstone_L_C", "BP_TombProtector_Grunt_Melee_C", "BP_Corpse_Container_Inferi_A_C", "BP_Troll_Crate_C", ""].iter().all(|c| !is_container(c)));
     }
 
     /// Loopcheck 2 (GobMine_Dungeon_07): both chieftains fell together and everyone heard "GoblinChieftain has fallen"

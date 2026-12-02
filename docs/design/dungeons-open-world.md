@@ -227,7 +227,11 @@ HL's chests roll HL's single-player tables. Ours (`dungeon_loot.rs`) tie to prog
   one the same way), a boss cache sealed until every
   volume at that spot is cleared this cycle and no group within `dungeon.boss_cache_m` has a body still fighting (an idle
   straggler does not hold it shut)
-  (`dungeon.guardian_cache`). A boss or guardian cache holds a Felix Felicis
+  (`dungeon.guardian_cache`). Only real containers (chests and bags) become boss caches: the export calls every
+  loot-drop actor a chest, so corpses, egg sacs, Moonstone nodes and Tomb Protector statues stay stashes.
+  Where no container stands within 150 m of the fight (Pensieve_Tomb_2), the nearest stash is the cache instead.
+  `CACHE_AT` in dungeon_world.rs places Cav_Dungeon_03's cache by the Accromantula's arena (guarded by its volume, not
+  the two snipers farthest in) and Castle_Dungeon_19's past the fight rather than near the arrival. A boss or guardian cache holds a Felix Felicis
   with `dungeon.boss_felix_chance` (0.05), at most one a day per account (tally `dfelix`). A chest the many-chest
   share (`dungeon.run_chests`) and the purse rules leave empty holds one unit of its band's commonest material
   (`dungeon.never_empty`; Sanctum_Dungeon_Cavern2 opened 58 of 114 empty). No gold changes.
