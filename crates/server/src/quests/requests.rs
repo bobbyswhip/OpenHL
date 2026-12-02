@@ -36,10 +36,11 @@ pub struct Request {
     /// HL location handed in at, and how players name it.
     pub place: &'static str,
     pub room: &'static str,
-    /// HL item, units, and how players name them.
+    /// HL item (named by `model::item_label`, as everywhere), units, and where it comes from, in a few words (the game
+    /// DB's drops, plants and beasts; the economy design's sources).
     pub item: &'static str,
     pub qty: u32,
-    pub what: &'static str,
+    pub from: &'static str,
     pub year: u8,
     /// Hand-written Galleons, as the generic dailies beside them (scaled by `quests.repeat_gold_scale`).
     pub gold: u32,
@@ -47,27 +48,41 @@ pub struct Request {
     pub desc: &'static str,
 }
 
-const fn r(id: &'static str, giver: &'static str, place: &'static str, room: &'static str, item: &'static str, qty: u32, what: &'static str, year: u8, gold: u32, title: &'static str, desc: &'static str) -> Request {
-    Request { id, giver, place, room, item, qty, what, year, gold, title, desc }
+const fn r(id: &'static str, giver: &'static str, place: &'static str, room: &'static str, item: &'static str, qty: u32, from: &'static str, year: u8, gold: u32, title: &'static str, desc: &'static str) -> Request {
+    Request { id, giver, place, room, item, qty, from, year, gold, title, desc }
 }
 
 /// The requests (gathering, growing, brewing, beast-keeping, combat drops).
 pub const REQUESTS: &[Request] = &[
-    r("req_nurse_wiggenweld", "Nurse Blainey", "HOG_HospitalWing", "the Hospital Wing", "WoundCleaning", 2, "Wiggenweld Potions", 1, 20, "Beds Full Again", "A bad week for falls from brooms. Nurse Blainey is short of Wiggenweld."),
-    r("req_nurse_dittany", "Nurse Blainey", "HOG_HospitalWing", "the Hospital Wing", "Dittany_Byproduct", 3, "Dittany leaves", 1, 20, "A Jar of Dittany", "Nothing closes a cut like fresh Dittany, and the Hospital Wing's jar is nearly empty."),
-    r("req_sharp_fangs", "Professor Sharp", "HOG_Class_Potions", "the Potions classroom", "Spider_Fang", 3, "spider fangs", 1, 20, "Fangs for the Cupboard", "Professor Sharp wants spider fangs for his Maxima class. He would rather not fetch them himself."),
-    r("req_sharp_leeches", "Professor Sharp", "HOG_Class_Potions", "the Potions classroom", "LeechJuice", 3, "Leech Juice", 1, 20, "By the Bucket", "The Potions classroom gets through Leech Juice faster than anyone can squeeze it."),
-    r("req_garlick_mallowsweet", "Professor Garlick", "HOG_Greenhouses", "the Greenhouses", "Mallowsweet_Byproduct", 3, "Mallowsweet", 1, 20, "A New Bed of Mallowsweet", "Professor Garlick is starting a fresh bed and needs cuttings. Grown or picked, she doesn't mind."),
-    r("req_ronen_moonstone", "Professor Ronen", "HOG_Class_Charms", "the Charms classroom", "Moonstone", 5, "Moonstone", 1, 20, "Chalk for the Board", "Professor Ronen grinds Moonstone into the chalk he enchants for his demonstrations."),
-    r("req_kitchens_shrivelfig", "The house-elves", "HOG_Kitchens", "the Kitchens", "Shrivelfig_Byproduct", 2, "Shrivelfigs", 2, 20, "Pudding for the Great Hall", "The house-elves have promised fig pudding at dinner and have run out of figs."),
-    r("req_howin_puffskein", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Puffskein_Byproduct", 2, "Puffskein fluff", 3, 20, "Soft Nests", "Professor Howin lines her nesting boxes with Puffskein fluff."),
-    r("req_howin_mooncalf", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Mooncalf_Byproduct", 2, "Mooncalf fur", 3, 20, "Blankets for the Young", "The youngest beasts in the pens sleep under Mooncalf fur. Professor Howin needs more."),
-    r("req_hecat_mucus", "Professor Hecat", "HOG_Class_DADA", "the Defence classroom", "TrollMucus", 2, "Troll Mucus", 3, 25, "Know Your Troll", "Professor Hecat teaches trolls next week and wants real specimens, not pictures."),
+    r("req_nurse_wiggenweld", "Nurse Blainey", "HOG_HospitalWing", "the Hospital Wing", "WoundCleaning", 2, "brewed at a potion station", 1, 20, "Beds Full Again", "A bad week for falls from brooms. Nurse Blainey is short of Wiggenweld."),
+    r("req_nurse_dittany", "Nurse Blainey", "HOG_HospitalWing", "the Hospital Wing", "Dittany_Byproduct", 3, "grown or picked wild", 1, 20, "A Jar of Dittany", "Nothing closes a cut like fresh Dittany, and the Hospital Wing's jar is nearly empty."),
+    r("req_sharp_fangs", "Professor Sharp", "HOG_Class_Potions", "the Potions classroom", "Spider_Fang", 3, "dropped by spiders", 1, 20, "Fangs for the Cupboard", "Professor Sharp wants spider fangs for his Maxima class. He would rather not fetch them himself."),
+    r("req_sharp_leeches", "Professor Sharp", "HOG_Class_Potions", "the Potions classroom", "LeechJuice", 3, "gathered in the wild", 1, 20, "By the Bucket", "The Potions classroom gets through Leech Juice faster than anyone can squeeze it."),
+    r("req_garlick_mallowsweet", "Professor Garlick", "HOG_Greenhouses", "the Greenhouses", "Mallowsweet_Byproduct", 3, "grown or picked wild", 1, 20, "A New Bed of Mallowsweet", "Professor Garlick is starting a fresh bed and needs cuttings. Grown or picked, she doesn't mind."),
+    r("req_ronen_moonstone", "Professor Ronen", "HOG_Class_Charms", "the Charms classroom", "Moonstone", 5, "mined from Moonstone rocks", 1, 20, "Chalk for the Board", "Professor Ronen grinds Moonstone into the chalk he enchants for his demonstrations."),
+    r("req_kitchens_shrivelfig", "The house-elves", "HOG_Kitchens", "the Kitchens", "Shrivelfig_Byproduct", 2, "grown in a medium pot", 2, 20, "Pudding for the Great Hall", "The house-elves have promised fig pudding at dinner and have run out of figs."),
+    r("req_howin_puffskein", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Puffskein_Byproduct", 2, "from a kept Puffskein", 3, 20, "Soft Nests", "Professor Howin lines her nesting boxes with Puffskein fluff."),
+    r("req_howin_mooncalf", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Mooncalf_Byproduct", 2, "from a kept Mooncalf", 3, 20, "Blankets for the Young", "The youngest beasts in the pens sleep under Mooncalf fur. Professor Howin needs more."),
+    r("req_hecat_mucus", "Professor Hecat", "HOG_Class_DADA", "the Defence classroom", "TrollMucus", 2, "dropped by trolls", 3, 25, "Know Your Troll", "Professor Hecat teaches trolls next week and wants real specimens, not pictures."),
 ];
 
 /// The request named `id`.
 pub fn row(id: &str) -> Option<&'static Request> {
     REQUESTS.iter().find(|r| r.id == id)
+}
+
+/// The request's one line: what (the item's one name), how many, where it comes from, where it goes.
+pub fn objective_text(r: &Request) -> String {
+    format!("Bring {} {}, {}, to {} (/deliver)", r.qty, super::model::item_label(r.item), r.from, r.room)
+}
+
+/// The requests' lines again (HL's item names arrived after the catalog was built).
+pub fn relabel(cat: &mut Catalog) {
+    for d in &mut cat.quests {
+        if let (Some(r), Some(o)) = (row(&d.id), d.objectives.first_mut()) {
+            o.text = Txt::en(objective_text(r));
+        }
+    }
 }
 
 /// The requests as daily tasks, for the places this world has.
@@ -81,7 +96,7 @@ pub fn defs(f: &WorldFacts) -> Vec<QuestDef> {
             q.min_year = r.year;
             q.auto = true;
             q.repeat = Repeat::Daily;
-            q.objectives = vec![ObjDef::new(Matcher::HandIn { item: r.item.into(), place: r.place.into() }, r.qty, format!("Bring {} {} to {} (/deliver)", r.qty, r.what, r.room)).at(f.places.get(r.place).copied())];
+            q.objectives = vec![ObjDef::new(Matcher::HandIn { item: r.item.into(), place: r.place.into() }, r.qty, objective_text(r)).at(f.places.get(r.place).copied())];
             q.rewards = vec![Reward::Gold(r.gold)];
             q
         })
@@ -119,7 +134,7 @@ pub fn claims(cat: &Catalog, book: &Book, inst: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
     /// Hand `units` of `item` in at `place`.
-    Take { inst: String, item: String, place: String, units: u32, left: u32, what: &'static str },
+    Take { inst: String, item: String, place: String, units: u32, left: u32, what: String },
     /// Nothing handed in; tell the student why.
     Refuse(String),
     /// Not a request here: the shops' `/deliver` takes it.
@@ -135,12 +150,12 @@ pub fn plan(cat: &Catalog, book: &Book, inst: &str, carried: impl Fn(&str) -> u3
     let at: Vec<&Open> = mine.iter().filter(|o| here(o.place)).collect();
     if let Some(o) = at.iter().find(|o| carried(o.item) > 0) {
         let units = carried(o.item).min(o.left);
-        return Plan::Take { inst: o.inst.to_owned(), item: o.item.to_owned(), place: o.place.to_owned(), units, left: o.left - units, what: o.row.what };
+        return Plan::Take { inst: o.inst.to_owned(), item: o.item.to_owned(), place: o.place.to_owned(), units, left: o.left - units, what: super::model::item_label(o.item) };
     }
     match at.first() {
-        Some(o) => Plan::Refuse(format!("You carry no {} for this request.", o.row.what)),
+        Some(o) => Plan::Refuse(format!("You carry no {} for this request.", super::model::item_label(o.row.item))),
         None if inst.is_empty() => Plan::Pass,
-        None => Plan::Refuse(format!("Bring the {} to {}.", first.row.what, first.row.room)),
+        None => Plan::Refuse(format!("Bring the {} to {}.", super::model::item_label(first.row.item), first.row.room)),
     }
 }
 
@@ -232,7 +247,7 @@ pub fn hand_in(
             tx.send::<ReliableChannel>(inv.sync());
         }
         info!("quests: {who} handed in {units} x {item} at {place} for {inst} ({left} left)");
-        tell(&mut fx, handed_text(units, left, what));
+        tell(&mut fx, handed_text(units, left, &what));
         let year = student.as_deref().filter(|s| s.loaded).map_or(1, |s| s.year);
         let ctx = Ctx { year, now: crate::store::now(), character: qs.ids.map_or(e.to_bits() as i64, |i| i.1), own_room: None, dungeon: None };
         let outcomes = qs.book.apply(cat, &ctx, &Ev::HandIn { item, qty: units, place });
@@ -289,6 +304,30 @@ mod tests {
         f.places.remove("HOG_Kitchens");
         let (cat, _) = content::build(None, &f);
         assert!(cat.quest("req_kitchens_shrivelfig").is_none() && !cat.daily_pool.iter().any(|i| i == "req_kitchens_shrivelfig"));
+    }
+
+    /// Loopcheck: a request pays less than its goods cost in a shop (intended: requests are for gathered goods), so
+    /// its line says where the goods come from, and names the item as the board and the hints do (`item_label`).
+    #[test]
+    fn a_request_says_where_its_goods_come_from() {
+        let (cat, _) = content::build(None, &facts());
+        let line = |id: &str| cat.quest(id).unwrap().objectives[0].text.en.clone();
+        assert_eq!(line("req_sharp_fangs"), "Bring 3 Spider Fang, dropped by spiders, to the Potions classroom (/deliver)");
+        assert_eq!(line("req_hecat_mucus"), "Bring 2 Troll Mucus, dropped by trolls, to the Defence classroom (/deliver)");
+        for r in REQUESTS {
+            assert!(!r.from.is_empty() && r.from.split_whitespace().count() <= 5, "{}: a few words", r.id);
+            assert!(line(r.id).contains(&crate::quests::model::item_label(r.item)), "{}: the one name", r.id);
+        }
+        // Relabelling (HL's names arrive later) rewrites only the request lines, the same way.
+        let mut c2 = cat.clone();
+        for d in &mut c2.quests {
+            for o in &mut d.objectives {
+                o.text = Txt::en("stale");
+            }
+        }
+        relabel(&mut c2);
+        assert_eq!(c2.quest("req_sharp_fangs").unwrap().objectives[0].text.en, line("req_sharp_fangs"));
+        assert!(c2.quests.iter().filter(|d| row(&d.id).is_none()).flat_map(|d| &d.objectives).all(|o| o.text.en == "stale"));
     }
 
     /// At most `quests.daily_requests` of a day's tasks are requests, never fitting a Year above the student's; the
@@ -380,8 +419,8 @@ mod tests {
         let at_potions = |p: &str| p == "HOG_Class_Potions";
         assert!(claims(&cat, &book, "") && claims(&cat, &book, "req_sharp_fangs@d1") && !claims(&cat, &book, "commission_3@d1"));
         assert_eq!(plan(&cat, &book, "", |_| 0, |_| false), Plan::Pass, "elsewhere, a plain /deliver is the shops'");
-        assert_eq!(plan(&cat, &book, "req_sharp_fangs@d1", |_| 9, |_| false), Plan::Refuse("Bring the spider fangs to the Potions classroom.".into()));
-        assert_eq!(plan(&cat, &book, "", |_| 0, at_potions), Plan::Refuse("You carry no spider fangs for this request.".into()));
+        assert_eq!(plan(&cat, &book, "req_sharp_fangs@d1", |_| 9, |_| false), Plan::Refuse("Bring the Spider Fang to the Potions classroom.".into()));
+        assert_eq!(plan(&cat, &book, "", |_| 0, at_potions), Plan::Refuse("You carry no Spider Fang for this request.".into()));
         let mut bag = crate::inventory::Inventory::default();
         bag.add("Spider_Fang", 2);
         let mut completed = 0;

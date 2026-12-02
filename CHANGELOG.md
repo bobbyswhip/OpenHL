@@ -17,6 +17,7 @@ topic tags) is described in `site/README.md`.
 - [economy] Castle requests: one of your daily tasks can be a request from a member of staff, such as Wiggenweld for Nurse Blainey, spider fangs for Professor Sharp or Mallowsweet for Professor Garlick. Bring the goods to their room and `/deliver`; they are used up. It pays what any daily task pays, once per account per day (`quests.daily_requests`).
 - [economy] Hamlet orders: each hamlet shopkeeper posts an order a day for something nobody near that hamlet makes, and a second on some market-event days, paid from the same daily commission budget (Hogsmeade orders give up spare units to make room; none is dropped). The board names the shopkeeper and hamlet and marks the way; Years 1 and 2 can deliver there on weekdays (`economy.hamlet_orders`, `economy.hamlet_share`).
 - [school] A house that finishes its term's project keeps a perk until the term ends: Greenhouses, its pots grow 10 % faster; Potions Classroom, its brews finish 10 % sooner; Hospital Wing, a hurt member who comes to the Hospital Wing is given a Wiggenweld, drunk on the spot, once per account per day. The news names the perk and the project screen shows it. No perk gives gold or anything to sell (`school.perk_grow_cut`, `school.perk_brew_cut`, `school.perk_nurse`).
+- [dungeons] A dungeon without a boss has a guardian's cache: the chest nearest its last room stays sealed until that room's enemies are beaten, then the first to open it takes a cache's roll. A boss or guardian cache rarely holds a Felix Felicis, at most one a day per account (`dungeon.guardian_cache`, `dungeon.boss_felix_chance`).
 - [economy] Rounds at the Three Broomsticks: `/round` at the bar shows the price for everyone within 10 m (4 g a head, at most 8 heads paid for), `/round confirm` buys it. Everyone there is Well Fed until the next meal, as if they had eaten in the Great Hall; the gold leaves the game (`sinks.round_*`).
 
 ### Changed
@@ -27,15 +28,18 @@ topic tags) is described in `site/README.md`.
 - [beasts] Brood and Peck and Spintwitches post commissions for Puffskein, Kneazle, Fwooper and Jobberknoll by-products. The Magic Neep and Dogweed and Deathcap ask for fewer plants to make room, so the board pays out the same gold as before.
 - [beasts] Beasts eat Mallowsweet first. Penny's Creature Feed costs 10 g (was 2 g) and she sells each account 10 a day, so keepers buy their feed from growers. Feed you already carry still works.
 - [beasts] The Dung Composter works in the open world while the Room of Requirement is closed: `/room conjure composter` (50 Moonstone), then `/room run composter` turns a collection's dung into Fertiliser for your pots or a grower's.
-- [dungeons] Dungeon chests hold brewing ingredients instead of finished potions: Leech Juice, Ashwinder Eggs, Fluxweed, Dugbog Pellets, Lacewing Flies, Horklump Juice and Dittany, worth about what the potions were. Tier 1 chests still hold Wiggenweld, and Felix Felicis no longer drops anywhere.
+- [dungeons] Dungeon chests hold brewing ingredients instead of finished potions: Leech Juice, Ashwinder Eggs, Fluxweed, Dugbog Pellets, Lacewing Flies, Horklump Juice and Dittany, worth about what the potions were. Tier 1 chests still hold Wiggenweld, and Felix Felicis is no longer in any chest's pool.
 - [trading] The trade window is one compact panel: your offer beside theirs, each under its player's name with every item's icon, name and count and the galleons, your bag next to it, and one button that accepts, counts down the 3-second freeze and then confirms. Each side shows when it has accepted or confirmed, refusals appear on the panel, and the HUD hides while it is open, as under the shop screen.
 - [trading] Pressing Confirm in the trade window before the offers have been frozen 3 seconds now says how long is left.
 - [trading] Galleons in a letter before 5 hours of play are refused with the time they unlock, like the trade window.
 - [trading] Paying Cash on Delivery also needs 5 hours of play, like every other way of sending galleons.
+- [quests] A castle request says where its goods come from, such as "Bring 3 Spider Fang, dropped by spiders, to the Potions classroom".
+- [economy] The commission board, the guide's hints and castle requests call every item by the name your bag shows, not a spelled-out id such as "Puffskein Byproduct".
 - [economy] The guide's money page lists collection gold and the trade-window rules, and the design docs now give the same dungeon gold, Market Day and exam enrolment rules as the game.
 
 ### Fixed
 
+- [dungeons] A chest never opens empty. In dungeons with many chests about half used to hold nothing; such a chest now holds one of its tier's common ingredients (Spider Fang, Troll Mucus or Stench of the Dead). No extra gold (`dungeon.never_empty`).
 - [npcs] Other players no longer stare into your camera. They look at the player they face in a trade, a talk or a duel, glance briefly at people passing by, and otherwise look where they walk. NPCs glance at a passing player for 2 seconds at most, and no more than two of them at once.
 - [combat] Levioso no longer lifts a troll into the air, where it kept walking. A troll, an acromantula or the tomb protector boss is too big to lift and is dazed on its feet instead.
 - [economy] `/deliver` away from every shop on the board says commissions go to the shop that posted them, instead of "Nothing you carry is wanted at this shop today".

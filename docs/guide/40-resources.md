@@ -51,7 +51,7 @@ Shared nodes regrow one unit every 15 minutes (ingredients), 30 minutes (Moonsto
 | Thunderbrew | a lightning storm around you (8 m, a strike every 1.5 s) |
 | Felix Felicis | one extra unit from every harvest while it lasts |
 
-Wiggenweld needs Horklump Juice and Dittany, both found around the castle. Felix Felicis needs Lacewing Flies and Fluxweed, but its recipe comes only from an O in N.E.W.T. Potions.
+Wiggenweld needs Horklump Juice and Dittany, both found around the castle. Felix Felicis needs Lacewing Flies and Fluxweed, but its recipe comes only from an O in N.E.W.T. Potions; a boss cache rarely holds a bottle.
 
 Combat plants are thrown: Mandrake stuns everything near you; Chomping Cabbage and Venomous Tentacula keep attacking enemies where they land.
 
@@ -114,8 +114,8 @@ Find a beast den, then hold your Nab-Sack on a beast in range until the capture 
 
 | Source | What |
 |---|---|
-| Dungeon chests | materials and brewing ingredients, gear by the dungeon's danger tier, a little gold; Tier 1 chests also hold Wiggenweld |
-| Boss caches | one tier better |
+| Dungeon chests | materials and brewing ingredients, gear by the dungeon's danger tier, a little gold; Tier 1 chests also hold Wiggenweld; never empty |
+| Boss caches | one tier better, sealed until the boss (or, with no boss, the last room) is beaten; rarely a Felix Felicis, one a day per account |
 | Enemies | their drops (fangs, pellets, hides…), sometimes gear |
 | Overland chests | gear once per character, coin once per account |
 | Gladrags Wizardwear and other gear shops | Basic to Epic gear (no Legendary) |

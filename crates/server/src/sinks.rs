@@ -949,6 +949,50 @@ mod tests {
         assert_eq!(money(&app), 50);
     }
 
+    /// `sinks.round_max_heads` through the system with a crowd past it (live runs had at most 3): nine at the bar pay
+    /// for eight, the ninth on the house and Well Fed like the rest, as the quote says.
+    #[test]
+    fn a_round_past_the_head_cap_charges_the_cap() {
+        if !round_enabled() {
+            return;
+        }
+        use crate::school::{SchoolData, Student, data::MealDef};
+        let cap = ROUND_MAX_HEADS.get();
+        assert_eq!(cap, 8, "the default");
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .add_plugins(SinksPlugin)
+            .init_resource::<RoundLines>()
+            .insert_resource(SchoolData { meals: vec![MealDef { name: "Breakfast".into(), start: 720, end: 955, days: 0x7f }], ..Default::default() })
+            .insert_resource(crate::clock::GameClock { day: 1, minutes: 12.0 * 60.0, scale: 0.5, days: 0 });
+        let float = Vec3::Y * shared::movement::FLOAT_HEIGHT;
+        let bar = Vec3::new(100.0, 0.0, 100.0);
+        app.world_mut().spawn((shared::net::Npc { character: ROUND_KEEPER.get(), activity: "HM_ThreeBroomsVendorHours".into(), kind: shared::ambient::NpcKind::Vendor, task: shared::ambient::NpcTask::Idle, look: None }, Position(bar + float)));
+        let mut crowd = vec![];
+        for i in 0..=cap {
+            let link = app.world_mut().spawn_empty().id();
+            let mut st = Student::new(House::Hufflepuff, true, None);
+            st.loaded = true;
+            let inv = Inventory { money: 100, ..Default::default() };
+            let sp = ServerPlayer { link, peer: lightyear::prelude::PeerId::Netcode(1 + i as u64), placed: true, spawned_at: 0.0, cell: None };
+            let at = bar + Vec3::new(1.0 + (i % 3) as f32, 0.0, (i / 3) as f32);
+            let e = app.world_mut().spawn((PlayerName(format!("P{i}")), sp, Position(at + float), PlayerWorld::Overland, inv, st)).id();
+            app.world_mut().entity_mut(link).insert(ClientInfo { player: Some(e), ..Default::default() });
+            crowd.push((e, link));
+        }
+        assert_eq!(crowd.len() as u32, cap + 1, "nine heads");
+        let (buyer, link) = crowd[0];
+        for line in ["/round", "/round confirm"] {
+            app.world_mut().resource_mut::<RoundLines>().0.push((link, line.to_owned()));
+            app.update();
+        }
+        let p = ROUND_PRICE.get();
+        assert_eq!(app.world().get::<Inventory>(buyer).unwrap().money, 100 - cap * p, "eight paid for, not nine");
+        assert!(crowd[1..].iter().all(|(e, _)| app.world().get::<Inventory>(*e).unwrap().money == 100), "nobody else pays");
+        let fed: Vec<i64> = crowd.iter().map(|(e, _)| app.world().get::<Student>(*e).unwrap().well_fed_until).collect();
+        assert!(fed.iter().all(|u| *u > 0 && *u == fed[0]), "all nine Well Fed alike, the ninth on the house: {fed:?}");
+    }
+
     /// The module's systems initialise in a World and load with no store.
     #[test]
     fn sinks_initialise() {

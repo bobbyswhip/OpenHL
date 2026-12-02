@@ -236,7 +236,30 @@ fn potion_labels() -> bool {
     *ON.get_or_init(|| shared::social::env_on("OPENHL_POTION_LABELS"))
 }
 
+/// HL's display names of non-gear items (its English string table, read at runtime from the install), once the
+/// quests plugin has read it: the names the client shows in the bag.
+static ITEM_NAMES: std::sync::OnceLock<std::collections::HashMap<String, String>> = std::sync::OnceLock::new();
+
+/// HL's names of the non-gear items among `ids` (the game DB's items) in `dict` (HL's string table).
+fn item_names<'a>(ids: impl Iterator<Item = &'a str>, dict: &std::collections::HashMap<String, String>) -> std::collections::HashMap<String, String> {
+    ids.filter(|id| shared::inventory::gear_slot_of_id(id).is_none()).filter_map(|id| Some((id.to_owned(), dict.get(id)?.trim().to_owned()))).filter(|(_, n)| !n.is_empty() && !n.contains('<')).collect()
+}
+
+/// Keeps HL's item names for the process (`ids`: the game DB's items; `dict`: HL's string table). Returns how many.
+pub fn set_item_names<'a>(ids: impl Iterator<Item = &'a str>, dict: &std::collections::HashMap<String, String>) -> usize {
+    let names = item_names(ids, dict);
+    let n = names.len();
+    let _ = ITEM_NAMES.set(names);
+    n
+}
+
+/// What players call item `id`, everywhere the server names one (the board, the guide's hints, requests, letters):
+/// HL's own name where the install gives one (as the bag shows it), else the rules below.
 pub fn item_label(id: &str) -> String {
+    item_label_in(ITEM_NAMES.get(), id)
+}
+
+fn item_label_in(names: Option<&std::collections::HashMap<String, String>>, id: &str) -> String {
     if id == shared::inventory::FLOO_POWDER_ID {
         return "Floo Powder".into();
     }
@@ -244,6 +267,9 @@ pub fn item_label(id: &str) -> String {
         && let Some(l) = crate::gear::label(id)
     {
         return l;
+    }
+    if let Some(n) = names.and_then(|m| m.get(id)) {
+        return n.clone();
     }
     // Lore-loop §3: HL's id for the Wiggenweld Potion (`school::lessons` maps the name the same way).
     if id == "WoundCleaning" {
@@ -937,6 +963,23 @@ mod tests {
         assert_eq!(item_label("Maxima_Exceptional"), "Exceptional Maxima Potion");
         assert_eq!(item_label("Mandrake_Byproduct"), "Mandrake Byproduct", "a plant keeps its by-product label");
         assert_eq!(item_label("Dittany_Byproduct"), "Dittany Byproduct");
+    }
+
+    /// Loopcheck: the board read "Puffskein Byproduct" and the guide "Brew it from Horklump Juice, Dittany Byproduct"
+    /// while the bag showed HL's own names. With the install's string table in, every server label is HL's name of the
+    /// item (the bag's); gear keeps its own names, and an item HL doesn't name keeps the rules.
+    #[test]
+    fn items_take_hl_names_from_the_install() {
+        let dict: std::collections::HashMap<String, String> =
+            [("Puffskein_Byproduct", " Fluff Name "), ("Dittany_Byproduct", "Leaf Name"), ("Back_001_Common", "A Robe"), ("Odd_Item", "<b>tagged</b>"), ("Not_In_Db", "Nope")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+        let ids = ["Puffskein_Byproduct", "Dittany_Byproduct", "Back_001_Common", "Odd_Item", "HorklumpJuice"];
+        let names = item_names(ids.into_iter(), &dict);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(item_label_in(Some(&names), "Puffskein_Byproduct"), "Fluff Name");
+        assert_eq!(item_label_in(Some(&names), "Dittany_Byproduct"), "Leaf Name");
+        assert_eq!(item_label_in(Some(&names), "HorklumpJuice"), "Horklump Juice", "not in HL's table: the rules");
+        assert_eq!(item_label_in(Some(&names), "WoundCleaning"), "Wiggenweld Potion");
+        assert_eq!(item_label_in(None, "Puffskein_Byproduct"), "Puffskein Byproduct", "no install: the split id");
     }
 
     #[test]

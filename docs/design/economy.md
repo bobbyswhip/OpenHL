@@ -137,7 +137,9 @@ the potion's dearer HL ingredients instead, at the same weight: Maxima → 2 Lee
 Focus → 3 Fluxweed or 5 Dugbog Pellets, Felix → 2 Fluxweed or 2 Lacewing Flies, Wiggenweld past Tier 1 → 2 Horklump
 Juice or 1 Dittany (`dungeon_loot::buff_ingredients`; no Spider Fang or Wolf hair, which every fight drops). A
 roll is worth what it was within 10 % at the scaled prices (T5 −1 %, the rest equal). Tier 1 keeps its Wiggenweld
-so a new student can heal. Gold is untouched.
+so a new student can heal. Gold is untouched. Since the loopcheck pass a boss or guardian cache (dungeons-open-world.md
+§5) holds a Felix Felicis with `dungeon.boss_felix_chance` 0.05, at most one a day per account; brewing (N.E.W.T.
+Potions O) stays its main source.
 
 ### 1.4 Sinks with lore
 

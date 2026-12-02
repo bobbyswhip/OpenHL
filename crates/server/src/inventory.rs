@@ -490,6 +490,11 @@ impl ItemCatalog {
         self.brew_base.len()
     }
 
+    /// Every `ItemDefinition` id (HL's item names are keyed by them: `quests::model::set_item_names`).
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.rows.keys().map(String::as_str)
+    }
+
     /// rc101: an Exceptional potion is its HL potion's row (type, prices): quality never pays more at a shop.
     fn row(&self, id: &str) -> Option<&ItemRow> {
         self.rows.get(shared::inventory::base_item(id))

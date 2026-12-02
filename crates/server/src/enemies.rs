@@ -1406,6 +1406,20 @@ impl Enemies {
         self.spawners.iter().filter(|s| s.boss && matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key)).map(|s| s.center).collect()
     }
 
+    /// `dungeon.guardian_cache`: where `world_key`'s final volume sits ([`final_volume`]: the one farthest from
+    /// `arrival`; `None` with a boss or no volumes). Its chest is the guardian's cache (`crate::dungeon_world`).
+    pub fn guardian_spot(&self, world_key: &str, arrival: Vec3) -> Option<Vec3> {
+        let vols: Vec<(usize, Vec3, bool)> =
+            self.spawners.iter().enumerate().filter(|(_, s)| matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key) && s.foe.is_none() && !s.champion && !s.members.is_empty()).map(|(i, s)| (i, s.center, s.boss)).collect();
+        final_volume(&vols, arrival).map(|i| self.spawners[i].center)
+    }
+
+    /// Every volume of `world_key` at `spot` (a final volume and its champion) is cleared.
+    pub fn cleared_at(&self, world_key: &str, spot: Vec3) -> bool {
+        let mut at = self.spawners.iter().filter(|s| matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key) && s.center.distance(spot) < 0.5).peekable();
+        at.peek().is_some() && at.all(|s| matches!(s.state, SpawnState::Cleared { .. }))
+    }
+
     /// rc102 (`crate::worldboss`): a world boss's fight grew to `party` (latecomers): its health scale × `hp_k` (the
     /// enrage line and the heal home follow) and its damage × `dmg_k`.
     pub fn rescale_world_boss(&mut self, brain: &mut EnemyBrain, party: u32, hp_k: f32, dmg_k: f32) {
@@ -5682,6 +5696,30 @@ mod ai_tests {
         assert_eq!(toughest(&[], |d| hp[d]), None);
         assert_eq!(champion_drops(&["Spider_Fang".into()], 3), vec!["Spider_Fang".to_owned(); 3]);
         assert!(champion_drops(&[], 3).is_empty(), "a goblin drops nothing, champion or not");
+    }
+
+    /// `dungeon.guardian_cache`: a bossless dungeon's guardian is its final volume (champions and other worlds left
+    /// out); it counts as beaten once every volume at that spot (its champion too) is cleared.
+    #[test]
+    fn the_final_volume_is_the_guardian() {
+        let at = |x: f32, world: &str, boss: bool, champion: bool| {
+            let mut s = one_volume("goblin", 1.0, true).spawners.remove(0);
+            (s.center, s.world, s.boss, s.champion) = (Vec3::new(x, 0.0, 0.0), PlayerWorld::Dungeon(world.into()), boss, champion);
+            s
+        };
+        let mut en = one_volume("goblin", 1.0, true);
+        en.spawners = vec![at(5.0, "d", false, false), at(60.0, "d", false, false), at(60.0, "d", false, true), at(90.0, "e", false, false)];
+        assert_eq!(en.guardian_spot("d", Vec3::ZERO), Some(Vec3::new(60.0, 0.0, 0.0)));
+        assert_eq!(en.guardian_spot("d", Vec3::new(70.0, 0.0, 0.0)), Some(Vec3::new(5.0, 0.0, 0.0)), "from the arrival");
+        assert_eq!(en.guardian_spot("x", Vec3::ZERO), None, "no volumes");
+        let spot = Vec3::new(60.0, 0.0, 0.0);
+        assert!(!en.cleared_at("d", spot), "dormant");
+        en.spawners[1].state = SpawnState::Cleared { until: 100.0 };
+        assert!(!en.cleared_at("d", spot), "its champion still stands");
+        en.spawners[2].state = SpawnState::Cleared { until: 100.0 };
+        assert!(en.cleared_at("d", spot) && !en.cleared_at("e", spot));
+        en.spawners.push(at(5.0, "d", true, false));
+        assert_eq!(en.guardian_spot("d", Vec3::ZERO), None, "a boss guards its own caches");
     }
 
     /// rc109: a body walking home from past its leash is not pulled back by a hit (it flipped Engage / Return every

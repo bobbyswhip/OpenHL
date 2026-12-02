@@ -39,7 +39,7 @@ keys = ["pvp.default"]
 | [crafts](crafts.md) | 16 |
 | [curfew](curfew.md) | 9 |
 | [doors](doors.md) | 3 |
-| [dungeon](dungeon.md) | 27 |
+| [dungeon](dungeon.md) | 30 |
 | [dungeons](dungeons.md) | 7 |
 | [economy](economy.md) | 60 |
 | [enemy](enemy.md) | 78 |

@@ -377,7 +377,7 @@ pub mod tuning {
         /// rc158: dungeon chests hold the finished potions players brew (Maxima, Edurus, Focus, Felix Felicis: the
         /// rc75 pools). false (default since the beast-loop pass): each such entry holds a bottle's worth of its dearer
         /// HL ingredients instead ([`buff_ingredients`]; same weight, split), so the chest feeds a brewer and the
-        /// fighter buys the potion, and Felix (a N.E.W.T. brew) drops nowhere. Read at start.
+        /// fighter buys the potion, and Felix (a N.E.W.T. brew) is in no pool (only `boss_felix_chance`). Read at start.
         #[prop(reload = Restart)]
         pub static LOOT_BUFF_POTIONS: bool = false;
         /// rc159: the highest danger band whose dungeon chests hold Wiggenweld (5: every band, as rc75-rc160). A chest
@@ -393,10 +393,25 @@ pub mod tuning {
         /// (`scratch/notes/rc159-clear-protocol.md`). The Overland is untouched.
         #[prop(unit = "x", min = 0.0, max = 4.0)]
         pub static HEALTH_REGEN: f32 = 1.0;
+        /// A dungeon with no boss gets a guardian's cache: the chest nearest its final spawn volume (the one farthest
+        /// from the arrival, as `champion_from_band` picks it; within `boss_cache_m`) is a boss cache, sealed until that
+        /// volume is cleared this cycle. false: only HL's bosses guard a cache. Read when a dungeon's objects load.
+        #[prop()]
+        pub static GUARDIAN_CACHE: bool = true;
+        /// The chance a boss or guardian cache also holds a Felix Felicis, at most one a day per account (every
+        /// dungeon, character and realm). 0: Felix comes only from brewing (the N.E.W.T. Potions O teaches it).
+        #[prop(min = 0.0, max = 1.0)]
+        pub static BOSS_FELIX_CHANCE: f32 = 0.05;
+        /// A chest never opens empty: when the roll, the many-chest share (`run_chests`) and the purse rules leave it
+        /// with nothing, it holds one unit of its band's commonest material. false: such a chest opens empty.
+        #[prop()]
+        pub static NEVER_EMPTY: bool = true;
     }
 }
 pub use tuning::HEALTH_REGEN as HEALTH_REGEN_IN_DUNGEONS;
-pub use tuning::{ANNOUNCE_LEGENDARY, BAND_ENEMY_DAMAGE, BAND_ENEMY_HEALTH, CHAMPION_DAMAGE, CHAMPION_DROPS, CHAMPION_FROM_BAND, CHAMPION_HEALTH, ENEMY_LEVEL_BY_TIER, GOLD_DAILY_MAX, LOOT_BUFF_POTIONS, LOOT_WIGGENWELD_MAX_BAND, PURSE_DAILY, PURSES_DAILY, RARE_DAILY, RUN_CHESTS};
+pub use tuning::{
+    ANNOUNCE_LEGENDARY, BAND_ENEMY_DAMAGE, BAND_ENEMY_HEALTH, BOSS_FELIX_CHANCE, CHAMPION_DAMAGE, CHAMPION_DROPS, CHAMPION_FROM_BAND, CHAMPION_HEALTH, ENEMY_LEVEL_BY_TIER, GOLD_DAILY_MAX, GUARDIAN_CACHE, LOOT_BUFF_POTIONS, LOOT_WIGGENWELD_MAX_BAND, NEVER_EMPTY, PURSE_DAILY, PURSES_DAILY, RARE_DAILY, RUN_CHESTS,
+};
 
 /// rc158: the brewable potions HL never puts in a dungeon chest (`LootContainerContents`: Maxima, Edurus and Focus
 /// come only from shops, missions and the Sanctuary's Hopping Pot; Wiggenweld is in `DUNG_General_Small`). Beast-loop
@@ -496,6 +511,8 @@ fn band_scale(v: &[f32], band: u8) -> f32 {
 /// rc76: the `economy_daily` tallies (`economy::DayRow`): dungeon gold taken and Epic+ finds today.
 pub const GOLD_TALLY: &str = "dgold";
 pub const RARE_TALLY: &str = "drare";
+/// The `economy_daily` tally of Felix Felicis found in boss and guardian caches today ([`felix_find`]).
+pub const FELIX_TALLY: &str = "dfelix";
 
 impl LootConfig {
     /// The effective `dungeon.loot` table (the defaults when it doesn't have 5 bands).
@@ -870,6 +887,30 @@ pub fn cap_rare(roll: &mut Roll, left: u32, mut gear_pick: impl FnMut(Rarity, &s
     kept
 }
 
+/// The band's commonest material: its pool's heaviest plain item (the first of equals).
+pub fn commonest(cfg: &LootConfig, band: u8) -> Option<&str> {
+    let b = &cfg.bands[(band.clamp(1, 5) - 1) as usize];
+    b.pool.iter().filter(|e| e.w > 0.0).filter_map(|e| Some((e.item.as_deref()?, e.w))).fold(None, |best: Option<(&str, f32)>, (id, w)| if best.is_some_and(|b| b.1 >= w) { best } else { Some((id, w)) }).map(|b| b.0)
+}
+
+/// `dungeon.never_empty`: a roll the run share and the purse rules left with nothing holds one unit of the band's
+/// [`commonest`] material instead. No gold.
+pub fn never_empty(cfg: &LootConfig, band: u8, roll: &mut Roll) {
+    if roll.gold == 0
+        && roll.items.is_empty()
+        && roll.finds.is_empty()
+        && let Some(id) = commonest(cfg, band)
+    {
+        roll.items.push(format!("{id} x1"));
+    }
+}
+
+/// `dungeon.boss_felix_chance`: does this chest also hold a Felix Felicis? Only a boss or guardian cache, with chance
+/// `chance` (seeded), and only for an account that found none today (`found_today`).
+pub fn felix_find(kind: ChestKind, seed: &str, chance: f32, found_today: u32) -> bool {
+    kind == ChestKind::Boss && found_today == 0 && Rng::new(&format!("{seed}#felix")).f() < chance.clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1138,6 +1179,58 @@ mod tests {
         assert_eq!(r.finds.iter().map(|f| f.rarity).collect::<Vec<_>>(), vec![Rarity::Legendary, Rarity::Rare, Rarity::Common]);
         r.join_finds();
         assert_eq!(r.items, vec!["a x1".to_string(), "Rare_piece x1".into(), "c x1".into()]);
+    }
+
+    /// Loopcheck (Sanctum_Dungeon_Cavern2, 57 chests: 58 of 114 opened empty): the run share thins a many-chest
+    /// dungeon's rolls to nothing about half the time. Such a chest holds one unit of its band's commonest material,
+    /// never gold; a chest that rolled anything is left as it was.
+    #[test]
+    fn a_chest_never_opens_empty() {
+        assert!(NEVER_EMPTY.get(), "default on");
+        let cfg = effective(LootConfig::default());
+        let common: Vec<Option<&str>> = (1..=5).map(|b| commonest(&cfg, b)).collect();
+        assert_eq!(common, [Some("Spider_Fang"), Some("Spider_Fang"), Some("TrollMucus"), Some("StenchOfTheDead"), Some("StenchOfTheDead")]);
+        let share = run_share(57, RUN_CHESTS.get());
+        let (mut empty, mut filled) = (0, 0);
+        for i in 0..400 {
+            let seed = format!("Sanctum|c{i}|1|0");
+            let mut r = roll(&cfg, 2, ChestKind::Stash, &seed, |_, _| vec![], no_gear);
+            thin(&mut r, share, &seed);
+            let r = goods_only(&cfg, 2, r, &seed);
+            let before = r.clone();
+            let mut after = r;
+            never_empty(&cfg, 2, &mut after);
+            if before.items.is_empty() && before.finds.is_empty() {
+                empty += 1;
+                assert_eq!(after, Roll { gold: 0, items: vec!["Spider_Fang x1".into()], finds: vec![] });
+            } else {
+                filled += 1;
+                assert_eq!(after, before, "a chest that rolled something keeps its roll");
+            }
+        }
+        assert!(empty > 100 && filled > 100, "the share empties about half: {empty} empty, {filled} not");
+        // A purse alone is not empty.
+        let mut purse = Roll { gold: 3, items: vec![], finds: vec![] };
+        never_empty(&cfg, 2, &mut purse);
+        assert!(purse.items.is_empty());
+    }
+
+    /// A boss or guardian cache holds a Felix Felicis with `dungeon.boss_felix_chance`, once a day per account; no
+    /// other chest ever does.
+    #[test]
+    fn felix_comes_only_from_boss_caches_once_a_day() {
+        let p = BOSS_FELIX_CHANCE.get();
+        assert!(p > 0.0 && p <= 0.1, "rare: {p}");
+        let n = 4000;
+        let hits = (0..n).filter(|i| felix_find(ChestKind::Boss, &format!("k|boss|{i}|0"), p, 0)).count();
+        let got = hits as f32 / n as f32;
+        assert!((got - p).abs() < 0.015, "{got} against {p}");
+        for i in 0..n {
+            let s = format!("k|c|{i}|0");
+            assert!(!felix_find(ChestKind::Stash, &s, 1.0, 0) && !felix_find(ChestKind::Cache, &s, 1.0, 0));
+            assert!(!felix_find(ChestKind::Boss, &s, 1.0, 1), "one a day");
+            assert!(!felix_find(ChestKind::Boss, &s, 0.0, 0), "0: never");
+        }
     }
 
     #[test]

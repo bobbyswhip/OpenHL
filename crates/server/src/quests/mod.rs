@@ -333,6 +333,7 @@ fn finish_catalog(
     isidora: Option<ResMut<isidora::Texts>>,
     hotspots: Option<Res<hotspots::Hotspots>>,
     gear_cat: Option<Res<crate::inventory::GearCatalog>>,
+    items: Option<Res<crate::inventory::ItemCatalog>>,
 ) {
     if !q.built_with_facts {
         q.built_with_facts = true;
@@ -427,6 +428,12 @@ fn finish_catalog(
             info!("quests: {swapped} fixed gear reward(s) swapped to a piece within gear.fixed_tier");
         }
         crate::gear::set_names(names);
+        // HL's item names (the bag's) for every label the server writes, and the requests' lines re-read with them.
+        if let Some(items) = items.as_deref() {
+            let n = model::set_item_names(items.ids(), &dict);
+            requests::relabel(&mut q.catalog);
+            info!("quests: HL's names for {n} items");
+        }
     }
 }
 

@@ -221,6 +221,9 @@ pub struct DWorld {
     gates: Vec<(Gate, Net)>,
     chests: Vec<(Chest, Net)>,
     boss_spots: Vec<Vec3>,
+    /// `dungeon.guardian_cache`: a bossless dungeon's final volume, whose clearing opens its guardian's cache (the
+    /// chest nearest it, a boss cache); `None`: HL's boss guards the caches, or no chest is near enough.
+    guardian: Option<Vec3>,
     pub cycle: u32,
     /// Economy Stage A: when this cycle began (Unix s), the daily purse's cycle id (it survives a
     /// restart's reset of `cycle` to 0 without matching an older claim).
@@ -482,7 +485,7 @@ pub fn link_gates(braziers: &[Vec3], clusters: &[Vec<usize>], doors: &[(Vec3, bo
 }
 
 /// Parses one dungeon's `objects.json` into its puzzle pieces and chests.
-fn parse_world(key: &str, dir: &Path, v: &Value, layer: u32, room: RoomId, band: u8, boss_spots: Vec<Vec3>) -> DWorld {
+fn parse_world(key: &str, dir: &Path, v: &Value, layer: u32, room: RoomId, band: u8, boss_spots: Vec<Vec3>, guardian: Option<Vec3>) -> DWorld {
     let root = dir.join(v.get("asset_root").and_then(Value::as_str).unwrap_or("../../.."));
     let skeletal_glb = |name: &str| v.pointer(&format!("/skeletal/{name}/glb")).and_then(Value::as_str).map(|g| root.join(g));
     let mut doors = vec![];
@@ -638,7 +641,18 @@ fn parse_world(key: &str, dir: &Path, v: &Value, layer: u32, room: RoomId, band:
         let kinds: Vec<String> = movers.iter().map(|(m, _)| format!("{:?} {} ({} switch(es), {} collider(s), {} level part(s), {} object(s))", m.def.kind, m.def.id, m.triggers.len().max(m.rings.len()), m.def.colliders.len(), m.def.level_parts.len(), m.def.objects.len())).collect();
         info!("dungeon {key}: {} mover(s): {}", movers.len(), kinds.join("; "));
     }
-    DWorld { key: key.to_owned(), layer, room, band, doors, burnables, braziers, clusters, pieces, movers, moths, carrying: HashMap::new(), gates, chests, boss_spots, cycle: 0, opened_at: crate::store::now(), boss_down: false, occupants: 0, empty_since: None }
+    let guardian = if boss_spots.is_empty() { guard_nearest(&mut chests, guardian) } else { None };
+    DWorld { key: key.to_owned(), layer, room, band, doors, burnables, braziers, clusters, pieces, movers, moths, carrying: HashMap::new(), gates, chests, boss_spots, guardian, cycle: 0, opened_at: crate::store::now(), boss_down: false, occupants: 0, empty_since: None }
+}
+
+/// `dungeon.guardian_cache`: the chest nearest `spot` (the final volume of a dungeon with no boss), within
+/// [`BOSS_CACHE_M`], becomes its guardian's cache (a boss cache). Returns `spot` when one did.
+fn guard_nearest(chests: &mut [(Chest, Net)], spot: Option<Vec3>) -> Option<Vec3> {
+    let spot = spot?;
+    let (c, _) = chests.iter_mut().filter(|(c, _)| c.pos.distance(spot) <= BOSS_CACHE_M.get()).min_by(|a, b| a.0.pos.distance_squared(spot).total_cmp(&b.0.pos.distance_squared(spot)))?;
+    c.cache = true;
+    c.boss = true;
+    Some(spot)
 }
 
 /// The econ sim and tests: a dungeon world with only chests, `(id, position, cache)`.
@@ -662,6 +676,7 @@ pub(crate) fn test_world(key: &str, band: u8, chests: &[(&str, Vec3, bool)]) -> 
         gates: vec![],
         chests,
         boss_spots: vec![],
+        guardian: None,
         cycle: 0,
         opened_at: 1_000,
         boss_down: false,
@@ -723,6 +738,7 @@ fn load_worlds(
         let room = rooms.room(key, &mut alloc);
         let band = dw.cfg.band_of(key);
         let bosses = enemies.as_ref().map(|e| e.boss_spots(key)).unwrap_or_default();
+        let guardian = enemies.as_ref().filter(|_| bosses.is_empty() && dungeon_loot::GUARDIAN_CACHE.get()).and_then(|e| e.guardian_spot(key, instances.arrival_of(key)));
         let v = crate::objcache::get(dir);
         let key = key.to_owned();
         let (k, dir) = (key.clone(), dir.to_owned());
@@ -730,8 +746,8 @@ fn load_worlds(
             let key = k;
             let t0 = std::time::Instant::now();
             let mut w = match v {
-                Some(v) => parse_world(&key, &dir, &v, layer, room, band, bosses),
-                None => parse_world(&key, &dir, &Value::Null, layer, room, band, bosses),
+                Some(v) => parse_world(&key, &dir, &v, layer, room, band, bosses, guardian),
+                None => parse_world(&key, &dir, &Value::Null, layer, room, band, bosses, guardian),
             };
             // The Room of Requirement is a plain shared room: its placed chests stay shut (no loot).
             if crate::dungeons::is_room_of_requirement(&key) {
@@ -788,6 +804,7 @@ fn plain_room(w: &mut DWorld) {
     }
     w.chests.clear();
     w.boss_spots.clear();
+    w.guardian = None;
 }
 
 // ---------------------------------------------------------------------------
@@ -1352,6 +1369,10 @@ pub(crate) fn chests(
                 d.add_tally(store.as_deref(), account, dungeon_loot::RARE_TALLY, kept);
             }
         }
+        // A chest the share and the purse rules left with nothing holds one of the band's commonest materials.
+        if dungeon_loot::NEVER_EMPTY.get() {
+            dungeon_loot::never_empty(&dw.cfg, band, &mut roll);
+        }
         for f in roll.finds.iter().filter(|f| f.rarity == shared::inventory::Rarity::Legendary) {
             info!("dungeon {key}: {} found Legendary {}", name.0, f.id);
             // rc167: the piece by HL's name (`gear.rolls = false`: "a Legendary piece").
@@ -1390,6 +1411,15 @@ pub(crate) fn chests(
                     }
                 }
                 info!("dungeon {key}: {} shares cache {id} with {} study group mate(s)", name.0, here.len());
+            }
+        }
+        // A boss or guardian cache's rare Felix Felicis: the opener's, once a day per account.
+        let found = daily.as_deref_mut().map_or(0, |d| d.tally(account, dungeon_loot::FELIX_TALLY));
+        if dungeon_loot::felix_find(dungeon_loot::ChestKind::of(c.cache, c.boss), &seed, dungeon_loot::BOSS_FELIX_CHANCE.get(), found) {
+            info!("dungeon {key}: {} found Felix Felicis in {id}", name.0);
+            roll.items.push("FelixFelicis x1".into());
+            if let Some(d) = daily.as_deref_mut() {
+                d.add_tally(store.as_deref(), account, dungeon_loot::FELIX_TALLY, 1);
             }
         }
         if gold_max > 0
@@ -1457,13 +1487,28 @@ pub(crate) fn chests(
 fn boss_events(
     mut dw: ResMut<DungeonWorlds>,
     loot: Option<Res<crate::enemies::LootDrops>>,
+    enemies: Option<Res<crate::enemies::Enemies>>,
     mut cursor: Local<usize>,
     players: Query<(&crate::ServerPlayer, &PlayerWorld)>,
     mut links: Query<&mut MessageSender<ServerNotice>, With<ClientOf>>,
 ) {
-    let Some(loot) = loot else { return };
-    let start = (*cursor).min(loot.0.len());
     let mut notices = vec![];
+    // `dungeon.guardian_cache`: the final room cleared opens its guardian's cache.
+    if let Some(en) = enemies.as_deref() {
+        for w in dw.worlds.values_mut().filter(|w| !w.boss_down) {
+            if guardian_opens(w, |k, at| en.cleared_at(k, at)) {
+                info!("dungeon {}: the final room is clear; the guardian's cache opens (cycle {})", w.key, w.cycle);
+                notices.push((w.key.clone(), GUARDIAN_OPEN.to_owned()));
+            }
+        }
+    }
+    let Some(loot) = loot else {
+        for (k, t) in notices {
+            notify_world(&mut links, &players, &k, &t);
+        }
+        return;
+    };
+    let start = (*cursor).min(loot.0.len());
     for drop in &loot.0[start..] {
         let PlayerWorld::Dungeon(key) = &drop.world else { continue };
         if !dungeon_loot_is_boss(&drop.enemy) {
@@ -1486,6 +1531,25 @@ fn boss_events(
     for (k, t) in notices {
         notify_world(&mut links, &players, &k, &t);
     }
+}
+
+/// What everyone inside hears when the final room's guardian falls.
+const GUARDIAN_OPEN: &str = "The last room is clear — the guardian's cache is open!";
+
+/// A world whose guardian (its final volume) `cleared(key, spot)` says is beaten opens its guardian's cache this
+/// cycle. Returns whether it just opened.
+fn guardian_opens(w: &mut DWorld, cleared: impl Fn(&str, Vec3) -> bool) -> bool {
+    let Some(at) = w.guardian.filter(|_| !w.boss_down) else { return false };
+    if !cleared(&w.key, at) {
+        return false;
+    }
+    w.boss_down = true;
+    for (c, n) in &mut w.chests {
+        if c.boss {
+            n.dirty = true;
+        }
+    }
+    true
 }
 
 /// A boss-rank enemy id (shared with the inventory doc's census: `dungeons::inventory::is_boss`).
@@ -2131,13 +2195,43 @@ mod tests {
             {"id": "L:Chest_1", "family": "chest", "class": "BP_Chest_C", "t": [1.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]},
             {"id": "L:Door_1", "family": "door", "class": "BP_Door_Template_C", "t": [3.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], "params": {"locked": 1}}
         ]});
-        let mut w = parse_world("Sanctuary", Path::new("."), &v, 2, RoomAllocator::default().allocate(), 1, vec![Vec3::new(1.0, 0.0, 2.0)]);
+        let mut w = parse_world("Sanctuary", Path::new("."), &v, 2, RoomAllocator::default().allocate(), 1, vec![Vec3::new(1.0, 0.0, 2.0)], None);
         assert_eq!(w.chests.len(), 1);
         let gates = w.gates.len();
         plain_room(&mut w);
-        assert!(w.chests.is_empty() && w.boss_spots.is_empty());
+        assert!(w.chests.is_empty() && w.boss_spots.is_empty() && w.guardian.is_none());
         assert_eq!(w.gates.len(), gates, "doors stay as they were");
         assert!(crate::dungeons::is_room_of_requirement("Sanctuary") && !crate::dungeons::is_room_of_requirement("Cav_Dungeon_03"));
+    }
+
+    /// Loopcheck: no dungeon chest is padlocked in HL's data and only GobMine_Dungeon_07's chieftain guards a cache, so
+    /// the cache pool was out of reach. A bossless dungeon's final volume guards the one chest nearest it (within
+    /// `dungeon.boss_cache_m`); a dungeon with a boss keeps HL's caches; too far, no cache.
+    #[test]
+    fn the_final_room_guards_a_cache() {
+        let chest = |id: &str, x: f32| serde_json::json!({"id": id, "family": "chest", "class": "BP_M_Container_C", "t": [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]});
+        let v = serde_json::json!({"objects": [chest("L:Near", 104.0), chest("L:Nearer", 102.0), chest("L:Far", 10.0)]});
+        let room = || RoomAllocator::default().allocate();
+        let spot = Vec3::new(100.0, 0.0, 0.0);
+        let w = parse_world("Cav_Dungeon_05", Path::new("."), &v, 2, room(), 2, vec![], Some(spot));
+        let kind = |w: &DWorld, id: &str| w.chests.iter().find(|c| c.0.id == id).map(|c| (c.0.cache, c.0.boss)).unwrap();
+        assert_eq!(w.guardian, Some(spot));
+        assert_eq!((kind(&w, "L:Nearer"), kind(&w, "L:Near"), kind(&w, "L:Far")), ((true, true), (false, false), (false, false)), "only the nearest");
+        // A boss guards its own caches; the final room adds none.
+        let mut b = parse_world("GobMine_Dungeon_07", Path::new("."), &v, 2, room(), 4, vec![Vec3::new(9.0, 0.0, 0.0)], Some(spot));
+        assert_eq!((b.guardian, kind(&b, "L:Far"), kind(&b, "L:Nearer")), (None, (true, true), (false, false)));
+        // No chest within reach of the final volume: no guardian.
+        let far = parse_world("Cav_Dungeon_05", Path::new("."), &v, 2, room(), 2, vec![], Some(Vec3::new(500.0, 0.0, 0.0)));
+        assert!(far.guardian.is_none() && far.chests.iter().all(|c| !c.0.cache));
+        assert!(crate::dungeon_loot::GUARDIAN_CACHE.get(), "default on");
+        // Sealed until the final volume is cleared this cycle; opened once; sealed again after the reset.
+        let mut w = w;
+        assert!(!guardian_opens(&mut w, |_, _| false) && !w.boss_down);
+        assert!(guardian_opens(&mut w, |k, at| k == "Cav_Dungeon_05" && at == spot) && w.boss_down);
+        assert!(!guardian_opens(&mut w, |_, _| true), "already open this cycle");
+        w.reset();
+        assert!(!w.boss_down && w.guardian == Some(spot), "a new cycle seals it again");
+        assert!(!guardian_opens(&mut b, |_, _| true), "a boss's dungeon opens on the boss, not the room");
     }
 
     #[test]

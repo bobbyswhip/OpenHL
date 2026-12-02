@@ -221,7 +221,7 @@ pub fn hints(f: &Facts) -> Vec<Suggestion> {
         let of: Vec<&&(String, String, String, i64)> = done.iter().filter(|j| j.1 == kind).collect();
         let Some(first) = of.first() else { continue };
         let at = station_of(&first.0).and_then(|s| f.stations.get(&s).copied()).or(if station_of(&first.0).is_none() { room } else { None });
-        let what = if of.len() == 1 { first.2.replace('_', " ") } else { format!("{} ready", of.len()) };
+        let what = if of.len() == 1 { super::model::item_label(&first.2) } else { format!("{} ready", of.len()) };
         let why = if station_of(&first.0).is_some() { format!("{what} at the greenhouse or potion station") } else { room_why(&what) };
         out.push(sug(text.into(), why, at));
     }
@@ -266,7 +266,7 @@ pub fn hints(f: &Facts) -> Vec<Suggestion> {
     if let Some((title, needs)) = &f.project
         && let Some((item, n)) = needs.iter().filter(|(_, open)| *open > 0).find_map(|(i, open)| f.carried.get(i).copied().filter(|n| *n > 0).map(|n| (i, n.min(*open))))
     {
-        out.push(sug(format!("Donate {n} {} to {title}", item.replace('_', " ")), "At your house chest in the common room: house points for your house".into(), f.chest));
+        out.push(sug(format!("Donate {n} {} to {title}", super::model::item_label(item)),"At your house chest in the common room: house points for your house".into(), f.chest));
     }
     // Market Day.
     if f.market_day && f.hogsmeade_barred.is_none() {
@@ -808,7 +808,7 @@ mod tests {
         gatherer.project = Some(("Restock the Potions Classroom".into(), vec![("LeechJuice".into(), 40)]));
         let h = hints(&gatherer);
         assert_eq!((h[0].text.as_str(), h[0].why.as_str(), h[0].at), ("Sell your Leech Juice on the Gringotts Exchange", "J. Pippin's Potions wants Maxima Potion, brewed from it", at(3.0)), "{h:?}");
-        assert!(h[1].text.starts_with("Donate 3 LeechJuice"), "the house project still follows: {h:?}");
+        assert!(h[1].text.starts_with("Donate 3 Leech Juice"), "the house project still follows, the item by its one name: {h:?}");
         gatherer.owl_post = Some(("the Post Office", Vec3::new(400.0, 0.0, -745.0)));
         assert_eq!(hints(&gatherer)[0].at, Some(Vec3::new(400.0, 0.0, -745.0)));
         // rc154 live: a Year 1 knows Wiggenweld, so its brew line came alone; both lines now, the brew first.
