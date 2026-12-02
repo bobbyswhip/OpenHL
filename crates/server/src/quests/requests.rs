@@ -150,6 +150,11 @@ pub fn at_place(school: Option<&crate::school::SchoolData>, place: &str, feet: O
     s.ix.get(place).and_then(|&i| s.places.get(i)).is_some_and(|p| p.contains(f, 1.0) || p.feet.distance(f) <= super::REQUEST_M.get())
 }
 
+/// What a hand-in tells the student: `units` of `what` handed over, `left` still wanted.
+pub fn handed_text(units: u32, left: u32, what: &str) -> String {
+    if left == 0 { format!("You hand over the {what}.") } else { format!("You hand over {units} {what}; {left} more to go.") }
+}
+
 static QUEUE: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// A student's `/deliver` for a request (`inst`; empty: whatever fits where they stand).
@@ -227,7 +232,7 @@ pub fn hand_in(
             tx.send::<ReliableChannel>(inv.sync());
         }
         info!("quests: {who} handed in {units} x {item} at {place} for {inst} ({left} left)");
-        tell(&mut fx, if left == 0 { format!("You hand over the {what}.") } else { format!("You hand over {units}; {left} more {what} to go.") });
+        tell(&mut fx, handed_text(units, left, what));
         let year = student.as_deref().filter(|s| s.loaded).map_or(1, |s| s.year);
         let ctx = Ctx { year, now: crate::store::now(), character: qs.ids.map_or(e.to_bits() as i64, |i| i.1), own_room: None, dungeon: None };
         let outcomes = qs.book.apply(cat, &ctx, &Ev::HandIn { item, qty: units, place });
@@ -372,6 +377,9 @@ mod tests {
             bag.add("Spider_Fang", 1);
         }
         assert_eq!(completed, 1, "it completes once");
+        // Loopcheck (live run): a partial hand-in read "You hand over 2; 1 more spider fangs to go."
+        assert_eq!(handed_text(2, 1, "spider fangs"), "You hand over 2 spider fangs; 1 more to go.");
+        assert_eq!(handed_text(1, 0, "spider fangs"), "You hand over the spider fangs.");
         assert_eq!(book.entries["req_sharp_fangs@d1"].state, QuestState::Completed);
         assert_eq!(bag.qty("Spider_Fang"), 2 + 1 + 1 - 3, "exactly the 3 asked for were taken");
         assert!(!claims(&cat, &book, ""), "done: no open request");

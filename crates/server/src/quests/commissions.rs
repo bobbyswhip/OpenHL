@@ -307,6 +307,12 @@ pub fn bring_to(vendor: &str) -> String {
     if vendor == LODGOK { "Bring it to Gringotts' agent behind Honeydukes' counter, who takes it for Lodgok.".to_owned() } else { format!("Bring it to {}.", shop(vendor).0) }
 }
 
+/// A plain `/deliver` that fills nothing: at a shop on today's board, or anywhere else (a classroom after a castle
+/// request, the open world), where "this shop" would make no sense.
+pub fn nothing_wanted(at_a_board_shop: bool) -> &'static str {
+    if at_a_board_shop { "Nothing you carry is wanted at this shop today." } else { "Commissions are delivered at the shop that posted them." }
+}
+
 /// `OPENHL_COMMISSIONS=0`: no commission board.
 pub fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -688,7 +694,8 @@ pub fn share_with_hamlets(day: i64, mut rows: Vec<CommissionRow>, wants: &[(Stri
     }
     let alone = rows.clone();
     let over = |rows: &[CommissionRow], hamlets: &[CommissionRow]| promised(rows) + promised(hamlets) > before;
-    // A unit off each board order in turn, from the back, until the day fits; then whole lines at the back.
+    // A unit off each board order in turn, from the back, until the day fits. No board order is dropped whole:
+    // when every order is down to one unit, the hamlets give up orders instead.
     while over(&rows, &hamlets) {
         let mut cut = false;
         for k in (0..rows.len()).rev() {
@@ -700,9 +707,7 @@ pub fn share_with_hamlets(day: i64, mut rows: Vec<CommissionRow>, wants: &[(Stri
         if cut {
             continue;
         }
-        if let Some(k) = rows.iter().rposition(|r| r.event.is_empty()) {
-            rows.remove(k);
-        } else if hamlets.pop().is_none() {
+        if hamlets.pop().is_none() {
             break;
         }
     }
@@ -1409,7 +1414,7 @@ fn deliver_requests(
                     });
                     tell(match shut.flatten() {
                         Some(why) => why,
-                        None if inst.is_empty() => "Nothing you carry is wanted at this shop today.".into(),
+                        None if inst.is_empty() => nothing_wanted(board.rows.iter().any(|r| near(&r.vendor) || at_door(&r.vendor))).into(),
                         None => "That commission isn't posted today.".into(),
                     });
                     continue;
@@ -1732,6 +1737,16 @@ mod tests {
         assert_eq!(shop("LeonaPeck").1, "HM_BeastShop");
     }
 
+    /// Loopcheck (live run): a plain `/deliver` in the Potions classroom once its castle request was done said
+    /// "Nothing you carry is wanted at this shop today", with no shop anywhere near. Away from every shop on the
+    /// board it says where commissions go; at one, the shop's line as before.
+    #[test]
+    fn deliver_away_from_any_shop_says_where_commissions_go() {
+        assert_eq!(nothing_wanted(true), "Nothing you carry is wanted at this shop today.");
+        let away = nothing_wanted(false);
+        assert!(!away.contains("this shop") && away.contains("the shop that posted them"), "{away}");
+    }
+
     /// Hamlet boards: every hamlet shopkeeper's counter is one of HL's `Locations`, outside Hogsmeade, nearest the
     /// hamlet the board names (HL `HamletLocations`), where HL's schedule puts that shopkeeper at work; the board
     /// names them as HL's character id reads; every good a hamlet asks for is an HL item.
@@ -1810,7 +1825,13 @@ mod tests {
                 let first = unit_pay(price(&wants[0].1), 1.0, false) as f64;
                 assert!(took as f64 <= (before as f64 * HAMLET_SHARE.get() as f64).max(first) + 1e-9, "the hamlets take at most their share, or one unit");
                 assert!(shared.iter().all(|r| r.qty > 0) && shared.iter().map(|r| &r.id).collect::<HashSet<_>>().len() == shared.len());
-                assert!(ham.iter().any(|r| year_two_good(&r.item)), "day {day}, budget {budget}: a Year 1-2 order is posted");
+                // Loopcheck (live run): the hamlets used to delete the board's last orders (the beast and rare-gear ones).
+                assert!(rows.iter().all(|r| shared.iter().any(|s| s.id == r.id)), "day {day}, budget {budget}: no board order is dropped for a hamlet");
+                // The hamlets are paid out of spare units: a board of single-unit orders posts none.
+                let spare: u64 = rows.iter().map(|r| (r.qty as u64 - 1) * r.unit_pay as u64).sum();
+                if spare as f64 >= first {
+                    assert!(ham.iter().any(|r| year_two_good(&r.item)), "day {day}, budget {budget}: a Year 1-2 order is posted");
+                }
                 if budget >= 10_000 {
                     assert!(ham.len() >= HAMLET_SHOPS.len() - 1, "day {day}: {} hamlet orders", ham.len());
                 }

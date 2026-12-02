@@ -15,7 +15,7 @@ topic tags) is described in `site/README.md`.
 - [servers] `openhl-server pack check <folder>` runs the players' validator on a pack and prints why any file is rejected.
 - [plugins] Plugins can play pack sounds and music, place pack props and show pack images as item icons (`openhl:packs`, capabilities `packs.audio` and `packs.props`).
 - [economy] Castle requests: one of your daily tasks can be a request from a member of staff, such as Wiggenweld for Nurse Blainey, spider fangs for Professor Sharp or Mallowsweet for Professor Garlick. Bring the goods to their room and `/deliver`; they are used up. It pays what any daily task pays, once per account per day (`quests.daily_requests`).
-- [economy] Hamlet orders: each hamlet shopkeeper posts an order a day for something nobody near that hamlet makes, and a second on some market-event days, paid from the same daily commission budget (the Hogsmeade board shrinks to make room). The board names the shopkeeper and hamlet and marks the way; Years 1 and 2 can deliver there on weekdays (`economy.hamlet_orders`, `economy.hamlet_share`).
+- [economy] Hamlet orders: each hamlet shopkeeper posts an order a day for something nobody near that hamlet makes, and a second on some market-event days, paid from the same daily commission budget (Hogsmeade orders give up spare units to make room; none is dropped). The board names the shopkeeper and hamlet and marks the way; Years 1 and 2 can deliver there on weekdays (`economy.hamlet_orders`, `economy.hamlet_share`).
 - [school] A house that finishes its term's project keeps a perk until the term ends: Greenhouses, its pots grow 10 % faster; Potions Classroom, its brews finish 10 % sooner; Hospital Wing, a hurt member who comes to the Hospital Wing is given a Wiggenweld, drunk on the spot, once per account per day. The news names the perk and the project screen shows it. No perk gives gold or anything to sell (`school.perk_grow_cut`, `school.perk_brew_cut`, `school.perk_nurse`).
 - [economy] Rounds at the Three Broomsticks: `/round` at the bar shows the price for everyone within 10 m (4 g a head, at most 8 heads paid for), `/round confirm` buys it. Everyone there is Well Fed until the next meal, as if they had eaten in the Great Hall; the gold leaves the game (`sinks.round_*`).
 
@@ -36,6 +36,7 @@ topic tags) is described in `site/README.md`.
 
 ### Fixed
 
+- [economy] `/deliver` away from every shop on the board says commissions go to the shop that posted them, instead of "Nothing you carry is wanted at this shop today".
 - [travel] `/tp` to coordinates lands exactly there when the spot is free, and otherwise on the nearest free spot, never inside another player. A teleport that can't land tells the player why.
 - The bow and dance emotes no longer lift the character into the air.
 - The dance emote stays on the spot instead of drifting a metre or more away from where the character really stands.
