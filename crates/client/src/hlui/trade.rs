@@ -1,17 +1,20 @@
-//! Economy Stage D (docs/design/economy.md §6.1): the player-to-player **trade window**, on HL's
-//! own shop screen (`UI_BP_Vendor`; HL has no trade screen), and the net side of trade and Owl
-//! Post shared by windowed players and headless bots.
+//! Economy Stage D (docs/design/economy.md §6.1): the player-to-player **trade window** (HL has no
+//! trade screen), and the net side of trade and Owl Post shared by windowed players and headless bots.
 //!
 //! - **Net** ([`TradeNetPlugin`], also headless): sends [`TradeRequest`] / [`MailRequest`]s queued by
 //!   keys, chat lines and bot steps ([`command`]: `/trade ...`, `/owl ...`, see
 //!   `shared::trade::parse_command`), keeps the server's last [`TradeSync`] ([`TradeView`]) and
 //!   [`MailList`] (`super::owlpost::MailView`), and logs each change (the bot harness reads it).
 //! - **Screen** (windowed): `T` invites the nearest player within `shared::trade::TRADE_RANGE_M` (or
-//!   accepts an invitation). While a trade is open, HL's vendor screen shows it: the first tab
-//!   lists both offers as two `UI_BP_Vendor_ItemGroup`s (theirs, yours: click twice to take one
-//!   back), the second your bag (click twice to offer one); HL's nav buttons *Accept* / *Confirm*
-//!   (or `Enter`), `G` / `H` add / remove [`GOLD_STEP`] galleons, `Esc` cancels. Refusals show in
-//!   HL's error banner. The server decides everything.
+//!   accepts an invitation). An open trade is one panel sized to its content, on HL's details-panel
+//!   frame (as `ui_theme::spawn_panel`, drawn finer): your offer on the left, theirs on the right, each headed by
+//!   the player's name and that side's step (*Accepted*, *Confirmed*), one row per item (HL's icon
+//!   button, name, count) and the galleons. Your bag sits beside it (click an item twice to offer
+//!   one, click an offered one twice to take one back; `Tab` hides it). The panel's button (or
+//!   `Enter`) accepts, then confirms once the offers have stood frozen (the button counts down;
+//!   frozen offers drop the bag and the editing keys). `G` / `H` add / remove [`GOLD_STEP`]
+//!   galleons, `Esc` cancels. Refusals show on the panel's last line. The server decides everything.
+//! - A **letter** (`/owl write`) still uses HL's shop screen (`UI_BP_Vendor`): parcel and bag tabs.
 
 use std::sync::Mutex;
 
@@ -30,12 +33,12 @@ use super::anim::HlAnimPlayer;
 /// Letters taken from one inbox answer, and each letter's text (the server's own cap).
 const MAX_LETTERS: usize = 200;
 const LETTER_CHARS: usize = shared::trade::MAIL_MAX_TEXT;
-use super::build::{HlInstance, desired_size, set_shown, set_text, set_tint, spawn_widget};
+use super::build::{HlInstance, desired_size, set_opacity, set_shown, set_text, set_tint, spawn_widget};
 use super::vendor::{CATEGORIES, ICON_BUTTON, ITEM_GROUP, LEGEND_ITEM, NAV_BUTTON, VENDOR, bind_icon, category_of};
 use crate::camera::{InputBlocked, LocalPlayer};
 use crate::inventory::PlayerInventory;
 use crate::net::NetClient;
-use crate::ui_theme::UiTheme;
+use crate::ui_theme::{FontRole, UiTheme};
 
 /// Galleons per `G` / `H` press.
 pub const GOLD_STEP: u32 = 10;
@@ -267,25 +270,39 @@ pub(crate) fn net_io(
 
 #[derive(Resource, Default)]
 pub struct HlTradeUi {
-    /// The bag tab (else the two offers).
+    /// The bag shows (a trade: beside the offers; a letter: the bag tab, else the parcel).
     pub bag: bool,
     pub selected: Option<String>,
+    /// The selected item is the bag's (else an offered one).
+    selected_bag: bool,
+    // A letter, on HL's shop screen.
     root: Option<Entity>,
     inst: Option<(Entity, HlInstance)>,
     key: u64,
     built_scale: f32,
-    error_shown_at: f32,
-    /// Built for a letter ([`LetterDraft`]), not a trade.
-    letter: bool,
+    // A trade, on its own panel.
+    trade_root: Option<Entity>,
+    trade_key: u64,
+    trade_scale: f32,
+    /// The panel button's label and the notice line (updated every frame: the freeze counts down).
+    action_text: Option<Entity>,
+    notice_text: Option<Entity>,
+    /// The bag's scroll, kept across rebuilds.
+    bag_scroll: f32,
 }
 
 #[derive(Component)]
 struct TradeRoot;
 
+/// The bag's scrolling grid.
+#[derive(Component)]
+struct BagGrid;
+
 /// What a click does.
 #[derive(Component, Clone, Debug)]
 enum TAct {
-    Item { id: String, mine: bool },
+    /// An item: in the bag (`bag`) or on the table (`mine`: yours).
+    Item { id: String, mine: bool, bag: bool },
     Tab(bool),
     Accept,
     Confirm,
@@ -295,8 +312,138 @@ enum TAct {
 #[derive(Component)]
 struct NavEntry(TAct, HlInstance);
 
+/// HL's text button (the trade panel's Accept / Confirm).
+const MENU_BUTTON: &str = "UI_BP_MenuTextButton";
+/// The HL widgets the trade panel is built from.
+const TRADE_WIDGETS: [&str; 3] = [ICON_BUTTON, LEGEND_ITEM, MENU_BUTTON];
+/// The galleons' icon id (HL's).
+const GALLEONS: &str = "Galleons";
+/// Seconds a refusal stays on the panel's last line.
+const NOTICE_S: f32 = 6.0;
+
+// The trade panel, in design units (HL's 1080p layout; scaled by `HlUi::dpi_scale`).
+/// One side's column.
+const COL_W: f32 = 380.0;
+/// Between the columns (each side of the hairline).
+const COL_GAP: f32 = 20.0;
+/// Clear of the frame's corners (64 mask px at [`FRAME_K`]).
+const PAD_X: f32 = 36.0;
+const PAD_Y: f32 = 28.0;
+/// HL's details-panel masks are 256 px with a quarter-width border: drawn at half size (at 1080p) the
+/// double line stays fine instead of a wide blurred band.
+const FRAME_K: f32 = 0.5;
+/// One offered row (its icon is square).
+const ROW_H: f32 = 56.0;
+const ROW_GAP: f32 = 8.0;
+/// The panel's top edge (fixed: rows grow it downward, nothing jumps).
+const PANEL_TOP: f32 = 170.0;
+const BAG_COLS: usize = 5;
+const BAG_CELL: f32 = 72.0;
+const BAG_GAP: f32 = 8.0;
+const BAG_PAD: f32 = 20.0;
+/// Six rows of the bag; more scroll.
+const BAG_MAX_H: f32 = 6.0 * (BAG_CELL + BAG_GAP);
+/// Between the bag and the offers.
+const BAG_SPACE: f32 = 24.0;
+/// Characters before a name is cut with "…" (a side's name, an item's).
+const NAME_CHARS: usize = 18;
+const ITEM_CHARS: usize = 24;
+
+fn panel_w() -> f32 {
+    2.0 * COL_W + 2.0 * COL_GAP + 1.0 + 2.0 * PAD_X
+}
+
+fn bag_w() -> f32 {
+    BAG_COLS as f32 * BAG_CELL + (BAG_COLS - 1) as f32 * BAG_GAP + 2.0 * BAG_PAD
+}
+
 pub fn register(app: &mut App) {
-    app.init_resource::<HlTradeUi>().init_resource::<TradeView>().init_resource::<LetterDraft>().init_resource::<super::owlpost::MailView>().add_systems(Update, (keys, build, refresh, clicks, error_banner).chain().in_set(crate::net::NetSet));
+    app.init_resource::<HlTradeUi>()
+        .init_resource::<TradeView>()
+        .init_resource::<LetterDraft>()
+        .init_resource::<super::owlpost::MailView>()
+        .add_systems(Update, (keys, build, refresh, trade_screen, clicks).chain().in_set(crate::net::NetSet));
+}
+
+/// `s` cut to `max` characters, ending in "…" when cut.
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let mut t: String = s.chars().take(max.saturating_sub(1)).collect();
+    t.truncate(t.trim_end().len());
+    t.push('…');
+    t
+}
+
+/// One line of an offer: the item (`None`: the galleons), its name and its count.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    id: Option<String>,
+    name: String,
+    count: String,
+}
+
+/// An offer's lines: each item (named by `name_of`, its count when more than one), then the galleons if any.
+fn rows_of(o: &Offer, name_of: impl Fn(&str) -> String) -> Vec<Row> {
+    let mut rows: Vec<Row> = o.items.iter().filter(|i| i.qty > 0).map(|i| Row { id: Some(i.id.clone()), name: clip(&name_of(&i.id), ITEM_CHARS), count: if i.qty > 1 { format!("×{}", i.qty) } else { String::new() } }).collect();
+    if o.gold > 0 {
+        rows.push(Row { id: None, name: name_of(GALLEONS), count: o.gold.to_string() });
+    }
+    rows
+}
+
+/// A side's step beside its name: (accepted, confirmed).
+fn mark(accepted: bool, confirmed: bool) -> Option<&'static str> {
+    if confirmed {
+        Some("Confirmed")
+    } else if accepted {
+        Some("Accepted")
+    } else {
+        None
+    }
+}
+
+/// The panel's button: its label, whether it can be pressed, and what it sends.
+fn action(view: &TradeView, now: f32) -> (String, bool, TAct) {
+    let s = &view.sync;
+    let left = view.freeze_left(now);
+    match s.phase {
+        TradePhase::Locked if s.confirmed.0 => ("Confirmed".into(), false, TAct::Confirm),
+        TradePhase::Locked if left > 0.0 => (format!("Confirm {:.0}", left.ceil()), false, TAct::Confirm),
+        TradePhase::Locked => ("Confirm".into(), true, TAct::Confirm),
+        _ if s.accepted.0 => ("Accepted".into(), false, TAct::Accept),
+        // Nothing on the table yet: the server would refuse.
+        _ => ("Accept".into(), !(s.mine.is_empty() && s.theirs.is_empty()), TAct::Accept),
+    }
+}
+
+/// The server's last refusal, while it is fresh (first letter capitalised).
+fn notice(view: &TradeView, now: f32) -> Option<String> {
+    let r = view.sync.reason.trim();
+    if r.is_empty() || now - view.at > NOTICE_S {
+        return None;
+    }
+    let mut c = r.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect())
+}
+
+/// The key hints: (keys, label). Frozen offers can't change: only confirm and cancel.
+fn legend(frozen: bool, cancel: &str) -> Vec<(&'static [&'static str], String)> {
+    let mut v: Vec<(&'static [&'static str], String)> = vec![(&["Enter"], if frozen { "Confirm" } else { "Accept" }.to_owned())];
+    if !frozen {
+        v.push((&["Tab"], "Inventory".to_owned()));
+        v.push((&["G", "H"], "Galleons".to_owned()));
+    }
+    v.push((&["Esc"], cancel.to_owned()));
+    v
+}
+
+/// How far right the offers move so the bag (left of them) stays on screen (logical px).
+fn bag_shift(view_w: f32, scale: f32) -> f32 {
+    let free = (view_w - panel_w() * scale) / 2.0;
+    let need = (bag_w() + BAG_SPACE + 16.0) * scale;
+    2.0 * (need - free).max(0.0)
 }
 
 /// The nearest other player within range (name).
@@ -387,12 +534,14 @@ fn keys(
         blocked.0 = open;
         *was_open = open;
         if open {
-            ui.bag = false;
+            // The bag shows from the start: offering is the first thing a trade needs.
+            ui.bag = true;
             ui.selected = None;
+            ui.bag_scroll = 0.0;
         }
     }
     if open {
-        for n in [VENDOR, ITEM_GROUP, ICON_BUTTON, NAV_BUTTON, LEGEND_ITEM] {
+        for n in TRADE_WIDGETS {
             hl.request(n);
         }
         if keys.just_pressed(KeyCode::Escape) {
@@ -405,7 +554,11 @@ fn keys(
         if keys.just_pressed(KeyCode::Enter) {
             push(Command::Trade(if view.sync.accepted.0 { TradeRequest::Confirm } else { TradeRequest::Accept }));
         }
-        let gold = if keys.just_pressed(KeyCode::KeyG) {
+        // Frozen offers can't change (the server refuses): the keys rest with their hints.
+        let frozen = view.sync.phase == TradePhase::Locked;
+        let gold = if frozen {
+            view.sync.mine.gold
+        } else if keys.just_pressed(KeyCode::KeyG) {
             view.sync.mine.gold.saturating_add(GOLD_STEP).min(inv.money)
         } else if keys.just_pressed(KeyCode::KeyH) {
             view.sync.mine.gold.saturating_sub(GOLD_STEP)
@@ -434,18 +587,10 @@ fn window_scale(ui: &HlUi, win: &Query<&Window, With<PrimaryWindow>>) -> (f32, f
     }
 }
 
+/// A letter on HL's shop screen (a trade has its own panel: [`trade_screen`]).
 fn build(mut commands: Commands, view: Res<TradeView>, draft: Res<LetterDraft>, mut state: ResMut<HlTradeUi>, mut ui: ResMut<HlUi>, theme: Res<UiTheme>, win: Query<&Window, With<PrimaryWindow>>) {
     let (scale, phys) = window_scale(&ui, &win);
-    let letter = draft.to.is_some() && !view.open();
-    let open = view.open() || letter;
-    // A letter and a trade build different buttons: rebuild on the switch.
-    if state.inst.is_some() && state.letter != letter {
-        if let Some(r) = state.root.take() {
-            commands.entity(r).despawn();
-        }
-        state.inst = None;
-    }
-    state.letter = letter;
+    let open = draft.to.is_some() && !view.open();
     if !open || (state.inst.is_some() && (scale - state.built_scale).abs() > 0.01) {
         if let Some(r) = state.root.take() {
             commands.entity(r).despawn();
@@ -459,7 +604,7 @@ fn build(mut commands: Commands, view: Res<TradeView>, draft: Res<LetterDraft>, 
         return;
     }
     let root = commands
-        .spawn((TradeRoot, Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), ..default() }, GlobalZIndex(500), Name::new("HL trade screen")))
+        .spawn((TradeRoot, Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), ..default() }, GlobalZIndex(500), Name::new("HL letter screen")))
         .id();
     let Some((holder, inst)) = spawn_widget(&mut commands, &ui, &theme, VENDOR, Some(root), None, scale, phys) else { return };
     let mut player = HlAnimPlayer::default();
@@ -467,14 +612,10 @@ fn build(mut commands: Commands, view: Res<TradeView>, draft: Res<LetterDraft>, 
         player.play(&inst, a, false);
     }
     commands.entity(holder).insert(player);
-    // HL's nav bar: the two tabs, then Accept and Confirm.
+    // HL's nav bar: the two tabs, then Send.
     if let Some(list) = inst.get("NavBarHorizontal/CategoryListH") {
         let size = desired_size(&ui, NAV_BUTTON).max(Vec2::new(120.0, 50.0));
-        let navs: Vec<(TAct, &str, &str)> = if letter {
-            vec![(TAct::Tab(false), "", "Letter"), (TAct::Tab(true), "Menu_Inventory", "Inventory"), (TAct::Accept, "", "Send")]
-        } else {
-            vec![(TAct::Tab(false), "", "Trade"), (TAct::Tab(true), "Menu_Inventory", "Inventory"), (TAct::Accept, "", "Accept"), (TAct::Confirm, "", "Confirm")]
-        };
+        let navs: [(TAct, &str, &str); 3] = [(TAct::Tab(false), "", "Letter"), (TAct::Tab(true), "Menu_Inventory", "Inventory"), (TAct::Accept, "", "Send")];
         for (act, key, fallback) in navs {
             let node = Node { width: px(size.x * scale), height: px(size.y * scale), margin: UiRect::horizontal(px(6.0 * scale)), ..default() };
             if let Some((_, b)) = spawn_widget(&mut commands, &ui, &theme, NAV_BUTTON, Some(list), Some(node), scale, phys) {
@@ -490,11 +631,7 @@ fn build(mut commands: Commands, view: Res<TradeView>, draft: Res<LetterDraft>, 
         }
     }
     if let Some(panel) = inst.get("Legend/ParentLegendPanel") {
-        let entries: [(&[&str], &str); 4] = if letter {
-            [(&["Enter"], "Send"), (&["Tab"], "Letter · Inventory"), (&["G", "H"], "Galleons"), (&["Esc"], ui.loc("Menu_Cancel").unwrap_or("Cancel"))]
-        } else {
-            [(&["Enter"], "Accept"), (&["Tab"], "Trade · Inventory"), (&["G", "H"], "Galleons"), (&["Esc"], ui.loc("Menu_Cancel").unwrap_or("Cancel"))]
-        };
+        let entries: [(&[&str], &str); 4] = [(&["Enter"], "Send"), (&["Tab"], "Letter · Inventory"), (&["G", "H"], "Galleons"), (&["Esc"], ui.loc("Menu_Cancel").unwrap_or("Cancel"))];
         for (keys, label) in entries {
             if let Some((_, l)) = spawn_widget(&mut commands, &ui, &theme, LEGEND_ITEM, Some(panel), Some(Node { margin: UiRect::horizontal(px(12.0 * scale)), ..default() }), scale, phys) {
                 super::build::bind_legend(&mut commands, &ui, &l, keys, label, scale);
@@ -519,24 +656,10 @@ fn hash_of(h: impl std::hash::Hash) -> u64 {
     s.finish()
 }
 
-/// The status word over the lists.
-fn status(view: &TradeView, now: f32) -> String {
-    let s = &view.sync;
-    match (s.phase, s.accepted, s.confirmed) {
-        (TradePhase::Locked, _, (true, _)) => "Confirmed".into(),
-        (TradePhase::Locked, ..) if view.freeze_left(now) > 0.0 => format!("Locked {:.0}", view.freeze_left(now).ceil()),
-        (TradePhase::Locked, ..) => "Confirm".into(),
-        (_, (true, _), _) => "Accepted".into(),
-        (_, (false, true), _) => format!("{} accepted", s.partner),
-        _ => "Offer".into(),
-    }
-}
-
+/// The letter on HL's shop screen: the parcel or the bag.
 #[allow(clippy::too_many_arguments)]
 fn refresh(
     mut commands: Commands,
-    time: Res<Time<Real>>,
-    view: Res<TradeView>,
     mut state: ResMut<HlTradeUi>,
     mut ui: ResMut<HlUi>,
     theme: Res<UiTheme>,
@@ -548,19 +671,11 @@ fn refresh(
 ) {
     let Some((_, inst)) = state.inst.clone() else { return };
     let (scale, phys) = window_scale(&ui, &win);
-    // A letter shows as a trade with nobody: the parcel is "my offer".
-    let letter_sync;
-    let s = if state.letter {
-        letter_sync = TradeSync { partner: format!("Owl to {}", draft.to.clone().unwrap_or_default()), mine: draft.parcel.clone(), ..default() };
-        &letter_sync
-    } else {
-        &view.sync
-    };
+    let s = TradeSync { partner: format!("Owl to {}", draft.to.clone().unwrap_or_default()), mine: draft.parcel.clone(), ..default() };
     let bag: Vec<(String, u32)> = inv.items.iter().filter(|i| i.id != shared::inventory::FLOO_POWDER_ID).map(|i| (i.id.clone(), i.qty)).collect();
-    ui.request_icons(bag.iter().map(|r| r.0.as_str()).chain(s.theirs.items.iter().map(|i| i.id.as_str())));
-    let icons = bag.iter().filter(|r| ui.icon(&r.0).is_some()).count() + s.theirs.items.iter().filter(|r| ui.icon(&r.id).is_some()).count();
-    let now = time.elapsed_secs();
-    let key = hash_of((state.bag, &state.selected, s, &bag, inv.money, icons, status(&view, now), (scale * 100.0) as i32, &draft.text));
+    ui.request_icons(bag.iter().map(|r| r.0.as_str()));
+    let icons = bag.iter().filter(|r| ui.icon(&r.0).is_some()).count();
+    let key = hash_of((state.bag, &state.selected, &s, &bag, inv.money, icons, (scale * 100.0) as i32, &draft.text));
     if key == state.key {
         return;
     }
@@ -569,8 +684,7 @@ fn refresh(
         set_text(&mut commands, e, s.partner.clone());
     }
     if let Some(e) = inst.get("categoryText") {
-        let line = if state.letter { if draft.text.is_empty() { "Owl Post".to_owned() } else { draft.text.clone() } } else { status(&view, now) };
-        set_text(&mut commands, e, line);
+        set_text(&mut commands, e, if draft.text.is_empty() { "Owl Post".to_owned() } else { draft.text.clone() });
     }
     if let Some(e) = inst.get("MoneyBar/GalleonsText") {
         set_text(&mut commands, e, inv.money.to_string());
@@ -591,47 +705,27 @@ fn refresh(
             }
         }
     }
-    // Lists: the offers (theirs, yours) or the bag by HL's categories.
+    // The bag by HL's categories, or the parcel.
     let list_name = if state.bag { "PlayerVerticalBox" } else { "VendorVerticalBox" };
     let Some(list) = inst.get(list_name) else { return };
     commands.entity(list).despawn_children();
-    let groups: Vec<(String, Vec<(String, u32)>, bool)> = if state.bag {
-        let mut g: Vec<(String, Vec<(String, u32)>, bool)> = vec![];
-        for cat in CATEGORIES {
-            let items: Vec<(String, u32)> = bag.iter().filter(|r| category_of(&r.0) == *cat).cloned().collect();
-            if !items.is_empty() {
-                g.push((ui.loc(cat).unwrap_or(cat).to_owned(), items, true));
-            }
-        }
-        g
-    } else {
-        let me = ui.loc("Menu_You").unwrap_or("You").to_owned();
-        let accepted = ui.loc("UI_Accepted").or_else(|| ui.loc("Accepted")).unwrap_or("Accepted").to_owned();
-        let sides = [(s.partner.clone(), &s.theirs, s.accepted.1, false), (me, &s.mine, s.accepted.0, true)];
-        sides
-            .into_iter()
-            .filter(|side| !state.letter || side.3)
-            .map(|(name, o, ok, mine)| {
-                // Each side reads on its own: who, the gold only when some is offered, and their accept.
-                let mut label = name;
-                if o.gold > 0 {
-                    label.push_str(&format!(" · {} g", o.gold));
-                }
-                if ok && !state.letter {
-                    label.push_str(&format!(" · {accepted}"));
-                }
-                (label, o.items.iter().map(|i| (i.id.clone(), i.qty)).collect(), mine)
-            })
+    let groups: Vec<(String, Vec<(String, u32)>)> = if state.bag {
+        CATEGORIES
+            .iter()
+            .map(|cat| (ui.loc(cat).unwrap_or(cat).to_owned(), bag.iter().filter(|r| category_of(&r.0) == *cat).cloned().collect::<Vec<_>>()))
+            .filter(|g| !g.1.is_empty())
             .collect()
+    } else {
+        let mut label = ui.loc("Menu_You").unwrap_or("You").to_owned();
+        if s.mine.gold > 0 {
+            label.push_str(&format!(" · {} g", s.mine.gold));
+        }
+        vec![(label, s.mine.items.iter().map(|i| (i.id.clone(), i.qty)).collect())]
     };
-    // The offers (not the bag, not a letter): one row per item, its icon and then its name and count, so what is on
-    // the table reads without selecting anything (HL's vendor grid shows icons only; trailer review 2026-12-02).
-    let rows_view = !state.bag && !state.letter;
     let cell = desired_size(&ui, ICON_BUTTON).max(Vec2::splat(64.0));
     let gap = 8.0;
-    for (label, items, mine) in groups {
-        let stride = if rows_view { 1 } else { STRIDE };
-        let rows = items.len().div_ceil(stride).max(1);
+    for (label, items) in groups {
+        let rows = items.len().div_ceil(STRIDE).max(1);
         let height = 40.0 + rows as f32 * (cell.y + gap) + 16.0;
         let Some((_, g)) = spawn_widget(&mut commands, &ui, &theme, ITEM_GROUP, Some(list), Some(Node { width: percent(100), height: px(height * scale), flex_shrink: 0.0, ..default() }), scale, phys) else { continue };
         if let Some(t) = g.get("ItemCategoryLabel") {
@@ -640,41 +734,252 @@ fn refresh(
         let Some(grid) = g.get("ItemGrid") else { continue };
         commands.entity(grid).entry::<Node>().and_modify(move |mut n| {
             n.display = Display::Grid;
-            n.grid_template_columns = if rows_view {
-                vec![RepeatedGridTrack::px(1, cell.x * scale), RepeatedGridTrack::flex(1, 1.0)]
-            } else {
-                vec![RepeatedGridTrack::px(STRIDE as u16, cell.x * scale)]
-            };
+            n.grid_template_columns = vec![RepeatedGridTrack::px(STRIDE as u16, cell.x * scale)];
             n.grid_auto_rows = vec![GridTrack::px(cell.y * scale)];
             n.grid_template_rows = vec![];
             n.column_gap = px(gap * scale);
             n.row_gap = px(gap * scale);
         });
         for (k, (id, qty)) in items.iter().enumerate() {
-            let node = Node { grid_row: GridPlacement::start((k / stride + 1) as i16), grid_column: GridPlacement::start((k % stride + 1) as i16), width: px(cell.x * scale), height: px(cell.y * scale), ..default() };
-            if rows_view {
-                let name = ui.item_name(id).unwrap_or(id.as_str());
-                let text = if *qty > 1 { format!("{name}  ×{qty}") } else { name.to_owned() };
-                commands.spawn((
-                    Text::new(text),
-                    TextFont { font: bevy::text::FontSource::Handle(theme.body.clone().unwrap_or_default()), font_size: (30.0 * scale).into(), ..default() },
-                    TextColor(theme.text),
-                    Node { grid_row: GridPlacement::start((k + 1) as i16), grid_column: GridPlacement::start(2), align_self: AlignSelf::Center, margin: UiRect::left(px(16.0 * scale)), ..default() },
-                    ChildOf(grid),
-                ));
-            }
+            let node = Node { grid_row: GridPlacement::start((k / STRIDE + 1) as i16), grid_column: GridPlacement::start((k % STRIDE + 1) as i16), width: px(cell.x * scale), height: px(cell.y * scale), ..default() };
             let Some((_, b)) = spawn_widget(&mut commands, &ui, &theme, ICON_BUTTON, Some(grid), Some(node), scale, phys) else { continue };
             bind_icon(&mut commands, &ui, &theme, &b, id, *qty, state.selected.as_deref() == Some(id.as_str()));
-            // Offered from the bag: dim what is already all on the table.
+            // Dim what is already all in the parcel.
             if state.bag && s.mine.items.iter().any(|o| o.id == *id && o.qty >= *qty)
                 && let Some(e) = b.get("TheImage")
             {
                 set_tint(&mut commands, e, Color::srgba(1.0, 1.0, 1.0, 0.4));
             }
             if let Some(btn) = b.get("TheButton") {
-                commands.entity(btn).insert(TAct::Item { id: id.clone(), mine });
+                commands.entity(btn).insert(TAct::Item { id: id.clone(), mine: true, bag: state.bag });
             }
         }
+    }
+}
+
+/// HL's icon button for `id` in a `size`-square holder under `parent` (count in its corner when `qty` > 1).
+#[allow(clippy::too_many_arguments)]
+fn icon(commands: &mut Commands, ui: &HlUi, theme: &UiTheme, parent: Entity, id: Option<&str>, qty: u32, selected: bool, size: f32, scale: f32, phys: f32) -> Option<(Entity, HlInstance)> {
+    let cell = desired_size(ui, ICON_BUTTON).max(Vec2::splat(64.0));
+    let holder = Node { width: px(size * scale), height: px(size * scale), flex_shrink: 0.0, ..default() };
+    let (h, b) = spawn_widget(commands, ui, theme, ICON_BUTTON, Some(parent), Some(holder), scale * size / cell.x, phys)?;
+    match id {
+        Some(id) => bind_icon(commands, ui, theme, &b, id, qty, selected),
+        // An empty slot: HL's bare frame, faint.
+        None => {
+            bind_icon(commands, ui, theme, &b, "", 1, false);
+            set_opacity(commands, h, 0.35);
+        }
+    }
+    Some((h, b))
+}
+
+/// HL's details panel (`ui_theme::spawn_panel`'s colour and double outline) with the outline's slices
+/// drawn at [`FRAME_K`] × `scale` and an even fill inside it (HL's back mask is feathered unevenly,
+/// which read as a gap inside the frame on one side); `frame` is the outline's opacity. Returns the
+/// panel (content goes under it).
+fn hl_panel(commands: &mut Commands, parent: Entity, theme: &UiTheme, node: Node, scale: f32, frame: f32) -> Entity {
+    let m = Vec4::splat(theme.params.panel_margin);
+    let fine = |mut img: ImageNode| {
+        if let NodeImageMode::Sliced(s) = &mut img.image_mode {
+            s.max_corner_scale = FRAME_K * scale;
+        }
+        img
+    };
+    let id = commands.spawn((node, ChildOf(parent))).id();
+    let inset = px(6.0 * scale);
+    commands.spawn((Node { position_type: PositionType::Absolute, left: inset, right: inset, top: inset, bottom: inset, ..default() }, BackgroundColor(theme.panel_a), Pickable::IGNORE, ChildOf(id)));
+    if let Some(img) = theme.sliced("panel_frame", m, theme.gold.with_alpha(frame)) {
+        commands.spawn((fine(img), Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: px(0), bottom: px(0), ..default() }, Pickable::IGNORE, ChildOf(id)));
+    }
+    id
+}
+
+/// Text on one line (cut by [`clip`] before it gets here).
+fn one_line() -> TextLayout {
+    TextLayout { linebreak: bevy::text::LineBreak::NoWrap, ..default() }
+}
+
+/// The trade window: one panel (yours, theirs, the button and the notice line), your bag beside it,
+/// and the key hints at the bottom right as on HL's screens. Rebuilt when what it shows changes; the
+/// button's countdown and the notice update every frame.
+#[allow(clippy::too_many_arguments)]
+fn trade_screen(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    view: Res<TradeView>,
+    mut state: ResMut<HlTradeUi>,
+    mut ui: ResMut<HlUi>,
+    theme: Res<UiTheme>,
+    inv: Res<PlayerInventory>,
+    win: Query<&Window, With<PrimaryWindow>>,
+    scrolls: Query<&bevy::ui::ScrollPosition, With<BagGrid>>,
+) {
+    let (scale, phys) = window_scale(&ui, &win);
+    let open = view.open();
+    if !open || (state.trade_root.is_some() && (scale - state.trade_scale).abs() > 0.01) {
+        if let Some(r) = state.trade_root.take() {
+            commands.entity(r).despawn();
+        }
+        (state.trade_key, state.action_text, state.notice_text) = (0, None, None);
+        if !open {
+            return;
+        }
+    }
+    if let Ok(p) = scrolls.single() {
+        state.bag_scroll = p.0.y;
+    }
+    let s = &view.sync;
+    let now = time.elapsed_secs();
+    let frozen = s.phase == TradePhase::Locked;
+    let show_bag = state.bag && !frozen;
+    let bag: Vec<(String, u32)> = inv.items.iter().filter(|i| i.id != shared::inventory::FLOO_POWDER_ID).map(|i| (i.id.clone(), i.qty)).collect();
+    let ids: Vec<&str> = bag.iter().map(|r| r.0.as_str()).chain(s.mine.items.iter().chain(&s.theirs.items).map(|i| i.id.as_str())).chain([GALLEONS]).collect();
+    ui.request_icons(ids.iter().copied());
+    if !theme.settled() || TRADE_WIDGETS.iter().any(|n| ui.ready(n).is_none()) || !super::build::keys_ready(&mut ui, &["Enter", "Tab", "G", "H", "Esc"]) {
+        return;
+    }
+    let (label, enabled, act) = action(&view, now);
+    let icons = ids.iter().filter(|id| ui.icon(id).is_some()).count();
+    let view_w = win.single().map(|w| crate::shot::view_size(w).x).unwrap_or(1920.0);
+    let key = hash_of(((show_bag, &state.selected, state.selected_bag), (&s.partner, &s.mine, &s.theirs, s.accepted, s.confirmed, frozen, enabled), (&bag, inv.money, icons, (scale * 100.0) as i32, view_w as i32)));
+    if key != state.trade_key {
+        state.trade_key = key;
+        state.trade_scale = scale;
+        let root = match state.trade_root {
+            Some(r) => {
+                commands.entity(r).despawn_children();
+                r
+            }
+            None => {
+                // A light scrim: the offers read over any scene, the partner stays in view.
+                let r = commands
+                    .spawn((TradeRoot, Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), ..default() }, BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.3)), GlobalZIndex(500), Name::new("HL trade screen")))
+                    .id();
+                state.trade_root = Some(r);
+                r
+            }
+        };
+        let u = |v: f32| px(v * scale);
+        let shift = if show_bag { bag_shift(view_w, scale) } else { 0.0 };
+        let center = commands.spawn((Node { position_type: PositionType::Absolute, left: px(0), right: px(0), top: u(PANEL_TOP), justify_content: JustifyContent::Center, ..default() }, ChildOf(root))).id();
+        // Frozen: the outline turns full gold (the offers are what will change hands).
+        let panel = hl_panel(&mut commands, center, &theme, Node { flex_direction: FlexDirection::Column, width: u(panel_w()), padding: UiRect::axes(u(PAD_X), u(PAD_Y)), row_gap: u(14.0), margin: UiRect::left(px(shift)), ..default() }, scale, if frozen { 1.0 } else { 0.5 });
+        let hair = theme.gold.with_alpha(0.3);
+        let cols = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: u(COL_GAP), ..default() }, ChildOf(panel))).id();
+        let me = ui.loc("Menu_You").unwrap_or("You").to_owned();
+        let name_of = |id: &str| ui.item_name(id).map(str::to_owned).unwrap_or_else(|| crate::inventory::display_label(id));
+        let sides = [(me, &s.mine, s.accepted.0, s.confirmed.0, true), (s.partner.clone(), &s.theirs, s.accepted.1, s.confirmed.1, false)];
+        for (k, (name, offer, accepted, confirmed, mine)) in sides.into_iter().enumerate() {
+            if k == 1 {
+                commands.spawn((Node { width: px(1.0_f32.max(scale)), ..default() }, BackgroundColor(hair), ChildOf(cols)));
+            }
+            let col = commands.spawn((Node { flex_direction: FlexDirection::Column, width: u(COL_W), row_gap: u(ROW_GAP), ..default() }, ChildOf(cols))).id();
+            let head = commands.spawn((Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, height: u(36.0), ..default() }, ChildOf(col))).id();
+            let step = mark(accepted, confirmed);
+            let name_color = if step.is_some() { theme.gold } else { theme.text };
+            commands.spawn((theme.text(clip(&name, NAME_CHARS).to_uppercase(), 26.0 * scale, name_color, FontRole::Header), one_line(), ChildOf(head)));
+            if let Some(m) = step {
+                commands.spawn((theme.text(m.to_uppercase(), 17.0 * scale, theme.gold, FontRole::Header), one_line(), ChildOf(head)));
+            }
+            commands.spawn((Node { height: px(1.0_f32.max(scale)), margin: UiRect::bottom(u(4.0)), ..default() }, BackgroundColor(hair), ChildOf(col)));
+            let rows = rows_of(offer, &name_of);
+            if rows.is_empty() {
+                let row = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, height: u(ROW_H), ..default() }, ChildOf(col))).id();
+                icon(&mut commands, &ui, &theme, row, None, 1, false, ROW_H, scale, phys);
+            }
+            for r in rows {
+                let row = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: u(14.0), height: u(ROW_H), ..default() }, ChildOf(col))).id();
+                let id = r.id.as_deref().unwrap_or(GALLEONS);
+                let picked = mine && !state.selected_bag && r.id.is_some() && state.selected.as_deref() == Some(id);
+                if let Some((_, b)) = icon(&mut commands, &ui, &theme, row, Some(id), 1, picked, ROW_H, scale, phys)
+                    && mine
+                    && !frozen
+                    && r.id.is_some()
+                    && let Some(btn) = b.get("TheButton")
+                {
+                    commands.entity(btn).insert(TAct::Item { id: id.to_owned(), mine: true, bag: false });
+                }
+                commands.spawn((theme.text(r.name, 22.0 * scale, theme.text, FontRole::Body), one_line(), Node { flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), overflow: Overflow::clip(), ..default() }, ChildOf(row)));
+                let count_color = if r.id.is_none() { theme.gold } else { theme.dim };
+                commands.spawn((theme.text(r.count, 22.0 * scale, count_color, FontRole::Body), one_line(), Node { flex_shrink: 0.0, ..default() }, ChildOf(row)));
+            }
+        }
+        // The last line: a refusal on the left, the button on the right.
+        commands.spawn((Node { height: px(1.0_f32.max(scale)), margin: UiRect::top(u(6.0)), ..default() }, BackgroundColor(hair), ChildOf(panel)));
+        let foot = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: u(20.0), min_height: u(54.0), ..default() }, ChildOf(panel))).id();
+        let note = commands.spawn((theme.text("", 18.0 * scale, theme.error, FontRole::Body), Node { flex_grow: 1.0, flex_shrink: 1.0, ..default() }, ChildOf(foot))).id();
+        state.notice_text = Some(note);
+        state.action_text = None;
+        let holder = Node { width: u(230.0), height: u(54.0), flex_shrink: 0.0, ..default() };
+        if let Some((h, b)) = spawn_widget(&mut commands, &ui, &theme, MENU_BUTTON, Some(foot), Some(holder), scale, phys) {
+            if let Some(t) = b.get("TheText") {
+                set_text(&mut commands, t, label.to_uppercase());
+                state.action_text = Some(t);
+                if enabled {
+                    set_tint(&mut commands, t, theme.gold);
+                }
+            }
+            if !enabled {
+                set_opacity(&mut commands, h, 0.45);
+            } else if let Some(btn) = b.get("TheButton") {
+                commands.entity(btn).insert(act);
+            }
+        }
+        // The bag, left of the offers, top-aligned with them.
+        if show_bag {
+            let bp = hl_panel(
+                &mut commands,
+                panel,
+                &theme,
+                Node { position_type: PositionType::Absolute, right: percent(100), top: px(0), margin: UiRect::right(u(BAG_SPACE)), width: u(bag_w()), flex_direction: FlexDirection::Column, padding: UiRect::all(u(BAG_PAD)), row_gap: u(12.0), ..default() },
+                scale,
+                0.5,
+            );
+            let head = commands.spawn((Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, height: u(36.0), ..default() }, ChildOf(bp))).id();
+            commands.spawn((theme.text(ui.loc("Menu_Inventory").unwrap_or("Inventory").to_uppercase(), 22.0 * scale, theme.text, FontRole::Header), one_line(), ChildOf(head)));
+            let purse = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: u(6.0), ..default() }, ChildOf(head))).id();
+            commands.spawn((theme.text(inv.money.to_string(), 22.0 * scale, theme.gold, FontRole::Body), one_line(), ChildOf(purse)));
+            if let Some(img) = ui.icon(GALLEONS) {
+                commands.spawn((ImageNode::new(img), Node { width: u(28.0), height: u(28.0), ..default() }, ChildOf(purse)));
+            }
+            commands.spawn((Node { height: px(1.0_f32.max(scale)), ..default() }, BackgroundColor(hair), ChildOf(bp)));
+            let grid = commands
+                .spawn((
+                    Node { display: Display::Grid, grid_template_columns: vec![RepeatedGridTrack::px(BAG_COLS as u16, BAG_CELL * scale)], grid_auto_rows: vec![GridTrack::px(BAG_CELL * scale)], column_gap: u(BAG_GAP), row_gap: u(BAG_GAP), max_height: u(BAG_MAX_H), overflow: Overflow::scroll_y(), ..default() },
+                    bevy::ui::ScrollPosition(Vec2::new(0.0, state.bag_scroll)),
+                    bevy::ui::RelativeCursorPosition::default(),
+                    super::anim::HlScroll,
+                    BagGrid,
+                    ChildOf(bp),
+                ))
+                .id();
+            for (id, qty) in &bag {
+                let picked = state.selected_bag && state.selected.as_deref() == Some(id.as_str());
+                let Some((h, b)) = icon(&mut commands, &ui, &theme, grid, Some(id), *qty, picked, BAG_CELL, scale, phys) else { continue };
+                // All of it already offered: faint, like HL's sold-out stock.
+                if s.mine.items.iter().any(|o| o.id == *id && o.qty >= *qty) {
+                    set_opacity(&mut commands, h, 0.4);
+                }
+                if let Some(btn) = b.get("TheButton") {
+                    commands.entity(btn).insert(TAct::Item { id: id.clone(), mine: true, bag: true });
+                }
+            }
+        }
+        // HL's key hints, bottom right as on its own screens.
+        let hints = commands.spawn((Node { position_type: PositionType::Absolute, right: u(48.0), bottom: u(24.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: u(24.0), ..default() }, ChildOf(root))).id();
+        for (keys, text) in legend(frozen, ui.loc("Menu_Cancel").unwrap_or("Cancel")) {
+            if let Some((_, l)) = spawn_widget(&mut commands, &ui, &theme, LEGEND_ITEM, Some(hints), Some(Node::default()), scale, phys) {
+                super::build::bind_legend(&mut commands, &ui, &l, keys, &text, scale);
+            }
+        }
+    }
+    // Every frame: the button's countdown and the notice line.
+    if let Some(t) = state.action_text {
+        set_text(&mut commands, t, label.to_uppercase());
+    }
+    if let Some(t) = state.notice_text {
+        set_text(&mut commands, t, notice(&view, now).unwrap_or_default());
     }
 }
 
@@ -684,11 +989,10 @@ fn clicks(q: Query<(&Interaction, &TAct), Changed<Interaction>>, mut state: ResM
             continue;
         }
         // A letter: the parcel takes the clicks, Send posts it.
-        if state.letter {
+        if state.inst.is_some() && !view.open() {
             match act {
-                TAct::Item { id, mine: true } if state.selected.as_deref() == Some(id.as_str()) => {
-                    let delta = if state.bag { 1 } else { -1 };
-                    draft.parcel = edit_offer(&draft.parcel, &inv, id, delta);
+                TAct::Item { id, bag, .. } if state.selected.as_deref() == Some(id.as_str()) => {
+                    draft.parcel = edit_offer(&draft.parcel, &inv, id, if *bag { 1 } else { -1 });
                     continue;
                 }
                 TAct::Accept => {
@@ -702,13 +1006,13 @@ fn clicks(q: Query<(&Interaction, &TAct), Changed<Interaction>>, mut state: ResM
             }
         }
         match act {
-            TAct::Item { id, mine } => {
-                if state.selected.as_deref() != Some(id.as_str()) {
+            TAct::Item { id, mine, bag } => {
+                if state.selected.as_deref() != Some(id.as_str()) || state.selected_bag != *bag {
                     state.selected = Some(id.clone());
+                    state.selected_bag = *bag;
                 } else if *mine {
-                    // Bag: offer one more; your offer: take one back. Their items only select.
-                    let delta = if state.bag { 1 } else { -1 };
-                    push(Command::Trade(TradeRequest::Offer(edit_offer(&view.sync.mine, &inv, id, delta))));
+                    // Bag: offer one more; your offer: take one back.
+                    push(Command::Trade(TradeRequest::Offer(edit_offer(&view.sync.mine, &inv, id, if *bag { 1 } else { -1 }))));
                 }
             }
             TAct::Tab(b) => {
@@ -718,24 +1022,6 @@ fn clicks(q: Query<(&Interaction, &TAct), Changed<Interaction>>, mut state: ResM
             TAct::Accept => push(Command::Trade(TradeRequest::Accept)),
             TAct::Confirm => push(Command::Trade(TradeRequest::Confirm)),
         }
-    }
-}
-
-/// A refusal shows in HL's error banner (`ErrorMessageOverlay` + `TriggerErrorMessage`).
-fn error_banner(mut commands: Commands, mut state: ResMut<HlTradeUi>, view: Res<TradeView>, mut players: Query<&mut HlAnimPlayer>) {
-    let Some((holder, inst)) = state.inst.clone() else { return };
-    if view.sync.reason.is_empty() || view.at <= state.error_shown_at {
-        return;
-    }
-    state.error_shown_at = view.at;
-    if let Some(e) = inst.get("ErrorMessageText") {
-        set_text(&mut commands, e, view.sync.reason.clone());
-    }
-    if let Some(e) = inst.get("ErrorMessageOverlay") {
-        set_shown(&mut commands, e, true);
-    }
-    if let Ok(mut p) = players.get_mut(holder) {
-        p.play(&inst, "TriggerErrorMessage", false);
     }
 }
 
@@ -781,11 +1067,88 @@ mod tests {
         assert_eq!(shared::trade::parse_command("/owl send Ada Spider_Fang:1 g:10").map(|c| matches!(c, Command::Mail(MailRequest::Send(_)))), Some(true), "the same request as the chat line");
     }
 
+    fn view(phase: TradePhase, accepted: (bool, bool), confirmed: (bool, bool), freeze_ms: u32) -> TradeView {
+        TradeView { sync: TradeSync { phase, partner: "Bea".into(), accepted, confirmed, freeze_ms, ..default() }, at: 10.0, done: 0 }
+    }
+
+    /// Long names are cut with "…" (never past the budget); short ones stay whole.
+    #[test]
+    fn names_fit_their_column() {
+        assert_eq!(clip("Moonstone", ITEM_CHARS), "Moonstone");
+        let long = clip("Exceptionally Long Wiggenweld Potion of the Ages", ITEM_CHARS);
+        assert_eq!(long.chars().count(), ITEM_CHARS);
+        assert!(long.ends_with('…') && !long.ends_with(" …"), "{long}");
+        assert_eq!(clip(&"W".repeat(32), NAME_CHARS).chars().count(), NAME_CHARS, "a 32-character player name");
+        assert_eq!(clip("", 4), "");
+    }
+
+    /// One row per item (its count only when more than one), then the galleons; nothing for an empty offer.
+    #[test]
+    fn offers_read_as_rows() {
+        let o = Offer { items: vec![ItemStack { id: "Moonstone".into(), qty: 5 }, ItemStack { id: "Maxima".into(), qty: 1 }], gold: 20 };
+        let rows = rows_of(&o, |id| id.to_uppercase());
+        assert_eq!(rows.iter().map(|r| (r.id.as_deref(), r.name.as_str(), r.count.as_str())).collect::<Vec<_>>(), [(Some("Moonstone"), "MOONSTONE", "×5"), (Some("Maxima"), "MAXIMA", ""), (None, "GALLEONS", "20")]);
+        assert!(rows_of(&Offer::default(), str::to_owned).is_empty());
+        // A full offer: every stack and the galleons, each on its own row.
+        let full = Offer { items: (0..TRADE_MAX_STACKS).map(|i| ItemStack { id: format!("Item{i}"), qty: 2 }).collect(), gold: 5 };
+        assert_eq!(rows_of(&full, str::to_owned).len(), TRADE_MAX_STACKS + 1);
+    }
+
+    /// Each side's step, and the one button through the trade: accept, wait out the freeze, confirm.
+    #[test]
+    fn the_button_follows_the_trade() {
+        assert_eq!(mark(false, false), None);
+        assert_eq!(mark(true, false), Some("Accepted"));
+        assert_eq!(mark(true, true), Some("Confirmed"));
+        let a = |v: &TradeView, now: f32| {
+            let (l, on, _) = action(v, now);
+            (l, on)
+        };
+        assert_eq!(a(&view(TradePhase::Open, (false, false), (false, false), 0), 10.0), ("Accept".into(), false), "nothing offered yet");
+        let mut offered = view(TradePhase::Open, (false, true), (false, false), 0);
+        offered.sync.theirs.gold = 5;
+        assert_eq!(a(&offered, 10.0), ("Accept".into(), true));
+        assert_eq!(a(&view(TradePhase::Open, (true, false), (false, false), 0), 10.0), ("Accepted".into(), false));
+        let frozen = view(TradePhase::Locked, (true, true), (false, false), 3000);
+        assert_eq!(a(&frozen, 10.2), ("Confirm 3".into(), false));
+        assert_eq!(a(&frozen, 12.5), ("Confirm 1".into(), false));
+        assert_eq!(a(&frozen, 13.1), ("Confirm".into(), true));
+        assert!(matches!(action(&frozen, 13.1).2, TAct::Confirm));
+        assert_eq!(a(&view(TradePhase::Locked, (true, true), (true, false), 0), 20.0), ("Confirmed".into(), false));
+    }
+
+    /// A refusal shows for a few seconds, capitalised; frozen offers hide the editing keys.
+    #[test]
+    fn notices_and_hints() {
+        let mut v = view(TradePhase::Open, (false, false), (false, false), 0);
+        assert_eq!(notice(&v, 11.0), None);
+        v.sync.reason = "galleons can be traded after 5 hours of play (0.5 h so far); goods can be traded now".into();
+        assert_eq!(notice(&v, 11.0).as_deref(), Some("Galleons can be traded after 5 hours of play (0.5 h so far); goods can be traded now"));
+        assert_eq!(notice(&v, 10.0 + NOTICE_S + 0.1), None);
+        let keys = |f| legend(f, "Cancel").into_iter().map(|(k, l)| format!("{}:{l}", k.join("+"))).collect::<Vec<_>>();
+        assert_eq!(keys(false), ["Enter:Accept", "Tab:Inventory", "G+H:Galleons", "Esc:Cancel"]);
+        assert_eq!(keys(true), ["Enter:Confirm", "Esc:Cancel"]);
+    }
+
+    /// The offers sit centred; the bag beside them pushes them right only when a narrow window needs it.
+    #[test]
+    fn the_bag_stays_on_screen() {
+        for (w, scale) in [(1920.0, 1.0), (1280.0, 0.666)] {
+            assert_eq!(bag_shift(w, scale), 0.0, "{w}");
+            let left = (w - panel_w() * scale) / 2.0 - (bag_w() + BAG_SPACE) * scale;
+            assert!(left >= 16.0 * scale, "{w}: bag at {left}");
+        }
+        let (w, scale) = (1024.0, 0.711);
+        let left = (w - panel_w() * scale) / 2.0 + bag_shift(w, scale) / 2.0 - (bag_w() + BAG_SPACE) * scale;
+        assert!((left - 16.0 * scale).abs() < 0.01, "a 4:3 window: {left}");
+        assert!(panel_w() <= 900.0, "compact: {}", panel_w());
+    }
+
     #[test]
     fn systems_initialise() {
         let mut world = World::new();
         let mut s = Schedule::default();
-        s.add_systems((net_io, keys, build, refresh, clicks, error_banner));
+        s.add_systems((net_io, keys, build, refresh, trade_screen, clicks));
         s.initialize(&mut world).unwrap();
     }
 }

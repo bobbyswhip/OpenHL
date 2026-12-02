@@ -723,10 +723,12 @@ fn hide_under_menus(
     inv: Res<super::inventory::HlInventoryUi>,
     spells: Option<Res<super::spellsel::HlSpellSel>>,
     school: Option<Res<crate::school::ui::SchoolUi>>,
+    trade: Option<Res<super::trade::TradeView>>,
     mut q: Query<&mut Visibility, With<HlHudRoot>>,
 ) {
     let Some(root) = hud.root else { return };
-    let menu = vendor.open || inv.open || spells.is_some_and(|s| s.open) || school.is_some_and(|s| s.page_open());
+    // The trade window too: its key hints sit where the HUD's bottom-right meters are.
+    let menu = vendor.open || inv.open || spells.is_some_and(|s| s.open) || school.is_some_and(|s| s.page_open()) || trade.is_some_and(|t| t.open());
     let want = if menu { Visibility::Hidden } else { Visibility::Inherited };
     if let Ok(mut v) = q.get_mut(root)
         && *v != want
@@ -794,6 +796,12 @@ mod tests {
         world.resource_mut::<crate::school::ui::SchoolUi>().panel.clear();
         s.run(&mut world);
         assert_eq!(*world.get::<Visibility>(root).unwrap(), Visibility::Inherited, "no page: shown");
+        // An open trade window hides it as well.
+        let mut t = super::super::trade::TradeView::default();
+        t.sync.phase = shared::trade::TradePhase::Open;
+        world.insert_resource(t);
+        s.run(&mut world);
+        assert_eq!(*world.get::<Visibility>(root).unwrap(), Visibility::Hidden, "trade: hidden");
     }
 
     #[test]

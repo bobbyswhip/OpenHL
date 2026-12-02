@@ -96,6 +96,7 @@ fn configure(app: &mut App, a: &Args) -> Result<()> {
             if a.target == "trade" {
                 app.insert_resource(sample_trade());
             }
+            let trade_bag = (a.target == "trade").then(|| crate::inventory::PlayerInventory { items: TRADE_BAG.iter().map(|(id, qty)| ItemStack { id: (*id).into(), qty: *qty }).collect(), ..sample_inventory() });
             if a.target == "owlpost" {
                 app.insert_resource(sample_mail());
             }
@@ -163,7 +164,7 @@ fn configure(app: &mut App, a: &Args) -> Result<()> {
             }
             app.add_plugins(super::HlScreensPlugin)
                 .init_resource::<crate::inventory::LastFeedback>()
-                .insert_resource(sample_inventory())
+                .insert_resource(trade_bag.unwrap_or_else(sample_inventory))
                 // Economy Stage G: a player's Market Day stall on HL's vendor screen (sample data, as the server sends it).
                 .insert_resource(if a.target == "stall" { sample_stall() } else { sample_browser() });
             // UI-fix pass: the Room of Requirement plot on HL's potting screen, and HL's Vivarium screen
@@ -412,16 +413,60 @@ fn sample_project() -> super::loom::CraftsView {
 }
 
 fn sample_trade() -> super::trade::TradeView {
+    super::trade::TradeView { sync: trade_state("accepted"), ..Default::default() }
+}
+
+/// What a trader carries in the trade preview (a full offer's eight stacks and more).
+const TRADE_BAG: [(&str, u32); 14] = [
+    ("WoundCleaning", 3),
+    ("Moonstone", 12),
+    ("Maxima", 2),
+    ("Edurus", 4),
+    ("FelixFelicis", 1),
+    ("InvisibilityPotion", 2),
+    ("AutoDamagePotion", 3),
+    ("LeechJuice", 6),
+    ("Spider_Fang", 9),
+    ("Fluxweed_Byproduct", 5),
+    ("Mandrake_Byproduct", 2),
+    ("Back_001_Common", 1),
+    ("Head_004_Rare", 1),
+    ("Back_003_Rare", 1),
+];
+
+/// The trade preview's states (`tradestate:<name>` steps), as the server sends them.
+fn trade_state(name: &str) -> shared::trade::TradeSync {
     use shared::trade::{Offer, TradePhase, TradeSync};
-    let sync = TradeSync {
-        phase: TradePhase::Open,
-        partner: "Bea Hartley".into(),
-        mine: Offer { items: vec![ItemStack { id: "WoundCleaning".into(), qty: 2 }, ItemStack { id: "Moonstone".into(), qty: 5 }], gold: 20 },
-        theirs: Offer { items: vec![ItemStack { id: "Maxima".into(), qty: 1 }, ItemStack { id: "Back_002_Rare".into(), qty: 1 }], gold: 0 },
-        accepted: (false, true),
-        ..Default::default()
+    let st = |id: &str, qty| ItemStack { id: id.into(), qty };
+    let one = (Offer { items: vec![st("WoundCleaning", 2)], gold: 0 }, Offer { items: vec![st("Maxima", 1)], gold: 0 });
+    // Eight stacks a side (the most), galleons, and names long enough to be cut.
+    let full = (
+        Offer { items: TRADE_BAG[..8].iter().map(|(id, q)| st(id, (*q).min(3))).collect(), gold: 150 },
+        Offer {
+            items: vec![
+                st("Ashwinder_Eggs_From_The_Forbidden_Forest_Edge", 4),
+                st("TrollMucus", 2),
+                st("Back_002_Rare", 1),
+                st("Knotgrass_Byproduct", 10),
+                st("LeapingToadstool_Byproduct", 6),
+                st("StenchOfTheDead", 1),
+                st("Shrivelfig_Byproduct", 3),
+                st("Dugbog_Pellet", 2),
+            ],
+            gold: 2000,
+        },
+    );
+    let (offers, phase, accepted, confirmed, freeze_ms, reason) = match name {
+        "empty" => ((Offer::default(), Offer::default()), TradePhase::Open, (false, false), (false, false), 0, ""),
+        "one" => (one, TradePhase::Open, (false, false), (false, false), 0, ""),
+        "notice" => (one, TradePhase::Open, (false, false), (false, false), 0, "galleons can be traded after 5 hours of play (0.5 h so far); goods can be traded now"),
+        "full" => (full, TradePhase::Open, (false, false), (false, false), 0, ""),
+        "accepted" => (full, TradePhase::Open, (false, true), (false, false), 0, ""),
+        "frozen" => (full, TradePhase::Locked, (true, true), (false, false), 3000, ""),
+        "confirm" => (full, TradePhase::Locked, (true, true), (false, true), 0, ""),
+        _ => (one, TradePhase::Open, (false, false), (false, false), 0, ""),
     };
-    super::trade::TradeView { sync, ..Default::default() }
+    TradeSync { phase, partner: "Bea Hartley".into(), mine: offers.0, theirs: offers.1, accepted, confirmed, freeze_ms, reason: reason.into() }
 }
 
 fn sample_mail() -> super::owlpost::MailView {
@@ -615,7 +660,33 @@ fn drive(
     let steps: &[&str] = match args.target.as_str() {
         "vendor" => &["shot:buy", "select:Back_002_Rare", "shot:selected", "rebuild", "shot:rebuilt", "sell", "shot:sell", "exit"],
         "stall" => &["shot:stall", "select:Maxima", "shot:selected", "exit"],
-        "trade" => &["wait", "shot:offers", "tradebag", "wait", "shot:bag", "exit"],
+        "trade" => &[
+            "tradestate:empty",
+            "wait",
+            "shot:1_empty",
+            "tradestate:one",
+            "wait",
+            "shot:2_one",
+            "tradestate:full",
+            "wait",
+            "shot:3_full",
+            "tradestate:accepted",
+            "wait",
+            "shot:4_accepted",
+            // No wait: the shot lands mid-freeze (the button counting down).
+            "tradestate:frozen",
+            "shot:5_frozen",
+            "tradestate:confirm",
+            "wait",
+            "shot:6_confirm",
+            "tradestate:notice",
+            "wait",
+            "shot:7_notice",
+            "tradeoffers",
+            "wait",
+            "shot:8_nobag",
+            "exit",
+        ],
         "letter" => &["wait", "shot:bag", "tradeoffers", "wait", "shot:parcel", "exit"],
         "project" => &["wait", "shot:needs", "projbag", "wait", "shot:bag", "exit"],
         "decor" => &["wait", "wait", "shot:conjure", "decorroom", "wait", "shot:room", "decortransform", "wait", "shot:transform", "exit"],
@@ -835,6 +906,14 @@ fn drive(
             if let Some(mut x) = w.get_resource_mut::<super::exchange::HlExchangeUi>() {
                 x.tab = tab;
                 x.selected = None;
+            }
+        });
+    } else if let Some(name) = step.strip_prefix("tradestate:") {
+        let sync = trade_state(name);
+        commands.queue(move |w: &mut World| {
+            let at = w.resource::<Time<Real>>().elapsed_secs();
+            if let Some(mut t) = w.get_resource_mut::<super::trade::TradeView>() {
+                (t.sync, t.at) = (sync, at);
             }
         });
     } else if *step == "tradebag" || *step == "tradeoffers" {

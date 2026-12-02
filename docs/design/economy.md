@@ -355,9 +355,11 @@ HL pieces: `GearStatUpgrade` (38 rows: rarity × stat × level → by-products),
   beasts, Floo Powder (it's a sink: it shouldn't move between characters; owner may relax),
   `HouseToken`.
 - **No tax** on direct trade (it's social). Abuse is handled in §9.
-- UI: HL has no trade screen. Build it from `UI_BP_Vendor` (two `UI_BP_Vendor_ItemGroup` columns:
-  yours / theirs), `UI_BP_InventoryIconButton` cells and `UI_BP_MenuTextButton` for accept and
-  confirm, through hlui like the vendor screen (`client/src/hlui/vendor.rs`).
+- UI: HL has no trade screen. One panel sized to its content on HL's details-panel frame
+  (`ui_theme::spawn_panel`): yours / theirs side by side, each under its player's name and step,
+  `UI_BP_InventoryIconButton` rows with name and count, your bag beside it, one
+  `UI_BP_MenuTextButton` that accepts and then confirms, HL's legend items for the keys
+  (`client/src/hlui/trade.rs`).
 - Escape `OPENHL_TRADE=0`.
 
 ### 6.2 Owl Post
