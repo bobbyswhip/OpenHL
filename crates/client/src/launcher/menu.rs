@@ -68,21 +68,39 @@ pub(super) fn btn_visuals(theme: Res<UiTheme>, mut q: Query<(&Interaction, &Btn,
     }
 }
 
+/// A text field's height (px at scale 1). Fixed: a crowded form never squeezes its fields.
+pub(super) const FIELD_H: f32 = 44.0;
+
 /// A text field: a dark well with a thin neutral line (gold when focused). Empty fields show their
 /// placeholder, focused or not.
 pub(super) fn field(commands: &mut Commands, parent: Entity, theme: &UiTheme, value: &str, placeholder: &str, act: Act, focused: bool, w: f32, s: f32) {
+    field_sized(commands, parent, theme, value, placeholder, act, focused, w, FIELD_H * s, 18.0 * s, s);
+}
+
+/// [`field`] at `h` px tall with `font` px text (the server list's compact Search / address fields).
+pub(super) fn field_sized(commands: &mut Commands, parent: Entity, theme: &UiTheme, value: &str, placeholder: &str, act: Act, focused: bool, w: f32, h: f32, font: f32, s: f32) {
     let b = commands
         .spawn((
             Button,
             act,
-            Node { width: px(w), height: px(46.0 * s), padding: UiRect::horizontal(px(14.0 * s)), align_items: AlignItems::Center, border: UiRect::all(px(1.0)), border_radius: BorderRadius::all(px(6.0 * s)), overflow: Overflow::clip(), ..default() },
+            Node {
+                width: px(w),
+                height: px(h),
+                flex_shrink: 0.0,
+                padding: UiRect::horizontal(px(12.0 * s)),
+                align_items: AlignItems::Center,
+                border: UiRect::all(px(1.0)),
+                border_radius: BorderRadius::all(px(6.0 * s)),
+                overflow: Overflow::clip(),
+                ..default()
+            },
             BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.42)),
-            BorderColor::all(if focused { theme.gold.with_alpha(0.9) } else { Color::srgba(1.0, 1.0, 1.0, 0.16) }),
+            BorderColor::all(if focused { theme.gold.with_alpha(0.9) } else { Color::srgba(1.0, 1.0, 1.0, 0.22) }),
             ChildOf(parent),
         ))
         .id();
     let (t, c) = if value.is_empty() { (placeholder.to_owned(), theme.dim) } else { (format!("{value}{}", if focused { "_" } else { "" }), theme.text) };
-    commands.spawn((theme.text(t, 18.0 * s, c, FontRole::Body), Pickable::IGNORE, ChildOf(b)));
+    commands.spawn((theme.text(t, font, c, FontRole::Body), TextLayout { linebreak: bevy::text::LineBreak::NoWrap, ..default() }, Pickable::IGNORE, ChildOf(b)));
 }
 
 /// The main menu's widths and heights (px at scale 1).
@@ -130,9 +148,10 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
 }
 
 /// A modal over the launcher: a dim scrim, one plain panel with a title, the body lines (the first
-/// can be the big one: a code), and its buttons (the recovery code, Trust it).
-pub(super) fn modal(commands: &mut Commands, theme: &UiTheme, title: &str, big: Option<&str>, body: &str, buttons: &[(&str, Act, bool)], s: f32) {
-    let p = modal_panel(commands, theme, title, s);
+/// can be the big one: a code), and its buttons (the recovery code, Trust it). `top`: the window's
+/// band the modal must stay under (the lockup: [`modal_top`]).
+pub(super) fn modal(commands: &mut Commands, theme: &UiTheme, title: &str, big: Option<&str>, body: &str, buttons: &[(&str, Act, bool)], top: f32, s: f32) {
+    let p = modal_panel(commands, theme, title, top, s);
     if let Some(b) = big {
         commands.spawn((theme.text(b, 30.0 * s, theme.text, FontRole::Header), ChildOf(p)));
     }
@@ -155,7 +174,7 @@ fn modal_buttons(commands: &mut Commands, p: Entity, buttons: &[(&str, Act, bool
 /// one line (sending, the refusal) or, once sent, the confirmation and Done.
 pub(super) fn report_modal(commands: &mut Commands, theme: &UiTheme, f: &super::directory::ReportForm, focused: bool, s: f32) {
     use super::directory::{Reason, ReportStage};
-    let p = modal_panel(commands, theme, &format!("Report {}", f.name), s);
+    let p = modal_panel(commands, theme, &format!("Report {}", f.name), 0.0, s);
     if f.stage == ReportStage::Sent {
         commands.spawn((theme.text("Report sent.", 16.0 * s, theme.text, FontRole::Body), ChildOf(p)));
         modal_buttons(commands, p, &[("Done", Act::CloseReport, true)], s);
@@ -187,19 +206,28 @@ pub(super) fn link_owner_line(f: &super::servers::LinkForm) -> String {
     format!("They will show on the {} account that made this link.", f.site)
 }
 
+/// The character link's title: the question while there is something to send; a statement once
+/// sent, or when this PC is signed in to no server (nothing to ask about).
+pub(super) fn link_title(f: &super::servers::LinkForm) -> String {
+    match &f.stage {
+        super::directory::ReportStage::Sent => "Sent".into(),
+        _ if f.servers.is_empty() => "Sign in to a server first".into(),
+        // Says exactly what goes where: a hostile page can open this link too (docs/design/security.md).
+        _ => format!("Send your characters and play time to {}?", f.site),
+    }
+}
+
 /// The character link's confirmation (`openhl://link/<code>`): the servers it would include, Send /
 /// Cancel; then one line (sending, the refusal) or, once sent, the confirmation and Done.
-pub(super) fn link_modal(commands: &mut Commands, theme: &UiTheme, f: &super::servers::LinkForm, s: f32) {
+pub(super) fn link_modal(commands: &mut Commands, theme: &UiTheme, f: &super::servers::LinkForm, top: f32, s: f32) {
     use super::directory::ReportStage;
-    // Says exactly what goes where: a hostile page can open this link too (docs/design/security.md).
-    let p = modal_panel(commands, theme, &format!("Send your characters and play time to {}?", f.site), s);
+    let p = modal_panel(commands, theme, &link_title(f), top, s);
     if f.stage == ReportStage::Sent {
-        commands.spawn((theme.text("Done. They show on the website for 30 minutes.", 16.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
+        commands.spawn((theme.text("They show on the website for 30 minutes.", 16.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(p)));
         modal_buttons(commands, p, &[("Done", Act::CloseLink, true)], s);
         return;
     }
     if f.servers.is_empty() {
-        commands.spawn((theme.text("Sign in to a server first.", 16.0 * s, theme.text, FontRole::Body), ChildOf(p)));
         modal_buttons(commands, p, &[("Close", Act::CloseLink, true)], s);
         return;
     }
@@ -219,12 +247,25 @@ pub(super) fn link_modal(commands: &mut Commands, theme: &UiTheme, f: &super::se
     modal_buttons(commands, p, &[("Send", Act::SendLink, true), ("Cancel", Act::CloseLink, false)], s);
 }
 
-/// A modal's scrim and panel with its title; returns the panel.
-fn modal_panel(commands: &mut Commands, theme: &UiTheme, title: &str, s: f32) -> Entity {
+/// A modal's scrim and panel with its title; returns the panel. The scrim dims the whole window and
+/// takes every click; the panel is opaque (UI blends in linear light, so even 97 % let the screen
+/// behind read through a dark card) and centred in the band under `top`.
+fn modal_panel(commands: &mut Commands, theme: &UiTheme, title: &str, top: f32, s: f32) -> Entity {
     let root = commands
         .spawn((
-            Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), align_items: AlignItems::Center, justify_content: JustifyContent::Center, ..default() },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.72)),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                right: px(0),
+                bottom: px(0),
+                padding: UiRect::new(px(16.0 * s), px(16.0 * s), px(top + 16.0 * s), px(16.0 * s)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(SCRIM),
+            bevy::ui::FocusPolicy::Block,
             GlobalZIndex(60),
             super::ui::ConfirmRoot,
             Name::new("launcher modal"),
@@ -233,13 +274,34 @@ fn modal_panel(commands: &mut Commands, theme: &UiTheme, title: &str, s: f32) ->
     let p = commands
         .spawn((
             Node { width: px(520.0 * s), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(12.0 * s), padding: UiRect::axes(px(32.0 * s), px(26.0 * s)), border: UiRect::all(px(1.0)), border_radius: BorderRadius::all(px(8.0 * s)), ..default() },
-            BackgroundColor(PANEL_BG.with_alpha(0.97)),
+            BackgroundColor(MODAL_BG),
             BorderColor::all(theme.gold.with_alpha(0.45)),
+            bevy::ui::FocusPolicy::Block,
             ChildOf(root),
         ))
         .id();
-    commands.spawn((theme.text(title, 24.0 * s, theme.gold, FontRole::Header), ChildOf(p)));
+    commands.spawn((theme.text(title, 24.0 * s, theme.gold, FontRole::Header), TextLayout::justify(Justify::Center), ChildOf(p)));
     p
+}
+
+/// A modal's scrim and its opaque card.
+pub(super) const SCRIM: Color = Color::srgba(0.0, 0.0, 0.0, 0.78);
+pub(super) const MODAL_BG: Color = Color::srgb(0.025, 0.035, 0.08);
+
+/// The OpenHL lockup over the main menu and the account screen (`frontend`'s big header): its top
+/// margin, the mark's and the wordmark's heights and the gap between them (px at scale 1).
+pub(super) const LOCKUP_TOP: f32 = 56.0;
+pub(super) const LOCKUP_MARK_H: f32 = 92.0;
+pub(super) const LOCKUP_GAP: f32 = 10.0;
+pub(super) const LOCKUP_WORD_H: f32 = 46.0;
+
+/// Where a modal's band starts: under the lockup when it is on screen (`big`: v3's big header; `nav`:
+/// the top bar above it), else the window's top.
+pub(super) fn modal_top(big: bool, nav: bool, s: f32) -> f32 {
+    if !big {
+        return 0.0;
+    }
+    (if nav { NAV_H } else { 0.0 } + LOCKUP_TOP + LOCKUP_MARK_H + LOCKUP_GAP + LOCKUP_WORD_H) * s
 }
 
 /// v3's panel: a flat navy card with a thin gold line (HL's panel art is offset from its content).
@@ -400,11 +462,8 @@ pub(super) fn account_actions(st: &LauncherState) -> Vec<(&'static str, Act, boo
         return vec![("Claim", Act::LoginContinue, true)];
     }
     if st.acct_form == super::ui::AcctForm::Recover {
-        return if st.openhl_form() {
-            vec![("Reset password", Act::SubmitRecover, true), ("Send code", Act::SendRecoveryCode, false), ("Back", Act::BackToSignIn, false)]
-        } else {
-            vec![("Reset password", Act::SubmitRecover, true), ("Back", Act::BackToSignIn, false)]
-        };
+        // (Back to the sign-in is the header's Back: one Back per screen.)
+        return if st.openhl_form() { vec![("Reset password", Act::SubmitRecover, true), ("Send code", Act::SendRecoveryCode, false)] } else { vec![("Reset password", Act::SubmitRecover, true)] };
     }
     let third_party = st.account_target.as_ref().is_some_and(|t| !t.realm && !t.openhl);
     let mut v: Vec<(&'static str, Act, bool)> = if st.sign_in {
@@ -422,16 +481,17 @@ pub(super) fn account_actions(st: &LauncherState) -> Vec<(&'static str, Act, boo
     v
 }
 
-/// The account screen: title, the fields, one full-width primary button, the line (progress or
-/// error), and text links (Sign in <-> Create account, Forgot password, Back).
+/// The account screen: Back and the title in one row, the fields, one full-width primary button, the
+/// line (progress or error), and text links (Sign in <-> Create account, Forgot password). Every
+/// piece keeps its size: the form is a column that never shrinks its fields (three fields, a
+/// subtitle and an error line fit the panel under the lockup at every 16:9 size).
 pub(super) fn account(commands: &mut Commands, panel: Entity, st: &LauncherState, theme: &UiTheme, s: f32) {
     let w = 400.0 * s;
-    header(commands, panel, theme, "", s);
-    commands.spawn((theme.text(account_title(st), 26.0 * s, theme.gold, FontRole::Header), ChildOf(panel)));
+    header(commands, panel, theme, &account_title(st), s);
+    let panel = commands.spawn((Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(8.0 * s), width: percent(100), flex_shrink: 0.0, ..default() }, ChildOf(panel))).id();
     if let Some(sub) = account_subtitle(st) {
         commands.spawn((theme.text(sub, 15.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(panel)));
     }
-    crate::ui_theme::spawn_divider(commands, panel, theme, "divider", 220.0 * s);
     let masked = |v: &str| "*".repeat(v.chars().count());
     if st.acct_form == super::ui::AcctForm::Claim {
         field(commands, panel, theme, &masked(&st.password), "Password", Act::FocusPassword, st.focus == Focus::Password, w, s);
@@ -448,12 +508,10 @@ pub(super) fn account(commands: &mut Commands, panel: Entity, st: &LauncherState
         }
     }
     let acts = account_actions(st);
-    let gap = commands.spawn((Node { height: px(4.0 * s), ..default() }, ChildOf(panel))).id();
-    let _ = gap;
     let mut links = vec![];
     for (label, act, primary) in acts {
         if primary {
-            btn(commands, panel, theme, label, act, Btn::Primary, w, 52.0 * s, s);
+            btn(commands, panel, theme, label, act, Btn::Primary, w, 48.0 * s, s);
         } else if label == "Cancel" {
             btn(commands, panel, theme, label, act, Btn::Normal, w, 48.0 * s, s);
         } else {
@@ -551,6 +609,62 @@ mod tests {
         assert_eq!(account_line(&st), Some(("Waking Hogwarts…".into(), false)));
     }
 
+    /// wincheck188: a form with three fields, a subtitle or an error line squeezed its fields from ~40 to
+    /// ~24 px. Every field keeps [`FIELD_H`] and never shrinks; Reset password has one Back (the header's).
+    #[test]
+    fn account_fields_keep_their_height() {
+        let theme = {
+            let mut w = World::new();
+            w.init_resource::<UiTheme>();
+            w.remove_resource::<UiTheme>().unwrap()
+        };
+        let build = |st: &LauncherState| {
+            let mut world = World::new();
+            let panel = world.spawn(Node::default()).id();
+            let mut q = bevy::ecs::world::CommandQueue::default();
+            account(&mut Commands::new(&mut q, &world), panel, st, &theme, 1.0);
+            q.apply(&mut world);
+            world.query::<(&Act, &Node)>().iter(&world).map(|(a, n)| (a.clone(), n.clone())).collect::<Vec<_>>()
+        };
+        let field = |a: &Act| matches!(a, Act::FocusLogin | Act::FocusPassword | Act::FocusEmail | Act::FocusRecoveryCode | Act::FocusNewPassword);
+        let mut st = LauncherState::new(Screen::Login, super::super::Settings::default(), None);
+        st.sign_in = false;
+        st.account_target = None;
+        st.status = "Invalid username or password.".into();
+        let nodes = build(&st);
+        assert_eq!(nodes.iter().filter(|(a, _)| field(a)).count(), 3, "create account: three fields");
+        for (_, n) in nodes.iter().filter(|(a, _)| field(a)) {
+            assert_eq!((n.height, n.flex_shrink), (px(FIELD_H), 0.0));
+        }
+        st.acct_form = super::super::ui::AcctForm::Recover;
+        let nodes = build(&st);
+        assert_eq!(nodes.iter().filter(|(a, _)| field(a)).count(), 3, "reset password: three fields");
+        assert!(nodes.iter().filter(|(a, _)| field(a)).all(|(_, n)| n.height == px(FIELD_H) && n.flex_shrink == 0.0));
+        assert_eq!(nodes.iter().filter(|(a, _)| matches!(a, Act::Back | Act::BackToSignIn)).count(), 1, "one Back");
+    }
+
+    /// The link dialog's title: the question only while there is something to send; a statement when this
+    /// PC is signed in to no server (its body then says nothing more) and once sent.
+    #[test]
+    fn link_title_is_a_statement_without_servers() {
+        use super::super::{directory::ReportStage, servers::LinkForm};
+        let mut f = LinkForm { code: "ABCD2345".into(), site: "openhl.example".into(), servers: vec![], stage: ReportStage::Editing, sent: 0 };
+        assert_eq!(link_title(&f), "Sign in to a server first");
+        f.servers = vec![("a.example:5000".into(), "A".into())];
+        assert_eq!(link_title(&f), "Send your characters and play time to openhl.example?");
+        f.stage = ReportStage::Sent;
+        assert_eq!(link_title(&f), "Sent");
+    }
+
+    /// Modals stay under the lockup when it shows (never over the wordmark), else use the whole window.
+    #[test]
+    fn modals_clear_the_lockup() {
+        assert_eq!(modal_top(false, true, 1.0), 0.0);
+        assert_eq!(modal_top(true, true, 1.0), NAV_H + LOCKUP_TOP + LOCKUP_MARK_H + LOCKUP_GAP + LOCKUP_WORD_H);
+        assert_eq!(modal_top(true, false, 2.0), 2.0 * (LOCKUP_TOP + LOCKUP_MARK_H + LOCKUP_GAP + LOCKUP_WORD_H));
+        assert_eq!(MODAL_BG.alpha(), 1.0, "an opaque card: nothing reads through it");
+    }
+
     /// The OpenHL account's forms: plain titles, no host-chosen name, never "Join without an account", the email
     /// only when creating, Send code on Forgot password; a claim names the account and the server's address.
     #[test]
@@ -565,7 +679,7 @@ mod tests {
         st.sign_in = false;
         assert_eq!(account_title(&st), "Create account");
         st.acct_form = super::super::ui::AcctForm::Recover;
-        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Reset password", "Send code", "Back"]);
+        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Reset password", "Send code"], "Back is the header's alone");
         st.acct_form = super::super::ui::AcctForm::Claim;
         st.claim_name = "Ada".into();
         assert_eq!(account_title(&st), "Claim Ada on play.example.com");

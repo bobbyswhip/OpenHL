@@ -1030,6 +1030,26 @@ impl ServersState {
         self.realms.iter().find(|r| key(&r.addr) == key(addr))
     }
 
+    /// A server's name as the list shows it (its row's, a realm's, or the one it answered with),
+    /// else its address (the content prompt's title).
+    pub fn shown_name(&self, addr: &str) -> String {
+        let k = key(addr);
+        let named = |n: &str| {
+            let n = super::directory::clean_name(n, "");
+            (!n.is_empty() && key(&n) != k).then_some(n)
+        };
+        self.rows()
+            .into_iter()
+            .find(|r| key(&r.addr) == k)
+            .and_then(|r| named(&r.name))
+            .or_else(|| self.realm(addr).and_then(|r| named(&r.name)))
+            .or_else(|| match self.status.get(&k) {
+                Some(Status::Online { name, .. }) => named(name),
+                _ => None,
+            })
+            .unwrap_or_else(|| super::menu::address_label(addr))
+    }
+
     /// Asks the realms service for its list (one worker thread; a request in flight is kept).
     fn fetch_realms(&mut self) {
         let Some(url) = self.realms_url.clone() else { return };
@@ -1738,6 +1758,21 @@ mod tests {
         assert!(!s.session_busy(), "nothing sent before Send");
         s.send_link(None);
         assert_eq!(s.link_form.unwrap().stage, super::super::directory::ReportStage::Failed(super::super::directory::LINK_FAILED.into()), "no directory");
+    }
+
+    /// The content prompt's title: the server's name as the list shows it (its row's, a realm's, the one
+    /// it answered with), its address only when there is no name.
+    #[test]
+    fn shown_name_prefers_the_listed_name() {
+        let mut s = ServersState { realms_url: None, ..Default::default() };
+        s.entries = vec![ServerEntry { name: "Ada's  Club\u{202e}".into(), addr: "club.example:5000".into() }, e("bare.example:5001")];
+        assert_eq!(s.shown_name("Club.Example"), "Ada's Club", "cleaned, any spelling of the address");
+        assert_eq!(s.shown_name("bare.example:5001"), "bare.example:5001", "no name: the address");
+        s.status.insert(key("bare.example:5001"), Status::Online { name: "Night Owls".into(), ping_ms: 1, players: 0, capacity: 8, pack: 0 });
+        assert_eq!(s.shown_name("bare.example:5001"), "Night Owls");
+        s.realms = vec![super::super::realms::Realm { id: "1".into(), name: "Hogwarts".into(), addr: "127.0.0.1:5241".into(), state: super::super::realms::RealmState::Up, players: 0, capacity: 32, cert: String::new() }];
+        assert_eq!(s.shown_name("127.0.0.1:5241"), "Hogwarts", "a realm not (yet) in the list");
+        assert_eq!(s.shown_name("unknown.example:5000"), "unknown.example");
     }
 
     /// Flags: the directory's country for a community server, else the server's own.

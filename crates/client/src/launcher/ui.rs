@@ -2106,6 +2106,8 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
             state.status.clear();
             state.servers.close_page();
         }
+        // Reset password: Back (the header's, or Esc) returns to the sign-in it came from.
+        Act::Back if state.screen == Screen::Login && state.acct_form == AcctForm::Recover && state.job.is_none() => run(&Act::BackToSignIn, state),
         Act::Back => {
             if state.screen == Screen::Login && state.account_target.as_ref().is_some_and(|t| !t.realm) {
                 clear_transient(state);
@@ -2855,35 +2857,27 @@ pub(super) fn redraw(
         }
     }
     state.hl_waiting = false;
+    // Modals sit under v3's lockup when it is on screen (never over the wordmark).
+    let top = super::menu::modal_top(big && state.v3, state.screen != Screen::Folder && nav_header(), s);
     // Server content: one line, one choice (docs/design/content-packs.md §4.3).
     if let Some(p) = &state.pack_prompt {
-        super::menu::modal(&mut commands, &theme, &p.title, None, &p.body, &[("Download", Act::PackDownload, true), (p.decline_label(), Act::PackDecline, false)], s);
+        // Named as the list names the server, resolved now: PLAY's realm (its own directory answer: the
+        // server list may not have fetched the realms yet), else the list's name, else the address.
+        let title = match &state.pack_gate {
+            crate::packs::Gate::Prompting { server, .. } => pack_title(&state, server),
+            _ => p.title.clone(),
+        };
+        super::menu::modal(&mut commands, &theme, &title, None, &p.body, &[("Download", Act::PackDownload, true), (p.decline_label(), Act::PackDecline, false)], top, s);
     }
     match screen {
         Screen::Folder => folder_screen(&mut commands, panel, &state, &theme, s),
         Screen::Main => {
             super::menu::main_menu(&mut commands, panel, &state, &theme, s);
-            // Over it: the one-time recovery code, or PLAY's "Trust it".
-            if let Some(code) = &state.recovery_shown {
-                let copy = if state.recovery_copied { "Copied" } else { "Copy" };
-                let buttons: &[(&str, Act, bool)] = if recovery_copy_on() { &[(copy, Act::CopyRecoveryCode, false), ("Done", Act::AckRecoveryCode, true)] } else { &[("Done", Act::AckRecoveryCode, true)] };
-                super::menu::modal(&mut commands, &theme, "Recovery code", Some(code), "Save this code. It resets a forgotten password and is shown only now.", buttons, s);
-            } else if let Some(c) = &state.server_confirm {
-                let body = format!("{} has a new certificate. Trust it only if you expected the change.", c.name);
-                super::menu::modal(&mut commands, &theme, "Trust the new certificate?", None, &body, &[("Trust it", Act::ConfirmServerAction, true), ("Cancel", Act::CancelServerAction, false)], s);
-            }
+            account_modals(&mut commands, &state, &theme, top, s);
         }
         Screen::Login if state.v3 => {
             super::menu::account(&mut commands, panel, &state, &theme, s);
-            if let Some(code) = &state.recovery_shown {
-                // The OpenHL account's recovery code, shown once before going on.
-                let copy = if state.recovery_copied { "Copied" } else { "Copy" };
-                let buttons: &[(&str, Act, bool)] = if recovery_copy_on() { &[(copy, Act::CopyRecoveryCode, false), ("Done", Act::AckRecoveryCode, true)] } else { &[("Done", Act::AckRecoveryCode, true)] };
-                super::menu::modal(&mut commands, &theme, "Recovery code", Some(code), "Save this code. It resets a forgotten password and is shown only now.", buttons, s);
-            } else if let Some(c) = &state.server_confirm {
-                let body = format!("{} has a new certificate. Trust it only if you expected the change.", c.name);
-                super::menu::modal(&mut commands, &theme, "Trust the new certificate?", None, &body, &[("Trust it", Act::ConfirmServerAction, true), ("Cancel", Act::CancelServerAction, false)], s);
-            }
+            account_modals(&mut commands, &state, &theme, top, s);
         }
         Screen::Login if hl_ready(hlui.as_deref_mut(), &mut state) => {
             let ui = hlui.as_deref().expect("hl_ready checked");
@@ -2927,7 +2921,34 @@ pub(super) fn redraw(
         Screen::Settings => super::shell::settings(&mut commands, panel, &state, &theme, inner, s),
     }
     if let Some(f) = &state.servers.link_form {
-        super::menu::link_modal(&mut commands, &theme, f, s);
+        super::menu::link_modal(&mut commands, &theme, f, top, s);
+    }
+}
+
+/// The custom content prompt's title for `server` (a server key): PLAY's target realm's name, else the
+/// server list's name for it, else its address.
+pub(super) fn pack_title(state: &LauncherState, server: &str) -> String {
+    let key = crate::net::account::server_key;
+    state
+        .flow
+        .machine
+        .target()
+        .filter(|r| key(&r.addr) == key(server))
+        .map(|r| super::directory::clean_name(&r.name, ""))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| state.servers.shown_name(server))
+}
+
+/// Over the main menu / v3 account screen: the one-time recovery code (the OpenHL account's, shown once
+/// before going on), or PLAY's "Trust it".
+fn account_modals(commands: &mut Commands, state: &LauncherState, theme: &UiTheme, top: f32, s: f32) {
+    if let Some(code) = &state.recovery_shown {
+        let copy = if state.recovery_copied { "Copied" } else { "Copy" };
+        let buttons: &[(&str, Act, bool)] = if recovery_copy_on() { &[(copy, Act::CopyRecoveryCode, false), ("Done", Act::AckRecoveryCode, true)] } else { &[("Done", Act::AckRecoveryCode, true)] };
+        super::menu::modal(commands, theme, "Recovery code", Some(code), "Save this code. It resets a forgotten password and is shown only now.", buttons, top, s);
+    } else if let Some(c) = &state.server_confirm {
+        let body = format!("{} has a new certificate. Trust it only if you expected the change.", c.name);
+        super::menu::modal(commands, theme, "Trust the new certificate?", None, &body, &[("Trust it", Act::ConfirmServerAction, true), ("Cancel", Act::CancelServerAction, false)], top, s);
     }
 }
 

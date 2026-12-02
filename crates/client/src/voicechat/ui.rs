@@ -34,7 +34,9 @@ impl Plugin for VoiceUiPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(FirstRun(self.first_run))
             .add_systems(Startup, spawn_static)
-            // The first-run hint waits for the loading screen (its 15 s would run out under it).
+            // The first-run hint waits for the loading screen (its 15 s would run out under it): the
+            // standalone one (`Playable`) and the launcher's (`gameplay_active`: InGame only; it drew
+            // over the launcher's loading screen, wincheck188).
             // `keys` (F1 toggles, `InputBlocked`) only in gameplay: under the launcher's menus an
             // F1 opened this screen over them and released the menus' input hold (RC21 play-test).
             .add_systems(Update, (keys.run_if(crate::launcher::gameplay_active), clicks, apply_prefs, rebuild, meter, hud, intro.run_if(crate::camera::Playable::now)).chain())
@@ -400,8 +402,18 @@ fn intro(
     status: Option<Res<NetStatus>>,
     theme: Res<UiTheme>,
     existing: Query<Entity, With<IntroRoot>>,
+    game: Option<Res<State<crate::launcher::GameState>>>,
 ) {
     if !first.0 || prefs.seen_intro || !theme.settled() {
+        return;
+    }
+    // Only in the game: never over the launcher's loading screen or menus (one left up when the
+    // player leaves goes, and shows again in the next game).
+    if !crate::launcher::gameplay_active(game) {
+        if let Ok(e) = existing.single() {
+            commands.entity(e).despawn();
+            ui.intro_until = None;
+        }
         return;
     }
     let online = status.as_ref().is_some_and(|s| s.joined_as.is_some());

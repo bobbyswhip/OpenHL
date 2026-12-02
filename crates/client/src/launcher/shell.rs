@@ -203,8 +203,13 @@ fn colbox(commands: &mut Commands, parent: Entity, node: Node) -> Entity {
     commands.spawn((Node { flex_direction: FlexDirection::Column, ..node }, ChildOf(parent))).id()
 }
 
-/// A text field `w` px wide (HL's input back; gold frame when focused).
+/// A text field `w` px wide (HL's input back; gold frame when focused). v3: the launcher's own field
+/// (a dark well with a visible line, as every other field), compact for the toolbar rows.
 fn input(commands: &mut Commands, parent: Entity, theme: &UiTheme, value: &str, placeholder: &str, act: Act, focused: bool, w: f32, s: f32) {
+    if st_v3() {
+        super::menu::field_sized(commands, parent, theme, value, placeholder, act, focused, w, 34.0 * s, 15.0 * s, s);
+        return;
+    }
     let shown = if value.is_empty() && !focused { placeholder.to_owned() } else { format!("{value}{}", if focused { "_" } else { "" }) };
     let color = if value.is_empty() && !focused { theme.dim } else { theme.text };
     let mut e = commands.spawn((Button, act, Node { width: px(w), padding: UiRect::axes(px(12.0 * s), px(8.0 * s)), overflow: Overflow::clip(), ..default() }, ChildOf(parent)));
@@ -221,17 +226,40 @@ fn input(commands: &mut Commands, parent: Entity, theme: &UiTheme, value: &str, 
     commands.spawn((theme.text(shown, 15.0 * s, color, FontRole::Body), ChildOf(id)));
 }
 
-/// A country's flag `h` px high (at its aspect, at most twice as wide), or a blank plate when the
-/// country is unknown or its flag isn't loaded.
-fn flag(commands: &mut Commands, parent: Entity, st: &LauncherState, cc: Option<&str>, h: f32) {
-    match cc.and_then(|c| st.servers.flags.get(c)).and_then(|f| f.clone()) {
-        Some((img, size)) => {
+/// What a server row shows before its name: its country's flag, OpenHL's mark for a realm, else
+/// nothing (no blank plate).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RowIcon {
+    Flag(String),
+    Mark,
+    None,
+}
+
+pub(super) fn row_icon(country: Option<&str>, realm: bool, flag_loaded: bool) -> RowIcon {
+    match country {
+        Some(c) if flag_loaded => RowIcon::Flag(c.to_owned()),
+        _ if realm => RowIcon::Mark,
+        _ => RowIcon::None,
+    }
+}
+
+/// A row's [`RowIcon`] `h` px high (a flag at its aspect, at most twice as wide).
+fn flag(commands: &mut Commands, parent: Entity, st: &LauncherState, theme: &UiTheme, cc: Option<&str>, realm: bool, h: f32) {
+    let loaded = |c: &str| st.servers.flags.get(c).and_then(|f| f.clone());
+    match row_icon(cc, realm, cc.is_some_and(|c| loaded(c).is_some())) {
+        RowIcon::Flag(c) => {
+            let Some((img, size)) = loaded(&c) else { return };
             let w = (h * size.x as f32 / size.y.max(1) as f32).min(h * 2.0);
             commands.spawn((ImageNode::new(img), Node { width: px(w), height: px(h), flex_shrink: 0.0, ..default() }, ChildOf(parent)));
         }
-        None => {
-            commands.spawn((Node { width: px(h * 1.5), height: px(h), flex_shrink: 0.0, border: UiRect::all(px(1.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.06)), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18)), ChildOf(parent)));
+        RowIcon::Mark => {
+            if let Some(img) = theme.image("mark") {
+                let a = theme.size("mark").as_vec2();
+                let d = h * 1.3;
+                commands.spawn((ImageNode::new(img), Node { width: px(d * a.x / a.y.max(1.0)), height: px(d), flex_shrink: 0.0, ..default() }, ChildOf(parent)));
+            }
         }
+        RowIcon::None => {}
     }
 }
 
@@ -244,12 +272,9 @@ fn server_page(commands: &mut Commands, panel: Entity, st: &LauncherState, theme
     let r = st.servers.rows().get(i).cloned().unwrap_or_default();
     let head = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(18.0 * s), width: percent(100), margin: UiRect::bottom(px(8.0 * s)), ..default() }, ChildOf(panel))).id();
     super::menu::btn(commands, head, theme, "Back", Act::ClosePage, super::menu::Btn::Normal, 150.0 * s, 44.0 * s, s);
-    flag(commands, head, st, r.country.as_deref(), 24.0 * s);
+    flag(commands, head, st, theme, r.country.as_deref(), st.servers.realm(&e.addr).is_some(), 24.0 * s);
     commands.spawn((theme.text(r.name.clone(), 26.0 * s, theme.gold, FontRole::Header), ChildOf(head)));
     let facts = rowbox(commands, panel, 16.0 * s);
-    if let Some(cc) = &r.country {
-        text(commands, facts, theme, cc.clone(), 14.0 * s, theme.dim);
-    }
     let (line, color) = match st.servers.status.get(&k) {
         Some(Status::Online { players, capacity, .. }) => (format!("{players} / {capacity} players"), theme.text),
         Some(Status::Incompatible(why)) => (why.clone(), theme.error),
@@ -336,13 +361,13 @@ fn checkbox(commands: &mut Commands, parent: Entity, theme: &UiTheme, label: &st
             act,
             crate::sfx::ui::UiSound,
             ShellRow { selected: on },
-            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(6.0 * s), padding: UiRect::axes(px(8.0 * s), px(5.0 * s)), ..default() },
+            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(6.0 * s), padding: UiRect::axes(px(8.0 * s), px(5.0 * s)), flex_shrink: 0.0, ..default() },
             BackgroundColor(Color::NONE),
             ChildOf(parent),
         ))
         .id();
-    commands.spawn((Node { width: px(12.0 * s), height: px(12.0 * s), border: UiRect::all(px(1.5 * s)), ..default() }, BorderColor::all(theme.gold), BackgroundColor(if on { theme.gold } else { Color::NONE }), ChildOf(t)));
-    commands.spawn((theme.text(label, 13.0 * s, if on { theme.gold } else { theme.text }, FontRole::Body), ChildOf(t)));
+    commands.spawn((Node { width: px(12.0 * s), height: px(12.0 * s), flex_shrink: 0.0, border: UiRect::all(px(1.5 * s)), ..default() }, BorderColor::all(theme.gold), BackgroundColor(if on { theme.gold } else { Color::NONE }), ChildOf(t)));
+    commands.spawn((theme.text(label, 13.0 * s, if on { theme.gold } else { theme.text }, FontRole::Body), TextLayout { linebreak: bevy::text::LineBreak::NoWrap, ..default() }, ChildOf(t)));
 }
 
 /// A small coloured status dot.
@@ -577,7 +602,7 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
             dot(commands, fav, theme.gold, 8.0 * s);
         }
         let fl = commands.spawn((Node { width: px(c_flag), flex_shrink: 0.0, ..default() }, ChildOf(row))).id();
-        flag(commands, fl, st, r.country.as_deref(), 18.0 * s);
+        flag(commands, fl, st, theme, r.country.as_deref(), st.servers.realm(&e.addr).is_some(), 18.0 * s);
         let name = colbox(commands, row, Node { flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), overflow: Overflow::clip(), ..default() });
         let status = match st.servers.status.get(&key(&e.addr)) {
             None | Some(Status::Checking) => ("Checking...".to_owned(), theme.dim),
@@ -616,11 +641,13 @@ pub(super) fn play(commands: &mut Commands, panel: Entity, st: &LauncherState, t
         checkbox(commands, foot, theme, "List publicly", Act::TogglePublic, st.servers.list_publicly, s);
     }
     if st.v3 {
-        // One row: join by address at the left, hosting at the right.
+        // Two rows that never wrap or squeeze: join by address (and Play offline at the right), then
+        // hosting this PC (Host, or its address, Copy, Stop; the port line under it).
         commands.spawn((Node { flex_grow: 1.0, ..default() }, ChildOf(foot)));
         commands.entity(foot).insert(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(8.0 * s), width: percent(100), margin: UiRect::top(px(10.0 * s)), ..default() });
-        host_controls(commands, left, foot, st, theme, s);
         button(commands, foot, theme, "Play offline", Act::PlayOffline, false, s);
+        let host = commands.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: px(8.0 * s), width: percent(100), margin: UiRect::top(px(6.0 * s)), ..default() }, ChildOf(left))).id();
+        host_controls(commands, left, host, st, theme, s);
     } else {
         button(commands, foot, theme, "Add to list", Act::AddDirect, false, s);
         button(commands, foot, theme, "Play offline", Act::PlayOffline, false, s);
@@ -1156,7 +1183,8 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
             vrow(commands, body, theme, "Game folder", folder, Some(Act::BrowseGameFolder), rw, s);
             // Server content packs (docs/design/content-packs.md §4.1).
             let r = vrow(commands, body, theme, "Custom content", set.custom_content.label().into(), Some(Act::CustomContentCycle), rw, s);
-            small(commands, r, theme, "Clear downloaded content", Act::ClearCustomContent, s);
+            // The launcher's own button at Back's text size (HL's menu button read tiny on this row).
+            super::menu::btn(commands, r, theme, "Clear downloaded content", Act::ClearCustomContent, super::menu::Btn::Normal, 300.0 * s, 38.0 * s, s);
             if st.restart_needed {
                 let r = rowbox(commands, body, 6.0 * s);
                 commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), ..default() });
@@ -1505,6 +1533,17 @@ mod tests {
         assert!((w / h - 1409.0 / 378.0).abs() < 1e-3 && w <= 470.0 + 1e-3);
         let (w, h) = contain(Vec2::new(100.0, 400.0), 300.0, 100.0);
         assert!((w - 25.0).abs() < 1e-3 && (h - 100.0).abs() < 1e-3);
+    }
+
+    /// wincheck188: realm and own-server rows drew a grey placeholder square. A row shows its flag, OpenHL's
+    /// mark for a realm, or nothing.
+    #[test]
+    fn rows_never_show_a_blank_plate() {
+        assert_eq!(row_icon(Some("GB"), false, true), RowIcon::Flag("GB".into()));
+        assert_eq!(row_icon(Some("GB"), false, false), RowIcon::None, "flag not loaded: nothing");
+        assert_eq!(row_icon(None, true, false), RowIcon::Mark);
+        assert_eq!(row_icon(Some("DE"), true, true), RowIcon::Flag("DE".into()), "a realm with a country shows its flag");
+        assert_eq!(row_icon(None, false, false), RowIcon::None, "this PC, an unknown server: nothing");
     }
 
     #[test]

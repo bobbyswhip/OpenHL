@@ -29,6 +29,16 @@ topic tags) is described in `site/README.md`.
 - [travel] `/tp` to coordinates lands exactly there when the spot is free, and otherwise on the nearest free spot, never inside another player. A teleport that can't land tells the player why.
 - The bow and dance emotes no longer lift the character into the air.
 - [gathering] Harvesting plays HL's pick-up animation, for the gatherer and for everyone nearby.
+- Characters no longer turn their heads past what a neck can: a head looks at most 70° away from the body, however many face meshes the character has.
+- [combat] A character hit by a spell reacts the moment the spell reaches it on your screen (your own spells, and spells aimed at you), instead of up to a second later.
+- [combat] Hit reactions follow the side a spell came from, with HL's own hit and stumble animations from behind, left and right.
+- [npcs] NPCs walking the same way keep out of each other, and neighbours no longer walk or idle on the very same frame.
+- [launcher] Text fields keep one comfortable height in every form (create account, reset password, a server's own sign-in, a sign-in with an error) instead of shrinking; the title sits beside Back, and Reset password has one Back.
+- [launcher] Pop-ups (custom content, character link, recovery code, new certificate) have a solid card over a dimmed screen that takes no clicks, and sit under the OpenHL logo instead of over it.
+- [launcher] The custom content prompt names the server as the list does, not by its address; the character link says "Sign in to a server first" plainly when there is nothing to send.
+- [launcher] The server list's address row no longer wraps or squeezes while this PC hosts (hosting has its own row), the Search and address fields have a visible outline, and realms show the OpenHL mark instead of a grey square. A server's page drops the country code beside its flag.
+- [launcher] Settings: the "Clear downloaded content" button is full size like the others.
+- [voice] The first-run voice chat tip shows only in the game, never over the loading screen.
 
 ## [1.0.0] - 2026-12-01
 

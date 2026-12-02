@@ -975,7 +975,7 @@ fn launcher_root(
             Node {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                margin: UiRect::top(px(if ls.v3 { 56.0 } else { 14.0 } * s)),
+                margin: UiRect::top(px(if ls.v3 { super::menu::LOCKUP_TOP } else { 14.0 } * s)),
                 display: if super::shell::big_header(ls.screen, ls.v3) { Display::Flex } else { Display::None },
                 ..default()
             },
@@ -988,12 +988,13 @@ fn launcher_root(
         commands.entity(head).insert(Node {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            row_gap: px(10.0 * s),
-            margin: UiRect::top(px(56.0 * s)),
+            row_gap: px(super::menu::LOCKUP_GAP * s),
+            margin: UiRect::top(px(super::menu::LOCKUP_TOP * s)),
             display: if super::shell::big_header(ls.screen, ls.v3) { Display::Flex } else { Display::None },
             ..default()
         });
-        for (k, h) in [("mark", 92.0 * s), ("wordmark", 46.0 * s)] {
+        // (`menu::modal_top` keeps modals under these sizes.)
+        for (k, h) in [("mark", super::menu::LOCKUP_MARK_H * s), ("wordmark", super::menu::LOCKUP_WORD_H * s)] {
             if let Some(img) = theme.image(k) {
                 let a = theme.size(k).as_vec2();
                 commands.spawn((ImageNode::new(img), Node { width: px(h * a.x / a.y.max(1.0)), height: px(h), ..default() }, ChildOf(head)));
@@ -1460,7 +1461,7 @@ fn handle_requests(
                 // again once that is settled (`poll_pack_gate`).
                 if account.is_some() {
                     let client = shared::account::AccountClient::new(&addr, shared::net::DEFAULT_PORT, crate::net::account::pin_for(&addr)).ok();
-                    let shown = ls.servers.entries.iter().find(|e| crate::net::account::server_key(&e.addr) == crate::net::account::server_key(&addr)).map_or_else(|| addr.clone(), |e| e.name.clone());
+                    let shown = ls.servers.shown_name(&addr);
                     match ls.pack_gate.play(&addr, &shown, client) {
                         crate::packs::Step::Proceed => {}
                         crate::packs::Step::Wait => return,
@@ -2666,6 +2667,10 @@ fn live_step(
         *since = None;
         return;
     }
+    // A stage's first tick (its one press: `t < 0.1` pressed on every frame of that tenth, and a
+    // sign-in refused within it was pressed again with the consumed password: "Enter your password."
+    // over the refusal, wincheck188).
+    let first = since.is_none();
     let t = since.get_or_insert_with(Instant::now).elapsed().as_secs_f32();
     let stem = test.screenshot.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "live".into());
     let dir = test.screenshot.parent().map(|d| d.to_path_buf()).unwrap_or_default();
@@ -2699,7 +2704,7 @@ fn live_step(
         }
         // 2: submit; wait for the sign-in (the realm may need waking: never here, OPENHL_NO_WAKE).
         1 => {
-            if t < 0.1 {
+            if first {
                 ui::run(&ui::Act::LoginContinue, ls);
                 return;
             }
@@ -2730,7 +2735,7 @@ fn live_step(
         }
         // 4: PLAY; a shot while it works.
         3 => {
-            if t < 0.1 {
+            if first {
                 ui::run(&ui::Act::Play, ls);
                 return;
             }
