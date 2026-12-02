@@ -75,6 +75,7 @@ impl Plugin for CombatClientPlugin {
         } else {
             app.init_resource::<FxQueue>()
                 .init_resource::<RemoteCones>()
+                .init_resource::<PredictedHits>()
                 .add_message::<CasterOverlay>()
                 .add_systems(Update, caster_overlays.after(play_fx).in_set(super::NetSet))
                 .add_message::<super::status::StatusEdge>()
@@ -97,6 +98,7 @@ impl Plugin for CombatClientPlugin {
                         receive_fx,
                         play_fx,
                         move_bolts,
+                        predict_hits,
                         body_state,
                         spellfx::tick_fx,
                     )
@@ -975,7 +977,7 @@ fn play_fx(
         MessageWriter<crate::spellvfx::SpellStatusFx>,
         MessageWriter<crate::worldfx::PropSpellHit>,
     ),
-    (mut feel, mut remote_cones, creatures, xforms, mut pain_at, looks, local_look, shields, names, npc_q): (
+    (mut feel, mut remote_cones, creatures, xforms, mut pain_at, looks, local_look, shields, names, npc_q, mut predicted): (
         MessageWriter<CombatFeelEvent>,
         ResMut<RemoteCones>,
         Query<&shared::enemy::Creature>,
@@ -987,6 +989,8 @@ fn play_fx(
         Query<&Name>,
         // Spell gameplay: friendly NPCs a bolt struck (`shared::combat::npc_fx_id`).
         Query<&shared::net::Npc>,
+        // Hits this client already showed landing (`predict_hits`).
+        ResMut<PredictedHits>,
     ),
 ) {
     let hl = lib.as_deref().filter(|l| l.ready());
@@ -1102,6 +1106,9 @@ fn play_fx(
                     }
                 }
                 use crate::spellvfx::{Stage, play};
+                // The verdict on a hit this client drew landing already (`predict_hits`): a hit on
+                // that body skips the impact and one-shot reaction shown then; anything else ends it.
+                let shown = predicted.verdict(ev.caster, ev.cast_id, (ev.kind == FxKind::Hit).then_some(ev.target).flatten());
                 if ev.kind == FxKind::PerfectBlock {
                     feel.write(CombatFeelEvent { kind: ev.kind, spell: ev.spell, pos: ev.pos, amount: 0.0, ours });
                     if let Some(t) = ev.target {
@@ -1136,6 +1143,7 @@ fn play_fx(
                 let victim = (ev.kind == FxKind::Hit).then(|| ev.target.and_then(body_of)).flatten();
                 let ctx = victim.and_then(|v| classes.get(v).ok()).map(crate::spellvfx::TargetCtx::of);
                 let played = hl
+                    .filter(|_| !shown)
                     .map(|lib| match (victim, prop) {
                         (Some(v), _) => crate::spellvfx::play_on_body_ctx(&mut commands, lib, Some(ev.spell), stage, ev.pos, facing, v, ctx.clone(), Some(&mut sfx), true),
                         (None, Some((root, lo, hi))) => {
@@ -1198,7 +1206,7 @@ fn play_fx(
                             ev.pos,
                         ));
                     }
-                } else if !played.sound {
+                } else if !played.sound && !shown {
                     sfx.write(crate::sfx::SfxEvent::at(crate::sfx::rules::spell_bank(ev.spell), crate::sfx::SfxTarget::FirstEvent, ev.pos));
                 }
                 // Placeholder only without HL's library: where HL plays nothing (e.g. Incendio's
@@ -1220,21 +1228,7 @@ fn play_fx(
                 {
                     // Which side the bolt came from, in the victim's own frame (HL's directional
                     // `*_Rct_Hit_Fwd/Bwd/Lft/Rht` clips), and a creature's pain cry.
-                    let side = body_of(t).and_then(|b| xforms.get(b).ok()).map(|gt| {
-                        let fwd = gt.forward().as_vec3();
-                        let from = -ev.dir;
-                        let (f, r) = (Vec2::new(fwd.x, fwd.z).normalize_or_zero(), Vec2::new(fwd.z, -fwd.x).normalize_or_zero());
-                        let v = Vec2::new(from.x, from.z).normalize_or_zero();
-                        if v.dot(f) > 0.6 {
-                            0
-                        } else if v.dot(f) < -0.6 {
-                            1
-                        } else if v.dot(r) > 0.0 {
-                            3
-                        } else {
-                            2
-                        }
-                    });
+                    let side = body_of(t).and_then(|b| xforms.get(b).ok()).map(|gt| hit_side(gt.forward().as_vec3(), ev.dir));
                     // Spell gameplay: a friendly NPC flinches (HL `Hu_Rct_SpellFlinch_Stand_*`,
                     // `assets/animsets/npc.ron`), whatever the spell; no pain line.
                     if shared::combat::is_npc_fx_id(t) {
@@ -1250,7 +1244,7 @@ fn play_fx(
                         // (`net::status`); and a hit on a floating / held body leaves its hold be (a
                         // one-shot over a hold would end it: juggling keeps the levitate loop).
                         let held_now = shields.iter().find(|(p, _)| p.0 == t).is_some_and(|(_, st)| super::status::status_hold(st, rt.max(0.0) as u32).is_some_and(|h| h.starts_with("status_")));
-                        if !super::status::held_reaction(ev.spell) && !held_now {
+                        if !super::status::held_reaction(ev.spell) && !held_now && !shown {
                             want.push((t, crate::spellvfx::hit_overlay_dir(ev.spell, side)));
                         }
                         pain = Some((t, crate::spellvfx::react_line(ev.spell, ev.amount), Cue::Hurt));
@@ -1502,6 +1496,205 @@ fn move_bolts(
 }
 
 // ---------------------------------------------------------------------------
+// Predicted hit reactions
+// ---------------------------------------------------------------------------
+
+/// Hits this client drew landing before the server's verdict reached it, by (caster, cast id).
+///
+/// Our own bolt flies on our predicted timeline and a bolt aimed at us is drawn catching up to it
+/// (`move_bolts`), so both reach the body they hit one input lead (2-16 ticks, more after a slow
+/// frame) plus, for a remote body's held status, its interpolation delay (up to 0.4 s) before the
+/// server's `Hit` or that body's `CombatState` says so. The victim stood unmoved for that long, then
+/// flinched (owner, trailer2: "someone gets hit and it takes a second then they react"). Now the
+/// reaction (HL's hit / CC clip and the `HitActor` impact) starts on the frame the bolt is drawn
+/// reaching the body; the server's `Hit` then skips what was already shown, and its `Blocked` /
+/// `Impact`, a hit on someone else, or no verdict within [`PREDICTED_HOLD_SECS`] lets a predicted
+/// hold go. Gameplay (damage, CC, knock-back) stays the server's; this is presentation only.
+#[derive(Resource, Default)]
+pub struct PredictedHits(HashMap<(u64, u32), PredictedHit>);
+
+#[derive(Clone, Copy, Debug)]
+pub struct PredictedHit {
+    /// The struck body's `PlayerId` and its visual root.
+    target: u64,
+    body: Entity,
+    /// Real time it was predicted.
+    at: f32,
+    /// The held reaction shown until the server's state takes over ([`super::status::predicted_hold`]).
+    hold: Option<&'static str>,
+}
+
+impl PredictedHits {
+    /// The server's verdict on (caster, cast id): `Some(target)` = a hit on `target`. Returns whether
+    /// the hit was predicted on that body (its one-shot reaction and impact already shown). A
+    /// predicted held reaction stays until the state shows it ([`PredictedHits::hold_for`]); any
+    /// other verdict drops the prediction.
+    pub fn verdict(&mut self, caster: u64, cast_id: u32, hit: Option<u64>) -> bool {
+        let key = (caster, cast_id);
+        let Some(p) = self.0.get(&key).copied() else { return false };
+        let same = hit == Some(p.target);
+        if !same || p.hold.is_none() {
+            self.0.remove(&key);
+        }
+        same
+    }
+
+    /// The predicted hold on `body` at real time `now`, if any (none once it is older than
+    /// [`PREDICTED_HOLD_SECS`]). `shown`: the body's state shows a hold of its own now, which
+    /// takes over (the prediction is dropped).
+    pub fn hold_for(&mut self, body: Entity, now: f32, shown: bool) -> Option<&'static str> {
+        let key = self.0.iter().find(|(_, p)| p.body == body && p.hold.is_some()).map(|(k, _)| *k)?;
+        let p = self.0[&key];
+        if shown || now - p.at > PREDICTED_HOLD_SECS {
+            self.0.remove(&key);
+            return None;
+        }
+        p.hold
+    }
+}
+
+/// How long a predicted held reaction waits for the server's state before it is let go: past the
+/// largest input lead (16 ticks) plus interpolation delay (0.4 s) and a round trip.
+pub const PREDICTED_HOLD_SECS: f32 = 1.2;
+
+/// Which side a hit came from in the victim's frame (HL's `*_Rct_Hit_Fwd/Bwd/Lft/Rht`): `0` front,
+/// `1` back, `2` left, `3` right. `fwd` = the victim's facing, `dir` = the bolt's flight.
+pub fn hit_side(fwd: Vec3, dir: Vec3) -> u8 {
+    let from = -dir;
+    // The body's right (+X for a body facing -Z). Before 2026-12-01 this was its left, so a hit from
+    // the left played the right-side reaction (unseen while bipeds had only the front clip).
+    let (f, r) = (Vec2::new(fwd.x, fwd.z).normalize_or_zero(), Vec2::new(-fwd.z, fwd.x).normalize_or_zero());
+    let v = Vec2::new(from.x, from.z).normalize_or_zero();
+    if v.dot(f) > 0.6 {
+        0
+    } else if v.dot(f) < -0.6 {
+        1
+    } else if v.dot(r) > 0.0 {
+        3
+    } else {
+        2
+    }
+}
+
+/// The first body (index into `bodies`: body centres) a bolt drawn moving from `a` to `b` this frame
+/// touches, as the server's sweep would (`shared::combat::sweep_hits_character`, the bolt's radius).
+pub fn bolt_contact(a: Vec3, b: Vec3, radius: f32, bodies: &[Vec3]) -> Option<usize> {
+    bodies.iter().enumerate().filter_map(|(i, p)| shared::combat::sweep_hits_character(a, b, radius, *p).map(|s| (s, i))).min_by(|x, y| x.0.total_cmp(&y.0)).map(|(_, i)| i)
+}
+
+/// `OPENHL_PREDICT_HITS=0`: hit reactions wait for the server (before 2026-12-01).
+pub fn predict_hits_enabled() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| !std::env::var("OPENHL_PREDICT_HITS").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Our bolt reaching a remote body, or another's reaching us, on the frame it is drawn there: HL's
+/// reaction clip (a held CC reaction through [`PredictedHits::hold_for`] in `body_state`) and the
+/// `HitActor` impact at once, the bolt hidden as it would be on the hit (see [`PredictedHits`]).
+/// Only where the server would hit it: no shield or roll i-frames up, PvP only between two players
+/// open to duelling, creatures of human size (the server's bigger capsules aren't replicated).
+fn predict_hits(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    render_tick: Res<RenderTick>,
+    timeline: Res<LocalTimeline>,
+    mut pred: ResMut<PredictedHits>,
+    me: Query<(Entity, &PlayerId, &Position, &CombatState, &PlayerInput), With<LocalPlayer>>,
+    remotes: Query<(Entity, &PlayerId, &RemoteView, &CombatState, Option<&shared::enemy::Creature>, Has<shared::net::Npc>), Without<LocalPlayer>>,
+    avatars: Query<(Entity, &super::avatar::RemoteAvatar)>,
+    mut bolts: Query<(Entity, &Bolt, &Transform, &mut Visibility, Has<StruckBolt>)>,
+    mut last: Local<HashMap<Entity, Vec3>>,
+    (children, sets, mut overlays, xforms, classes): (Query<&Children>, Query<(), With<AnimSet>>, Query<&mut AnimOverlay>, Query<&GlobalTransform>, Query<&super::status::HitClass>),
+    (lib, mut sfx): (Option<Res<crate::spellvfx::Library>>, MessageWriter<crate::sfx::SfxEvent>),
+) {
+    let now = time.elapsed_secs();
+    pred.0.retain(|_, p| now - p.at < PREDICTED_HOLD_SECS * 2.0);
+    last.retain(|e, _| bolts.contains(*e));
+    if !predict_hits_enabled() {
+        return;
+    }
+    let Ok((my_body, my_id, my_pos, my_st, input)) = me.single() else { return };
+    let (rt, tick) = (render_tick.0.max(0.0) as u32, timeline.tick().0);
+    let hl = lib.as_deref().filter(|l| l.ready());
+    for (e, b, tf, mut vis, struck) in &mut bolts {
+        if struck {
+            // A predicted hit: the bolt ended on the body (the server's verdict despawns it).
+            if *vis != Visibility::Hidden {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        }
+        let at = tf.translation;
+        let Some(prev) = last.insert(e, at) else { continue };
+        let p = b.proj;
+        let Delivery::Projectile { radius, .. } = p.spell.def().delivery else { continue };
+        let ours = b.local_start.is_some();
+        // A predicted bolt carries no caster id (ours is our own).
+        let caster = if ours { my_id.0 } else { p.caster };
+        if pred.0.contains_key(&(caster, p.cast_id)) || prev == at {
+            continue;
+        }
+        // (victim id, its visual root, its state as drawn now, at which tick)
+        let victim: Option<(u64, Entity, CombatState, u32)> = if ours {
+            let cands: Vec<(u64, Entity, CombatState, Vec3)> = remotes
+                .iter()
+                .filter(|(.., npc)| !npc)
+                .filter(|(_, _, _, st, c, _)| match c {
+                    Some(c) => shared::combat::victim_class_of_kind(&c.kind) == shared::combat::VictimClass::Character,
+                    None => shared::combat::pvp_allowed(my_st, st, false),
+                })
+                .filter_map(|(data, pid, view, st, ..)| {
+                    let st = super::status::as_of(st, rt);
+                    let av = avatars.iter().find(|(_, a)| a.data == data)?.0;
+                    (!st.invulnerable(rt) && !st.protego).then_some((pid.0, av, st, view.pos))
+                })
+                .collect();
+            bolt_contact(prev, at, radius, &cands.iter().map(|c| c.3).collect::<Vec<_>>()).map(|i| (cands[i].0, cands[i].1, cands[i].2, rt))
+        } else {
+            // Another's bolt at us: not through our shield or a roll, and a player's only in a duel.
+            let caster_ok = remotes.iter().find(|r| r.1.0 == p.caster).is_some_and(|(_, _, _, st, c, npc)| c.is_some() || npc || shared::combat::pvp_allowed(st, my_st, false));
+            let open = caster_ok && !input.protego && !my_st.protego && !my_st.invulnerable(tick);
+            (open && bolt_contact(prev, at, radius, &[my_pos.0]).is_some()).then_some((my_id.0, my_body, *my_st, tick))
+        };
+        let Some((target, body, st, st_tick)) = victim else { continue };
+        let dir = (at - prev).normalize_or(p.dir);
+        let side = xforms.get(body).ok().map(|gt| hit_side(gt.forward().as_vec3(), dir));
+        let hold = super::status::predicted_hold(p.spell);
+        // A body already in a held reaction keeps it (juggling: a one-shot over it would end it).
+        let held_now = super::status::status_hold(&st, st_tick).is_some_and(|h| h.starts_with("status_"));
+        if hold.is_none()
+            && !held_now
+            && let Some(t) = anim_target(body, &children, &sets)
+        {
+            let name = crate::spellvfx::hit_overlay_dir(p.spell, side).to_owned();
+            match overlays.get_mut(t) {
+                Ok(mut o) => o.play = Some(name),
+                Err(_) => {
+                    commands.entity(t).try_insert(AnimOverlay { play: Some(name), hold: None });
+                }
+            }
+        }
+        // HL's impact on the body, from the seed every client uses for this hit (`play_fx`).
+        if let Some(lib) = hl {
+            let what = (FxKind::Hit as u64 + 1) ^ target.rotate_left(8);
+            let _scope = crate::spellvfx::scope(Some(crate::spellvfx::event_seed(caster, p.cast_id, what)), 0.0, Some(st_tick as f32));
+            let ctx = classes.get(body).ok().map(crate::spellvfx::TargetCtx::of);
+            crate::spellvfx::play_on_body_ctx(&mut commands, lib, Some(p.spell), crate::spellvfx::Stage::HitActor, at, impact_facing(dir, None), body, ctx, Some(&mut sfx), true);
+        }
+        commands.entity(e).try_insert(StruckBolt);
+        *vis = Visibility::Hidden;
+        pred.0.insert((caster, p.cast_id), PredictedHit { target, body, at: now, hold });
+        if crate::spellvfx::stage_log_enabled() {
+            info!("stagelog: predicted hit spell={} caster={caster} cast={} target={target} hold={hold:?} tick={st_tick}", p.spell.name(), p.cast_id);
+        }
+    }
+}
+
+/// On a bolt drawn reaching a body ([`predict_hits`]): it stays hidden until the server ends it.
+#[derive(Component)]
+struct StruckBolt;
+
+// ---------------------------------------------------------------------------
 // Status on bodies
 // ---------------------------------------------------------------------------
 
@@ -1572,7 +1765,7 @@ fn body_state(
     mut overlays: Query<&mut AnimOverlay>,
     mut last_iframes: Local<HashMap<Entity, u32>>,
     mut dodge_held: Local<bool>,
-    (transforms, mut sfx): (Query<&GlobalTransform>, MessageWriter<crate::sfx::SfxEvent>),
+    (transforms, mut sfx, real, mut predicted): (Query<&GlobalTransform>, MessageWriter<crate::sfx::SfxEvent>, Res<Time<Real>>, ResMut<PredictedHits>),
     (lib, protego_fx, status, mut hold): (Option<Res<crate::spellvfx::Library>>, Query<(Entity, &crate::spellvfx::ProtegoOf)>, Res<super::NetStatus>, Local<ProtegoHold>),
     // Spell gameplay: held status reactions and their edges (`net::status`).
     (mut edges, mut status_out, mut status_fx, names, muzzles): (
@@ -1742,8 +1935,10 @@ fn body_state(
                 crate::spellvfx::play_anchored(&mut commands, lib, Some(Spell::Disillusionment), crate::spellvfx::Stage::EndMuzzle, shared::combat::cast_origin(pos, fwd), fwd, Some(wand), Some(&mut sfx), true);
             }
         }
+        // A held reaction this client drew landing (`predict_hits`) shows until the state's own.
+        let predicted_hold = predicted.hold_for(body, real.elapsed_secs(), status_hold.is_some());
         let Some(t) = anim_target(body, &children, &sets) else { continue };
-        let hold = if let Some(h) = status_hold {
+        let hold = if let Some(h) = status_hold.or(predicted_hold) {
             Some(h.to_owned())
         } else if ko {
             Some("ko".to_owned())
@@ -2053,6 +2248,81 @@ mod pain_tests {
         let mut w = World::new();
         let mut s = IntoSystem::into_system(move_bolts);
         s.initialize(&mut w);
+    }
+
+    #[test]
+    fn predict_hits_initialises() {
+        let mut w = World::new();
+        let mut s = IntoSystem::into_system(predict_hits);
+        s.initialize(&mut w);
+    }
+
+    /// trailer2: a bolt drawn passing through a body this frame is a contact, the nearest body
+    /// first; one passing beside it (or short of it) is not, as the server's sweep decides.
+    #[test]
+    fn bolt_contact_follows_the_server_sweep() {
+        let near = Vec3::new(0.0, 1.0, -4.0);
+        let far = Vec3::new(0.0, 1.0, -8.0);
+        let beside = Vec3::new(2.0, 1.0, -4.0);
+        let (a, b) = (Vec3::new(0.0, 1.3, 0.0), Vec3::new(0.0, 1.3, -10.0));
+        assert_eq!(bolt_contact(a, b, 0.15, &[far, near]), Some(1));
+        assert_eq!(bolt_contact(a, b, 0.15, &[beside]), None);
+        assert_eq!(bolt_contact(a, Vec3::new(0.0, 1.3, -2.0), 0.15, &[near]), None, "not there yet");
+    }
+
+    /// A bolt from in front, behind, the left and the right of a body facing -Z.
+    #[test]
+    fn hit_side_in_the_victims_frame() {
+        let fwd = Vec3::NEG_Z;
+        assert_eq!(hit_side(fwd, Vec3::Z), 0, "flying +Z: it came from the front");
+        assert_eq!(hit_side(fwd, Vec3::NEG_Z), 1);
+        assert_eq!(hit_side(fwd, Vec3::X), 2, "from -X: the left");
+        assert_eq!(hit_side(fwd, Vec3::NEG_X), 3);
+    }
+
+    /// A predicted one-shot ends with the server's hit (already shown); a predicted hold lasts until
+    /// the state shows its own or [`PREDICTED_HOLD_SECS`]; a block, a miss or a hit on someone else
+    /// drops it.
+    #[test]
+    fn predicted_hits_meet_the_verdict() {
+        let body = Entity::PLACEHOLDER;
+        let mut p = PredictedHits::default();
+        p.0.insert((7, 1), PredictedHit { target: 9, body, at: 0.0, hold: None });
+        assert!(p.verdict(7, 1, Some(9)), "the hit we showed");
+        assert!(!p.verdict(7, 1, Some(9)), "only once");
+        p.0.insert((7, 2), PredictedHit { target: 9, body, at: 0.0, hold: None });
+        assert!(!p.verdict(7, 2, None), "blocked: not a shown hit");
+        assert!(p.0.is_empty());
+        p.0.insert((7, 3), PredictedHit { target: 9, body, at: 0.0, hold: Some("status_levitated|hit_levioso") });
+        assert!(p.verdict(7, 3, Some(9)));
+        assert_eq!(p.hold_for(body, 0.5, false), Some("status_levitated|hit_levioso"), "held until the state shows it");
+        assert_eq!(p.hold_for(body, 0.6, true), None, "the state's own hold takes over");
+        assert!(p.0.is_empty());
+        p.0.insert((7, 4), PredictedHit { target: 9, body, at: 0.0, hold: Some("status_frozen|hit_frozen") });
+        assert!(!p.verdict(7, 4, Some(5)), "it hit someone else");
+        assert_eq!(p.hold_for(body, 0.1, false), None);
+        p.0.insert((7, 5), PredictedHit { target: 9, body, at: 0.0, hold: Some("status_frozen|hit_frozen") });
+        assert_eq!(p.hold_for(body, PREDICTED_HOLD_SECS + 0.1, false), None, "no verdict in time: let go");
+    }
+
+    /// The biped set carries an overlay for every side `hit_overlay_dir` names first (HL's
+    /// `Hu_Rct_Hit_Fwd/Bwd/Lft/Rht`, the stumbles, the knockdown from behind).
+    #[test]
+    fn biped_has_the_directional_reactions() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/animsets/biped.ron");
+        let def: crate::anim::def::AnimSetDef = ron::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        // What the runtime plays: the first name of the `a|b|c` chain the set has.
+        let resolve = |s: Spell, side: u8| crate::spellvfx::hit_overlay_dir(s, Some(side)).split('|').find(|n| def.overlays.iter().any(|o| o.name == *n));
+        for s in [Spell::BasicCast, Spell::Diffindo, Spell::Stupefy] {
+            let front = resolve(s, 0).unwrap_or_else(|| panic!("{s:?}: no front reaction"));
+            for side in 1..4u8 {
+                let r = resolve(s, side).unwrap_or_else(|| panic!("{s:?} side {side}: no reaction"));
+                // Stupefy from the sides keeps HL's forward knockdown (no cut times for Lft/Rht yet).
+                if !(s == Spell::Stupefy && side >= 2) {
+                    assert_ne!(r, front, "{s:?} side {side} plays the front reaction");
+                }
+            }
+        }
     }
 
     /// B0001 / G03: fire_local (now reading our CombatState for the wind-up interrupt) initialises.

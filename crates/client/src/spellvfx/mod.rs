@@ -1825,9 +1825,9 @@ pub fn hit_overlay(s: Spell) -> &'static str {
 /// (and heavier stumbles) — the animation sets name them `hit_front|back|left|right` and
 /// `hit_heavy_*`; a set without them falls back to its plain `hit`.
 pub fn hit_overlay_dir(s: Spell, side: Option<u8>) -> &'static str {
-    const HEAVY: [&str; 4] = ["hit_knockdown|hit_heavy_front|hit_front|hit", "hit_knockdown|hit_heavy_back|hit_back|hit", "hit_knockdown|hit_heavy_left|hit_left|hit", "hit_knockdown|hit_heavy_right|hit_right|hit"];
+    const HEAVY: [&str; 4] = ["hit_knockdown|hit_heavy_front|hit_front|hit", "hit_knockdown_back|hit_knockdown|hit_heavy_back|hit_back|hit", "hit_knockdown|hit_heavy_left|hit_left|hit", "hit_knockdown|hit_heavy_right|hit_right|hit"];
     const SPLAT: [&str; 4] = ["hit_splat|hit_heavy_front|hit_front|hit", "hit_splat|hit_heavy_back|hit_back|hit", "hit_splat|hit_heavy_left|hit_left|hit", "hit_splat|hit_heavy_right|hit_right|hit"];
-    const STUMBLE: [&str; 4] = ["hit_stumble|hit_front|hit", "hit_stumble|hit_back|hit_front|hit", "hit_stumble|hit_left|hit", "hit_stumble|hit_right|hit"];
+    const STUMBLE: [&str; 4] = ["hit_stumble|hit_front|hit", "hit_stumble_back|hit_stumble|hit_back|hit_front|hit", "hit_stumble_left|hit_stumble|hit_left|hit", "hit_stumble_right|hit_stumble|hit_right|hit"];
     const PLAIN: [&str; 4] = ["hit_front|hit", "hit_back|hit", "hit_left|hit", "hit_right|hit"];
     const ACCIO: [&str; 4] = ["hit_accio|hit_stumble|hit_front|hit", "hit_accio|hit_stumble|hit_back|hit_front|hit", "hit_accio|hit_stumble|hit_left|hit", "hit_accio|hit_stumble|hit_right|hit"];
     const DESCENDO: [&str; 4] = ["hit_descendo|hit_knockdown|hit_heavy_front|hit_front|hit", "hit_descendo|hit_knockdown|hit_heavy_back|hit_back|hit", "hit_descendo|hit_knockdown|hit_heavy_left|hit_left|hit", "hit_descendo|hit_knockdown|hit_heavy_right|hit_right|hit"];

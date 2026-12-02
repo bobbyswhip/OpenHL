@@ -364,7 +364,9 @@ fn build_model(m: &model::Model, meshes: &mut Assets<Mesh>, mats: &mut Assets<St
     let mut tris = 0;
     let mut mesh_bytes = 0;
     for p in &m.primitives {
-        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        // Kept in the main world too: several systems read vertex data of any drawn mesh (texture
+        // streaming, picking), and a render-world-only mesh panics there. Pack meshes are small.
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, p.positions.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, p.normals.clone());
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, p.uvs.clone());

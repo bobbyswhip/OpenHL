@@ -491,6 +491,27 @@ fn named_yield() -> bool {
     *ON.get_or_init(|| env_on("OPENHL_NPC_YIELD"))
 }
 
+/// NPC walkers keep out of each other (`nav::separate`; `OPENHL_NPC_SEPARATE=0` off).
+fn npc_separation() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| env_on("OPENHL_NPC_SEPARATE"))
+}
+
+/// A named NPC's key for `nav::separate` (apart from every crowd key).
+fn named_key(e: Entity) -> u64 {
+    e.to_bits() | 1 << 63
+}
+
+/// A crowd member's key for `nav::separate`.
+fn crowd_key(row: usize, i: u16) -> u64 {
+    (row as u64) << 16 | i as u64
+}
+
+/// Every NPC's feet and key: the named bodies (`named`: entity, body centre) and the crowd.
+fn npc_bodies(named: impl Iterator<Item = (Entity, Vec3)>, pop: &Population) -> Vec<(Vec3, u64)> {
+    named.map(|(e, p)| (p - Vec3::Y * FLOAT_HEIGHT, named_key(e))).chain(pop.crowd.iter().map(|(&(row, i), b)| (b.pos, crowd_key(row, i)))).collect()
+}
+
 /// Round 2 (protocol 0033): a startled NPC holds `NpcTask::React` for `npc.spell_flinch_secs` (the
 /// client plays HL's `DragonFight_React_*` clip) before stepping back (`OPENHL_NPC_REACT_CLIPS=0`:
 /// round 1's movement only, the task never changes).
@@ -2982,6 +3003,8 @@ fn steer(
     taken_waits.retain(|e, _| q.contains(*e));
     // Players named walkers make way for (`OPENHL_NPC_YIELD=0`: none).
     let player_feet: Vec<Vec3> = if named_yield() { players.iter().map(|p| p.0 - Vec3::Y * FLOAT_HEIGHT).collect() } else { vec![] };
+    // trailer2: every other NPC a walker keeps out of (`nav::separate`): named bodies and the crowd.
+    let npc_feet: Vec<(Vec3, u64)> = if npc_separation() { npc_bodies(q.iter().map(|(e, p, ..)| (e, p.0)), &pop) } else { vec![] };
     // W02 walking together: friends (one clique) walking to the same goal, (clique, goal, feet).
     let walking: Vec<(u64, Vec3, Vec3, usize)> = q
         .iter()
@@ -3057,6 +3080,11 @@ fn steer(
                     let off = side_slot(pop.npcs[brain.idx].friends, brain.goal, feet, brain.idx, &walking);
                     let dir = flat / d;
                     aim = flat + Vec3::new(-dir.z, 0.0, dir.x) * off;
+                }
+                // ... and out of every other NPC (not on a stair flight, nor in the last stretch to
+                // its own spot, which it must reach).
+                if !npc_feet.is_empty() && !turn_to_stairs && !(last && d < 1.5) {
+                    aim = nav::separate(feet, aim, named_key(me), &npc_feet) * aim.length();
                 }
                 next.yaw = f32::atan2(-aim.x, -aim.z);
                 next.move_dir = Vec2::Y;
@@ -3742,6 +3770,8 @@ fn stroll_crowd(
     mut q: Query<(&CrowdMember, &mut Position, &mut Rotation, &mut Transform, &mut LinearVelocity, &mut NetLoco, &mut Npc), Without<Collider>>,
     // Collision/placement agent (additive): players the walkers yield to (`nav::yield_to_bodies`).
     players: Query<&Position, (With<crate::ServerPlayer>, With<Collider>)>,
+    // trailer2: named NPC bodies the walkers keep out of.
+    named: Query<(Entity, &Position), (With<NpcBrain>, With<Collider>, Without<CrowdMember>)>,
     flights: Res<FlightGround>,
     mut stair_waits: Local<HashMap<(usize, u16), f32>>,
     mut taken_waits: Local<HashMap<(usize, u16), f32>>,
@@ -3753,6 +3783,8 @@ fn stroll_crowd(
     let tick = timeline.tick().0;
     let pop = &mut *pop;
     let bodies: Vec<Vec3> = players.iter().map(|p| p.0 - Vec3::Y * FLOAT_HEIGHT).collect();
+    // trailer2: the NPCs a walker keeps out of (`nav::separate`), when any crowd member is walking.
+    let others: Vec<(Vec3, u64)> = if npc_separation() && pop.crowd.values().any(|b| b.walk.is_some()) { npc_bodies(named.iter().map(|(e, p)| (e, p.0)), pop) } else { vec![] };
     // rc94: the flights as ground at any phase, the live stair colliders out of the queries.
     let fg = crate::npc_stairs::enabled().then_some(&*flights);
     stair_waits.retain(|k, _| pop.crowd.get(k).is_some_and(|b| b.walk.is_some()));
@@ -3930,9 +3962,20 @@ fn stroll_crowd(
         } else {
             taken_waits.remove(&key);
         }
-        let speed = tuning::CROWD_STROLL_SPEED.get() * steer.speed * hurry.max(rain_hurry);
+        // trailer2: each walker at its own pace (±6 %, from its id), so a stroller and the companion
+        // that set off with it don't stride in step.
+        let pace = 1.0 + ((id_hash >> 20) % 1000) as f32 / 1000.0 * 0.12 - 0.06;
+        let speed = tuning::CROWD_STROLL_SPEED.get() * steer.speed * hurry.max(rain_hurry) * pace;
         let step = (speed * dt).min(len);
         let dir = if steer.yielding { steer.dir } else { d / len };
+        // ... and out of every other NPC (`nav::separate`), short of its own spot; a sidestep into a
+        // wall keeps the straight line.
+        let dir = if !others.is_empty() && len > 1.0 {
+            let s = nav::separate(b.pos, dir, crowd_key(m.row, m.i), &others);
+            if s != dir && nav::passable(&spatial, filter, b.pos, b.pos + s * 0.5) { s } else { dir }
+        } else {
+            dir
+        };
         // rc94: the next steps are onto a flight that is not standing: wait at its edge (this
         // close, the walker is building it: `ambient::drive_staircases`), at most
         // `npc.stair_wait_secs`, then go on (only an escape keeps a flight from building).

@@ -40,6 +40,16 @@ AnimSetDef(
         (name: "protego_start", file: "anim_Hu_Cmbt_Protego_Start_anm.glb"),
         (name: "protego_loop",  file: "anim_Hu_Cmbt_Protego_Loop_anm.glb",  looping: true),
         (name: "hit_fwd",       file: "anim_Hu_Rct_Hit_Fwd_anm.glb"),
+        // HL's other directional hits and stumbles (`openhl assets find Hu_Rct_Hit`, `Hu_Rct_Stumble`,
+        // `/Game/Animation/Human/`): the side a bolt came from picks one (spellvfx::hit_overlay_dir),
+        // as HL's `Hu_Rct_Hit_Fwd` already did for the front.
+        (name: "hit_bwd",             file: "anim_Hu_Rct_Hit_Bwd_anm.glb"),
+        (name: "hit_lft",             file: "anim_Hu_Rct_Hit_Lft_anm.glb"),
+        (name: "hit_rht",             file: "anim_Hu_Rct_Hit_Rht_anm.glb"),
+        (name: "rct_stumble_bwd",     file: "anim_Hu_Rct_Stumble_Bwd_anm.glb"),
+        (name: "rct_stumble_lft",     file: "anim_Hu_Rct_Stumble_Lft_anm.glb"),
+        (name: "rct_stumble_rht",     file: "anim_Hu_Rct_Stumble_Rht_anm.glb"),
+        (name: "rct_splat_bwd",       file: "anim_Hu_Rct_Knockdown_Bwd_Land_anm.glb"),
         // HL's own per-spell casts and reactions (docs/design/spell-vfx.md §7): spell tool
         // ExecutionClassMap → ABL_* ability → AnimationArchitect tag → ADA_Student_Male /
         // ADA_Human asset. `cargo run -p hlassets --example niagara_probe -- castanims` prints
@@ -256,6 +266,16 @@ AnimSetDef(
         (name: "protego",    clip: "protego_start", body: Upper, blend_in: 0.05, then: Some("protego_hold")),
         (name: "protego_hold", clip: "protego_loop", body: Upper, blend_in: 0.05),
         (name: "hit",        clip: "hit_fwd",       body: Full,  blend_in: 0.04, blend_out: 0.2),
+        (name: "hit_back",   clip: "hit_bwd",       body: Full,  blend_in: 0.04, blend_out: 0.2),
+        (name: "hit_left",   clip: "hit_lft",       body: Full,  blend_in: 0.04, blend_out: 0.2),
+        (name: "hit_right",  clip: "hit_rht",       body: Full,  blend_in: 0.04, blend_out: 0.2),
+        (name: "hit_stumble_back",  clip: "rct_stumble_bwd", body: Full, blend_in: 0.04, blend_out: 0.25),
+        (name: "hit_stumble_left",  clip: "rct_stumble_lft", body: Full, blend_in: 0.04, blend_out: 0.25),
+        (name: "hit_stumble_right", clip: "rct_stumble_rht", body: Full, blend_in: 0.04, blend_out: 0.25),
+        // From behind: HL's Knockdown_Bwd_Start (`knockdown`, cut where its root returns to the floor,
+        // as `ko`) and its Land.
+        (name: "hit_knockdown_back", clip: "knockdown",     body: Full, blend_in: 0.04, blend_out: 0.35, end: Some(0.584), then: Some("hit_splat_back")),
+        (name: "hit_splat_back",     clip: "rct_splat_bwd", body: Full, blend_in: 0.04, blend_out: 0.35),
         // Per-spell casts / reactions (net::combat picks `cast_<spell>|cast…`, `hit_<kind>|hit`).
         (name: "cast_hvy_spin",   clip: "cast_hvy_spin",       body: Upper, blend_in: 0.06, blend_out: 0.3),
         (name: "cast_expelli",    clip: "cast_charge_expelli", body: Upper, blend_in: 0.06, blend_out: 0.3),

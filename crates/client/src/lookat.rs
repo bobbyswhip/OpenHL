@@ -4,7 +4,10 @@
 //! target). HL does this in its `IKDriver_AimAtConstrained` + the `Hu_BM_Idle_LookAt_Aim_*` additive
 //! poses; those poses are not ported (their bone axes would need a visual pass), so the turn is a
 //! procedural rotation of the `Head`/`Neck1`/`Neck` bones in the character's own frame, smoothed,
-//! limited to +-65 deg yaw / +-30 deg pitch, and faded out beyond [`FULL_M`]..[`MAX_M`] metres.
+//! limited to +-70 deg yaw / +-30 deg pitch in total, and faded out beyond [`FULL_M`]..[`MAX_M`] metres.
+//! The turn is applied once per character body: a modular character carries several meshes with
+//! morph targets (head, brows, lashes, ...), and turning the shared neck bones once for each of
+//! them multiplied the limit into an owl's 150-200 deg (trailer2, 2026-12-01).
 //! The local player's own head is never turned (the camera drives it). Runs after animation and
 //! before transform propagation, so it adds to the animated pose each frame (no accumulation).
 //! `OPENHL_LOOKAT=0` disables. Cost: per near head one smoothing step and three bone writes.
@@ -17,8 +20,9 @@ use crate::camera::LocalPlayer;
 
 const FULL_M: f32 = 4.0;
 const MAX_M: f32 = 9.0;
-const MAX_YAW: f32 = 65f32.to_radians();
-const MAX_PITCH: f32 = 30f32.to_radians();
+/// The whole turn (the bones' [`SHARE`]s add up to 1): about what a neck and upper spine allow.
+pub const MAX_YAW: f32 = 70f32.to_radians();
+pub const MAX_PITCH: f32 = 30f32.to_radians();
 /// Share of the turn each bone takes (head, upper neck, neck).
 const SHARE: [f32; 3] = [0.55, 0.25, 0.20];
 const BONES: [&str; 3] = ["head", "neck1", "neck"];
@@ -69,8 +73,18 @@ struct Rig {
 
 #[derive(Default)]
 pub struct State {
-    rigs: HashMap<Entity, Option<Rig>>,
+    /// Head mesh (a `MorphWeights` entity) -> its character body, `None` = not turned here.
+    heads: HashMap<Entity, Option<Entity>>,
+    /// One rig per character body, however many morph meshes it has.
+    rigs: HashMap<Entity, Rig>,
     seed: u32,
+}
+
+/// The turn (yaw, pitch; rad) a character may take toward a target at body-frame angles
+/// `(yaw, pitch)` with distance gain `gain`: clamped to the neck's [`MAX_YAW`] / [`MAX_PITCH`].
+pub fn clamp_turn(yaw: f32, pitch: f32, gain: f32) -> (f32, f32) {
+    let ok = |v: f32| if v.is_finite() { v } else { 0.0 };
+    ((ok(yaw) * gain).clamp(-MAX_YAW, MAX_YAW), (ok(pitch) * gain).clamp(-MAX_PITCH, MAX_PITCH))
 }
 
 fn rand01(seed: &mut u32) -> f32 {
@@ -94,15 +108,10 @@ pub fn aim(local: Vec3) -> Option<(f32, f32)> {
     Some((yaw, pitch))
 }
 
-fn find_rig(
-    head: Entity,
-    parents: &Query<&ChildOf>,
-    children: &Query<&Children>,
-    names: &Query<&Name>,
-    local: &Query<(), With<LocalPlayer>>,
-    npcs: &Query<(), With<NpcLook>>,
-) -> Option<Rig> {
-    // The character root: climb until a LocalPlayer (reject) or the topmost entity (<= 10 levels).
+/// The character body a head mesh belongs to: the topmost entity above it (<= 10 levels);
+/// `None` for the local player and for NPCs (they turn by their own look targets,
+/// `net::npcs::npc_look_at`).
+fn body_of(head: Entity, parents: &Query<&ChildOf>, local: &Query<(), With<LocalPlayer>>, npcs: &Query<(), With<NpcLook>>) -> Option<Entity> {
     let mut top = head;
     let mut hops = 0;
     while let Ok(p) = parents.get(top) {
@@ -115,22 +124,24 @@ fn find_rig(
             break;
         }
     }
-    if local.contains(top) || npcs.contains(top) {
-        // NPCs turn their heads by their own look targets (`net::npcs::npc_look_at`).
-        return None;
-    }
-    let mut bones = [None; 3];
-    for e in children.iter_descendants(top) {
+    (!local.contains(top) && !npcs.contains(top)).then_some(top)
+}
+
+/// The neck bones under `body`. A piece's own copy of a bone (its glb keeps its skeleton nodes
+/// after it is skinned to the rig) loses to the rig joint the animation drives.
+fn find_rig(body: Entity, children: &Query<&Children>, names: &Query<&Name>, animated: &Query<(), With<bevy::animation::AnimatedBy>>) -> Option<Rig> {
+    let mut bones: [Option<Entity>; 3] = [None; 3];
+    for e in children.iter_descendants(body) {
         if let Ok(n) = names.get(e) {
             for (i, b) in BONES.iter().enumerate() {
-                if bones[i].is_none() && n.as_str().eq_ignore_ascii_case(b) {
+                if n.as_str().eq_ignore_ascii_case(b) && bones[i].is_none_or(|had| !animated.contains(had) && animated.contains(e)) {
                     bones[i] = Some(e);
                 }
             }
         }
     }
     bones[0]?;
-    Some(Rig { bones, body: top, yaw: 0.0, pitch: 0.0, micro: Vec2::ZERO, next_micro: 0.0 })
+    Some(Rig { bones, body, yaw: 0.0, pitch: 0.0, micro: Vec2::ZERO, next_micro: 0.0 })
 }
 
 pub fn look_at(
@@ -142,9 +153,11 @@ pub fn look_at(
     names: Query<&Name>,
     local: Query<(), With<LocalPlayer>>,
     npcs: Query<(), With<NpcLook>>,
+    animated: Query<(), With<bevy::animation::AnimatedBy>>,
     globals: Query<&GlobalTransform, Without<MorphWeights>>,
     mut transforms: Query<&mut Transform>,
     mut st: Local<State>,
+    mut done: Local<std::collections::HashSet<Entity>>,
 ) {
     let Some(cam) = cams.iter().next().map(GlobalTransform::translation) else { return };
     if st.seed == 0 {
@@ -152,19 +165,35 @@ pub fn look_at(
     }
     let (now, dt) = (time.elapsed_secs(), time.delta_secs().min(0.1));
     let st = &mut *st;
+    // Bodies turned this frame: the first of its morph meshes turns a body, the rest are skipped.
+    done.clear();
     for (head, htf) in &heads {
+        let Some(body) = *st.heads.entry(head).or_insert_with(|| body_of(head, &parents, &local, &npcs)) else { continue };
+        if !done.insert(body) {
+            continue;
+        }
         let hp = htf.translation();
         let d = hp.distance(cam);
         if d > MAX_M + 2.0 {
             // Far: release (drop the smoothed state so the next approach eases in from centred).
-            if let Some(Some(r)) = st.rigs.get_mut(&head) {
+            if let Some(r) = st.rigs.get_mut(&body) {
                 r.yaw = 0.0;
                 r.pitch = 0.0;
             }
             continue;
         }
-        let rig = st.rigs.entry(head).or_insert_with(|| find_rig(head, &parents, &children, &names, &local, &npcs));
-        let Some(rig) = rig else { continue };
+        // A re-spawned rig (a new look): its old bones are gone, find the new ones.
+        if st.rigs.get(&body).is_some_and(|r| r.bones[0].is_some_and(|b| !transforms.contains(b))) {
+            st.rigs.remove(&body);
+        }
+        if !st.rigs.contains_key(&body) {
+            let Some(r) = find_rig(body, &children, &names, &animated) else {
+                st.heads.insert(head, None);
+                continue;
+            };
+            st.rigs.insert(body, r);
+        }
+        let Some(rig) = st.rigs.get_mut(&body) else { continue };
         let Ok(body_tf) = globals.get(rig.body) else { continue };
         // HL's micro-looks are an EYE behaviour (`DA_IdleAimEyes`): with the eye aim on
         // (`face::saccade`) the eyes do them and the head holds steady on the target; a head that
@@ -177,10 +206,7 @@ pub fn look_at(
         }
         let to = body_tf.affine().inverse().transform_point3(cam) - body_tf.affine().inverse().transform_point3(hp);
         let (ty, tp) = match aim(to) {
-            Some((y, p)) => {
-                let g = distance_gain(d);
-                (((y + rig.micro.x) * g).clamp(-MAX_YAW, MAX_YAW), ((p + rig.micro.y) * g).clamp(-MAX_PITCH, MAX_PITCH))
-            }
+            Some((y, p)) => clamp_turn(y + rig.micro.x, p + rig.micro.y, distance_gain(d)),
             None => (0.0, 0.0),
         };
         // Ease toward the target (about 0.25 s).
@@ -205,8 +231,10 @@ pub fn look_at(
             t.rotation = (prot.inverse() * delta * prot * t.rotation).normalize();
         }
     }
-    if st.rigs.len() > 512 {
-        st.rigs.retain(|e, _| heads.contains(*e));
+    if st.heads.len() > 512 {
+        st.heads.retain(|e, _| heads.contains(*e));
+        let alive: std::collections::HashSet<Entity> = st.heads.values().flatten().copied().collect();
+        st.rigs.retain(|b, _| alive.contains(b));
     }
 }
 
@@ -223,6 +251,59 @@ mod tests {
         let (_, p) = aim(Vec3::new(0.0, 2.0, -2.0)).unwrap();
         assert!(p > 0.7 && p < 0.8);
         assert!(aim(Vec3::new(0.0, 0.0, 3.0)).is_none(), "behind");
+    }
+
+    #[test]
+    fn turn_is_clamped_to_the_neck() {
+        let (y, p) = clamp_turn(3.0, -2.0, 1.0);
+        assert_eq!((y, p), (MAX_YAW, -MAX_PITCH));
+        assert_eq!(clamp_turn(f32::NAN, f32::INFINITY, 1.0), (0.0, 0.0), "a bad aim never poses the neck");
+        assert!(MAX_YAW <= 70f32.to_radians() + 1e-6);
+    }
+
+    /// trailer2's owl: a remote body with several morph meshes (head, brows, lashes) and the camera
+    /// well to its side. The head may turn at most [`MAX_YAW`] from the body, not once per mesh.
+    #[test]
+    fn several_morph_meshes_turn_the_head_once() {
+        use std::time::Duration;
+
+        use bevy::{time::TimeUpdateStrategy, transform::TransformPlugin};
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, TransformPlugin))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 30.0)))
+            .add_systems(PostUpdate, look_at.before(bevy::transform::TransformSystems::Propagate));
+        let w = app.world_mut();
+        // Camera 4 m away, 80 deg to the body's left (inside the 110 deg field), at head height.
+        let a = 80f32.to_radians();
+        w.spawn((Camera3d::default(), Transform::from_xyz(-4.0 * a.sin(), 1.6, -4.0 * a.cos())));
+        let body = w.spawn((Transform::default(), Visibility::default())).id();
+        let neck = w.spawn((Name::new("Neck"), Transform::from_xyz(0.0, 1.45, 0.0), ChildOf(body))).id();
+        let neck1 = w.spawn((Name::new("Neck1"), Transform::from_xyz(0.0, 0.07, 0.0), ChildOf(neck))).id();
+        let head = w.spawn((Name::new("Head"), Transform::from_xyz(0.0, 0.08, 0.0), ChildOf(neck1))).id();
+        for _ in 0..3 {
+            w.spawn((MorphWeights::default(), Transform::default(), ChildOf(head)));
+        }
+        // The animation re-poses the bones every frame (before the look-at).
+        #[derive(Component)]
+        struct Pose(Transform);
+        for b in [neck, neck1, head] {
+            let t = *app.world().get::<Transform>(b).unwrap();
+            app.world_mut().entity_mut(b).insert(Pose(t));
+        }
+        app.add_systems(PostUpdate, (|mut q: Query<(&Pose, &mut Transform)>| {
+            for (p, mut t) in &mut q {
+                *t = p.0;
+            }
+        })
+        .before(look_at));
+        for _ in 0..90 {
+            app.update();
+        }
+        let r = app.world().get::<GlobalTransform>(head).unwrap().rotation();
+        let fwd = r * Vec3::NEG_Z;
+        let yaw = (-fwd.x).atan2(-fwd.z);
+        assert!(yaw > 60f32.to_radians(), "the head turns toward the camera ({:.0} deg)", yaw.to_degrees());
+        assert!(yaw <= MAX_YAW + 1e-3, "head turned {:.0} deg: past the neck's {:.0}", yaw.to_degrees(), MAX_YAW.to_degrees());
     }
 
     #[test]

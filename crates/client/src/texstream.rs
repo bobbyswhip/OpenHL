@@ -1154,6 +1154,11 @@ impl TexStream {
 // Demand pass + plan
 // ---------------------------------------------------------------------------
 
+/// Whether a mesh's vertex data stays in the main world (false: it moved to the render world).
+fn readable(mesh: &Mesh) -> bool {
+    mesh.asset_usage.contains(bevy::asset::RenderAssetUsages::MAIN_WORLD)
+}
+
 /// Metres per UV unit of a mesh (area-weighted over UV_0); 0 when it has no usable UVs.
 fn mesh_density(mesh: &Mesh) -> f32 {
     let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
@@ -1520,7 +1525,9 @@ fn plan_step(
 ) {
     // Mesh texel densities (budgeted).
     while let Some(id) = ts.density_queue.pop() {
-        let d = meshes.get(id).map_or(0.0, mesh_density);
+        // A mesh kept only for the render world (content pack props) has no vertex data to read here;
+        // reading it panics. Such meshes carry no streamed textures: density 0.
+        let d = meshes.get(id).filter(|m| readable(m)).map_or(0.0, mesh_density);
         ts.density.insert(id, d);
         if t0.elapsed().as_secs_f32() * 1000.0 > settings.density_ms {
             break;
@@ -2445,6 +2452,15 @@ demand pass {:.1} ms over {} entities, worst frame {:.2} ms, pump mean {:.3} ms 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_render_world_only_mesh_is_not_read() {
+        use bevy::asset::RenderAssetUsages;
+        let topo = bevy::mesh::PrimitiveTopology::TriangleList;
+        assert!(!super::readable(&Mesh::new(topo, RenderAssetUsages::RENDER_WORLD)));
+        assert!(super::readable(&Mesh::new(topo, RenderAssetUsages::default())));
+    }
+
 
     fn ktx(w: u32, h: u32, fmt: TextureFormat) -> Ktx {
         let (bw, bh) = fmt.block_dimensions();

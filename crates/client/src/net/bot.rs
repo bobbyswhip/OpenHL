@@ -1999,6 +1999,10 @@ fn drive_bot(
                     if let Some(v) = nearest_remote(pos.0, &remotes) {
                         b.yaw = yaw_to(pos.0, v.pos);
                         next.yaw = b.yaw;
+                        // The standing body turns too (as a player's does to cast), not only the
+                        // camera: a body left facing away read as an owl-turned head (trailer2).
+                        b.aim_yaw = b.yaw;
+                        b.aim_until = b.aim_until.max(now + 0.3);
                     }
                     el >= secs
                 }

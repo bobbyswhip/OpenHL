@@ -61,7 +61,10 @@ struct Rig {
 
 #[derive(Default)]
 pub struct State {
+    /// Per character (its topmost entity).
     rigs: HashMap<Entity, Option<Rig>>,
+    /// When a character without a rig yet is looked at again.
+    retry: HashMap<Entity, f32>,
 }
 
 fn find_rig(head: Entity, parents: &Query<&ChildOf>, children: &Query<&Children>, names: &Query<&Name>, local: &Query<(), With<LocalPlayer>>, visuals: &Query<(), With<CharacterVisual>>) -> Option<Rig> {
@@ -132,9 +135,27 @@ fn foot_ik(
     // Nearest characters first.
     let mut near: Vec<(f32, Entity)> = heads.iter().map(|(e, t)| (t.translation().distance_squared(cam), e)).filter(|(d, _)| *d < NEAR_M * NEAR_M).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
-    near.truncate(MAX_CHARS);
-    for (_, head) in near {
-        let rig = st.rigs.entry(head).or_insert_with(|| find_rig(head, &parents, &children, &names, &local, &visuals));
+    // One solve per character: a modular character has several morph meshes (head, brows, lashes),
+    // and solving once per mesh lowered its pelvis and bent its legs that many times over.
+    let mut seen = std::collections::HashSet::new();
+    let near: Vec<(Entity, Entity)> = near.into_iter().map(|(_, h)| (h, top_of(h, &parents))).filter(|(_, top)| seen.insert(*top)).take(MAX_CHARS).collect();
+    let now = time.elapsed_secs();
+    let st = &mut *st;
+    for (head, top) in near {
+        // A re-spawned rig (new look) or one still assembling (no legs yet, retried every 2 s).
+        let stale = match st.rigs.get(&top) {
+            Some(Some(r)) => !transforms.contains(r.hips),
+            Some(None) => st.retry.get(&top).is_none_or(|t| now >= *t),
+            None => false,
+        };
+        if stale {
+            st.rigs.remove(&top);
+            st.retry.remove(&top);
+        }
+        let rig = st.rigs.entry(top).or_insert_with(|| find_rig(head, &parents, &children, &names, &local, &visuals));
+        if rig.is_none() {
+            st.retry.entry(top).or_insert(now + 2.0);
+        }
         let Some(rig) = rig else { continue };
         // Only a character standing on its feet: a ghost's float, a rider's or swimmer's visual
         // moves its root off the body's foot point (`-FLOAT_HEIGHT`), and planting those on the
@@ -253,8 +274,20 @@ fn foot_ik(
         }
     }
     if st.rigs.len() > 512 {
-        st.rigs.retain(|e, _| heads.contains(*e));
+        st.rigs.retain(|e, _| transforms.contains(*e));
+        st.retry.retain(|e, _| transforms.contains(*e));
     }
+}
+
+/// The topmost entity above `e` (<= 16 levels): the character a mesh belongs to.
+fn top_of(mut e: Entity, parents: &Query<&ChildOf>) -> Entity {
+    for _ in 0..16 {
+        match parents.get(e) {
+            Ok(p) => e = p.parent(),
+            Err(_) => break,
+        }
+    }
+    e
 }
 
 #[cfg(test)]

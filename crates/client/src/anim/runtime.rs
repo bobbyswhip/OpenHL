@@ -1050,7 +1050,28 @@ pub struct AnimSm {
     impact: f32,
     /// "Airborne" per the controller while the body visibly stands: see [`Support`].
     support: Support,
+    /// This character's own place in its loops ([`loop_offset`]): where a looping state starts
+    /// (0..1 of its cycle) and how fast its loops run, so two characters walking side by side, or
+    /// idling together, are never on the same frame of the same clip (trailer2: two NPCs walking
+    /// in lockstep looked robotic).
+    phase0: f32,
+    rate: f32,
 }
+
+/// Per-character loop offset from a stable seed (the rig's entity): (start phase 0..1, loop rate).
+/// The rate is within [`LOOP_RATE_SPREAD`] of 1; synced walk / run cycles take a quarter of it
+/// (their stride is matched to the ground speed, so a larger change would slide the feet).
+pub fn loop_offset(seed: u64) -> (f32, f32) {
+    let mut h = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 29;
+    let u = |bits: u64| (bits & 0xFF_FFFF) as f32 / (1u32 << 24) as f32;
+    (u(h), 1.0 + (u(h >> 24) * 2.0 - 1.0) * LOOP_RATE_SPREAD)
+}
+
+/// Largest change of a character's loop rate from 1 (±5 %).
+pub const LOOP_RATE_SPREAD: f32 = 0.05;
 
 /// The controller's `grounded` checked against what the body actually does.
 ///
@@ -1142,10 +1163,12 @@ struct Layer {
     /// Weight when the current crossfade started (fading layers only).
     w0: f32,
     weight: f32,
+    /// Just entered: a looping state starts at the character's own phase ([`AnimSm::phase0`]).
+    fresh: bool,
 }
 
 impl AnimSm {
-    fn new(set: usize, initial: usize) -> Self {
+    fn new(set: usize, initial: usize, seed: u64) -> Self {
         let mut layers = Vec::with_capacity(MAX_LAYERS + 1);
         layers.push(Layer {
             state: initial,
@@ -1154,7 +1177,9 @@ impl AnimSm {
             phase: 0.0,
             w0: 1.0,
             weight: 1.0,
+            fresh: true,
         });
+        let (phase0, rate) = loop_offset(seed);
         Self {
             set,
             layers,
@@ -1163,6 +1188,8 @@ impl AnimSm {
             air_min_vy: 0.0,
             impact: 0.0,
             support: Support::default(),
+            phase0,
+            rate,
         }
     }
     pub fn current_state(&self) -> usize {
@@ -1200,6 +1227,7 @@ impl AnimSm {
                     phase: 0.0,
                     w0: 0.0,
                     weight: 0.0,
+                    fresh: true,
                 },
                 0.0,
             ),
@@ -1278,7 +1306,7 @@ fn attach(
         }
         commands
             .entity(e)
-            .try_insert((player, AnimationGraphHandle(c.graph.clone()), AnimSm::new(si, c.initial)));
+            .try_insert((player, AnimationGraphHandle(c.graph.clone()), AnimSm::new(si, c.initial, e.to_bits())));
         info!("entity {e}: animset {} attached ({named} named nodes)", s.name);
     }
 }
@@ -1419,13 +1447,25 @@ fn drive(time: Res<Time>, lib: Res<AnimLibrary>, mut q: Query<(Entity, &mut Anim
                 a.set_weight(0.0);
             }
         }
+        let (phase0, rate) = (sm.phase0, sm.rate);
         for l in &mut sm.layers {
             l.state_time += adt;
             let st = &set.states[l.state];
+            let fresh = std::mem::take(&mut l.fresh);
             match &st.kind {
                 StateKind::Clip { clip, node } => {
                     let c = &set.clips[*clip];
-                    l.clip_time = advance(l.clip_time, adt * st.speed, c.duration, c.looping);
+                    // A loop runs from the character's own phase at its own rate; one-shots (a jump,
+                    // a landing) play from their start at authored speed.
+                    let ldt = if c.looping {
+                        if fresh {
+                            l.clip_time = phase0 * c.duration;
+                        }
+                        adt * rate
+                    } else {
+                        adt
+                    };
+                    l.clip_time = advance(l.clip_time, ldt * st.speed, c.duration, c.looping);
                     put(&mut player, *node, l.weight, l.clip_time);
                 }
                 StateKind::Blend {
@@ -1455,12 +1495,19 @@ fn drive(time: Res<Time>, lib: Res<AnimLibrary>, mut q: Query<(Entity, &mut Anim
                         (false, true) => (sb, b),
                         (false, false) => (0.0, a),
                     };
+                    // The character's own phase and rate (see the `Clip` arm); a synced cycle takes a
+                    // quarter of the rate change, its stride being matched to the ground speed.
+                    let looping = points.iter().all(|p| set.clips[p.clip].looping);
+                    if fresh && looping {
+                        l.phase = phase0;
+                        l.clip_time = phase0 * set.clips[points[dom].clip].duration;
+                    }
                     if *sync && stride_mix > 0.0 {
                         let dur = set.clips[points[dom].clip].duration;
                         let freq = (x.abs() / stride_mix).clamp(min_rate / dur, max_rate / dur);
-                        l.phase = (l.phase + adt * freq * st.speed).fract();
+                        l.phase = (l.phase + adt * freq * st.speed * (1.0 + (rate - 1.0) * 0.25)).fract();
                     }
-                    l.clip_time += adt * st.speed;
+                    l.clip_time += adt * st.speed * if looping { rate } else { 1.0 };
                     // At or beyond an end point a == b and the single clip gets weight 1.
                     let pair = if a == b { [(a, 1.0), (b, 0.0)] } else { [(a, 1.0 - t), (b, t)] };
                     for (i, w) in pair {
@@ -1747,6 +1794,29 @@ mod fidget_tests {
     use super::*;
 
     const DT: f32 = 1.0 / 60.0;
+
+    /// trailer2: neighbours (consecutive entities, as two NPCs spawned together are) never share a
+    /// loop phase or rate; every rate stays within the spread; a seed always gives the same offset.
+    #[test]
+    fn neighbours_loop_out_of_step() {
+        let mut phases = vec![];
+        for seed in 0..64u64 {
+            // An entity's bits: generation 1, consecutive indices.
+            let bits = (1u64 << 32) | (seed + 7);
+            let (p, r) = loop_offset(bits);
+            assert!((0.0..1.0).contains(&p), "{p}");
+            assert!((r - 1.0).abs() <= LOOP_RATE_SPREAD + 1e-6, "{r}");
+            assert_eq!(loop_offset(bits), (p, r), "stable");
+            phases.push((p, r));
+        }
+        for w in phases.windows(2) {
+            let dp = (w[0].0 - w[1].0).abs();
+            assert!(dp.min(1.0 - dp) > 0.01 || (w[0].1 - w[1].1).abs() > 0.002, "neighbours in step: {w:?}");
+        }
+        // Spread over the cycle, not bunched.
+        let mean = phases.iter().map(|p| p.0).sum::<f32>() / phases.len() as f32;
+        assert!((0.3..0.7).contains(&mean), "mean phase {mean}");
+    }
 
     fn overlay(name: &str, dur: f32, blend_in: f32, blend_out: f32) -> OverlayRt {
         OverlayRt {

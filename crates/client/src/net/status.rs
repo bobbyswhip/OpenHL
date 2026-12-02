@@ -247,6 +247,25 @@ pub fn held_reaction(spell: Spell) -> bool {
     status_anims_on() && matches!(spell, Spell::Levioso | Spell::Glacius | Spell::Petrificus | Spell::Crucio | Spell::Accio | Spell::Descendo | Spell::Depulso | Spell::AncientThrow)
 }
 
+/// The hold [`status_hold`] will show once a hit by `spell` reaches this client's timeline: a
+/// predicted hit (`net::combat::predict_hits`) holds it from the frame the bolt is drawn reaching
+/// the body, so the reaction starts on impact instead of an input lead + interpolation delay later.
+pub fn predicted_hold(spell: Spell) -> Option<&'static str> {
+    if !held_reaction(spell) {
+        return None;
+    }
+    Some(match spell {
+        Spell::Levioso => "status_levitated|hit_levioso",
+        Spell::Glacius => "status_frozen|hit_frozen",
+        Spell::Petrificus => "status_petrified|hit_petrificus",
+        Spell::Crucio => "status_tortured|hit_knockdown",
+        Spell::Accio => "status_pulled|hit_accio",
+        Spell::Descendo => "status_slammed|hit_descendo",
+        Spell::Depulso | Spell::AncientThrow => "status_sent|hit_knockdown",
+        _ => return None,
+    })
+}
+
 /// Per-body memory for the edges.
 #[derive(Default)]
 pub struct StatusEdges {
@@ -354,6 +373,31 @@ mod tests {
         for h in ["status_levitated|hit_levioso", "status_frozen|hit_frozen", "status_petrified|hit_petrificus", "status_pulled|hit_accio", "status_slammed|hit_descendo", "status_sent|hit_knockdown", "status_tortured|hit_knockdown"] {
             assert!(hold_end(h).is_some(), "{h}");
         }
+    }
+
+    /// A predicted hold is the hold the server's state shows for the same spell (so the real one
+    /// takes over without restarting the clip), for every held-reaction spell and no other.
+    #[test]
+    fn predicted_holds_match_the_state_holds() {
+        let t = 1000;
+        for s in Spell::ALL {
+            assert_eq!(predicted_hold(s).is_some(), held_reaction(s), "{s:?}");
+        }
+        if !status_anims_on() {
+            return;
+        }
+        let lifted = CombatState { control_spell: Spell::Levioso as u8, control_since: t, control_until: t + 180, stun_until: t + 180, react_spell: Spell::Levioso as u8, react_since: t, react_until: t + 180, ..default() };
+        assert_eq!(predicted_hold(Spell::Levioso), status_hold(&lifted, t + 1));
+        let frozen = CombatState { control_spell: Spell::Glacius as u8, control_until: t + 180, stun_until: t + 180, react_spell: Spell::Glacius as u8, react_until: t + 180, ..default() };
+        assert_eq!(predicted_hold(Spell::Glacius), status_hold(&frozen, t + 1));
+        let sent = CombatState { knock_until: t + 48, stun_until: t + 48, react_spell: Spell::Depulso as u8, react_until: t + 48, ..default() };
+        assert_eq!(predicted_hold(Spell::Depulso), status_hold(&sent, t + 1));
+        let pulled = CombatState { knock_until: t + 40, stun_until: t + 40, react_spell: Spell::Accio as u8, react_until: t + 40, ..default() };
+        assert_eq!(predicted_hold(Spell::Accio), status_hold(&pulled, t + 1));
+        let petrified = CombatState { stun_until: t + 120, react_spell: Spell::Petrificus as u8, react_until: t + 120, ..default() };
+        assert_eq!(predicted_hold(Spell::Petrificus), status_hold(&petrified, t + 1));
+        let slammed = CombatState { knock_until: t + 40, stun_until: t + 120, react_spell: Spell::Descendo as u8, react_until: t + 120, ..default() };
+        assert_eq!(predicted_hold(Spell::Descendo), status_hold(&slammed, t + 1));
     }
 
     #[test]

@@ -643,6 +643,40 @@ pub fn yield_to_bodies(feet: Vec3, goal: Vec3, bodies: &[Vec3]) -> Steer {
     Steer { dir, speed: if turn > YIELD_SHARP { 0.4 } else { 1.0 }, yielding }
 }
 
+/// Centre distance (m) inside which two NPCs ease apart ([`separate`]).
+pub const SEPARATE_M: f32 = 0.8;
+
+/// NPC-to-NPC local avoidance (trailer2: two walkers on one path walked inside each other). The
+/// walker at `feet` heading `dir` (flat) bends sideways away from every other NPC (`others`: feet,
+/// key) within [`SEPARATE_M`] on its storey, harder the closer it is; it never slows or stops, so
+/// nobody waits on anybody. Two bodies on the very same line split by key (the lower key to the
+/// left), so a pair on one path takes opposite sides. `me` is the walker's own key (skipped).
+pub fn separate(feet: Vec3, dir: Vec3, me: u64, others: &[(Vec3, u64)]) -> Vec3 {
+    let dir = dir.with_y(0.0).normalize_or_zero();
+    if dir == Vec3::ZERO {
+        return dir;
+    }
+    let left = Vec3::new(dir.z, 0.0, -dir.x);
+    let mut push = 0.0;
+    for &(p, key) in others {
+        if key == me || (p.y - feet.y).abs() > 1.0 {
+            continue;
+        }
+        let rel = (feet - p).with_y(0.0);
+        let d = rel.length();
+        if d >= SEPARATE_M {
+            continue;
+        }
+        let lat = rel.dot(left);
+        let side = if lat.abs() > 0.02 { lat.signum() } else if me < key { 1.0 } else { -1.0 };
+        push += side * (1.0 - d / SEPARATE_M);
+    }
+    if push == 0.0 {
+        return dir;
+    }
+    (dir + left * push.clamp(-1.0, 1.0) * 1.2).normalize_or(dir)
+}
+
 // ---------------------------------------------------------------------------
 // Room graph
 // ---------------------------------------------------------------------------
@@ -929,5 +963,48 @@ mod step_tests {
         assert_eq!(yield_to_bodies(Vec3::new(0.0, 0.0, 1.8), goal, &[]).speed, 1.0);
         let s = yield_to_bodies(Vec3::ZERO, goal, &[Vec3::new(0.3, 0.0, 0.2)]);
         assert!(s.yielding && s.dir.x < 0.0, "eases away: {:?}", s.dir);
+    }
+
+    /// trailer2: two NPCs set off from the same spot along one path (a stroller and its companion,
+    /// two students to one class). With [`separate`] they split to either side within a couple of
+    /// metres and walk on apart; neither ever stops.
+    #[test]
+    fn walkers_on_one_path_split_apart() {
+        let (dt, speed, goal) = (1.0 / 60.0, 1.3, Vec3::new(0.0, 0.0, -20.0));
+        let mut w = [(Vec3::new(0.0, 0.0, 0.0), 11u64), (Vec3::new(0.01, 0.0, -0.05), 12u64)];
+        let mut gap_late = f32::INFINITY;
+        for i in 0..60 * 8 {
+            let others: Vec<(Vec3, u64)> = w.to_vec();
+            for (p, k) in w.iter_mut() {
+                let dir = separate(*p, goal - *p, *k, &others);
+                assert!(dir.length() > 0.99, "never stops");
+                *p += dir * speed * dt;
+            }
+            if i > 60 * 2 {
+                gap_late = gap_late.min(w[0].0.distance(w[1].0));
+            }
+        }
+        assert!(gap_late > 0.6, "still inside each other: {gap_late:.2} m apart");
+        // Exactly on one line: the keys pick opposite sides.
+        let (a, b) = (separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(Vec3::ZERO, 2)]), separate(Vec3::ZERO, Vec3::NEG_Z, 2, &[(Vec3::ZERO, 1)]));
+        assert!(a.x * b.x < 0.0, "{a:?} {b:?}");
+        // Nobody near, another storey, or itself: straight on.
+        assert_eq!(separate(Vec3::ZERO, Vec3::NEG_Z, 1, &[(Vec3::new(2.0, 0.0, 0.0), 2), (Vec3::new(0.0, 3.0, 0.0), 3), (Vec3::ZERO, 1)]), Vec3::NEG_Z);
+    }
+
+    /// A walker meets an NPC standing on its line: it bends round it (never through it) and goes on.
+    #[test]
+    fn walker_bends_round_a_standing_npc() {
+        let (dt, speed, goal) = (1.0 / 60.0, 1.3, Vec3::new(0.0, 0.0, -10.0));
+        let standing = (Vec3::new(0.0, 0.0, -5.0), 9u64);
+        let mut p = Vec3::ZERO;
+        let mut closest = f32::INFINITY;
+        for _ in 0..60 * 12 {
+            let dir = separate(p, goal - p, 1, &[standing]);
+            p += dir * speed * dt;
+            closest = closest.min(p.distance(standing.0));
+        }
+        assert!(closest > 0.3, "walked through it: {closest:.2} m");
+        assert!(p.distance(goal) < 1.0, "went on to its goal: {p:?}");
     }
 }
