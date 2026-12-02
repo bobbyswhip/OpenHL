@@ -121,6 +121,8 @@ Each UTC day has a 35 % chance of a day-long event that moves prices and posts o
 | Troll Season | more trolls; Troll Mucus cheap; Invisibility wanted |
 | Goblin Unrest | more goblins and poachers; Exchange tax 7 % |
 
+Events also reach the hamlets: a hamlet shopkeeper who wants the event's goods asks for them that day (see [Making money](30-gold.md)).
+
 Anyone can end today's event early by giving gold to the Relief Fund at the Owlery or Post Office: `/fund <n>g`.
 
 ### The Daily Prophet

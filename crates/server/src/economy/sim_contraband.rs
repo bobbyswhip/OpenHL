@@ -243,6 +243,13 @@ pub(super) struct Cfg {
     /// on fought clears, in place of the assumed one Maxima and one Wiggenweld; fractions carry to the next clear. None:
     /// the assumption (the gates, as before).
     pub(super) clear_potions: Option<[[f32; 4]; 5]>,
+    /// Shelves pass (`sim_shelves`): goods students make refill at `economy.made_restock_frac` and commission
+    /// deliveries go on the shop's line (`ShopStock::slow_made`, `ShopStock::deliver`). false: every line refills
+    /// as before and deliveries leave the shelf alone.
+    pub(super) shelves: bool,
+    /// Hamlet boards (`commissions::share_with_hamlets`): the hamlets' orders share the board's promise. false: the
+    /// Hogsmeade board alone. The sim's students deliver wherever the order is posted.
+    pub(super) hamlets: bool,
 }
 
 /// rc107: the quest line every gate's world runs with: `SIM_QUEST_DAILY` (a what-if run of the gates, e.g. the
@@ -251,9 +258,15 @@ fn quest_daily_default() -> u32 {
     std::env::var("SIM_QUEST_DAILY").ok().and_then(|v| v.parse().ok()).unwrap_or_else(super::sim::gate_quest_line)
 }
 
+/// A what-if run of the gates: `SIM_SHELVES=0` / `SIM_HAMLETS=0` leave the shelves pass's two rules out ([`Cfg::shelves`],
+/// [`Cfg::hamlets`]).
+fn sim_switch(var: &str) -> bool {
+    std::env::var(var).map_or(true, |v| v != "0")
+}
+
 impl Cfg {
     pub(super) fn new(label: &'static str, players: usize, contraband: bool, rule: Rule, t: SmugglerTable) -> Self {
-        Cfg { label, players, fun2: true, lore: false, crowd: 0.0, tale: None, dungeon: None, launch: false, launch_keepers: vivarium::CARE_OUTSIDE_ROOM.get(), refiner: crate::plots::REFINER_OUTSIDE_ROOM.get(), drop_chance: crate::combat::tuning::BYPRODUCT_DROP_CHANCE.get(), years: (1, 7), sinks: false, tiers: false, exceptional: false, world_boss: 0, quest_daily: quest_daily_default(), seed_harvests: crate::plots::SEED_HARVESTS.get().0.default.max(1), grow_stock: super::exchange::LISTED_FREE_UNITS.get(), brew_cost_floor: crate::inventory::shop_tuning::BREW_COST_FLOOR.get(), potion_runs: 2, contraband, rule, moonlit_mul: contraband::MOONLIT_MUL.get(), catch_p: 0.2, curfew_share: 0.5, honest_outing: 0.05, arbitrage_at: 0.75, catch_heat: (t.catch_heat, t.haul_heat), raid_heat: t.raid_heat, seed: 0, days: DAYS, shed: vivarium::SHED.get().0, board: crate::quests::commissions::COMMISSIONS.get(), board_hours: crate::quests::commissions::COMMISSION_BOARD_HOURS.get(), roster: None, ref_rule: None, years_of: None, brew_demand: None, loot_potions: None, clear_potions: None, t }
+        Cfg { label, players, fun2: true, lore: false, crowd: 0.0, tale: None, dungeon: None, launch: false, launch_keepers: vivarium::CARE_OUTSIDE_ROOM.get(), refiner: crate::plots::REFINER_OUTSIDE_ROOM.get(), drop_chance: crate::combat::tuning::BYPRODUCT_DROP_CHANCE.get(), years: (1, 7), sinks: false, tiers: false, exceptional: false, world_boss: 0, quest_daily: quest_daily_default(), seed_harvests: crate::plots::SEED_HARVESTS.get().0.default.max(1), grow_stock: super::exchange::LISTED_FREE_UNITS.get(), brew_cost_floor: crate::inventory::shop_tuning::BREW_COST_FLOOR.get(), potion_runs: 2, contraband, rule, moonlit_mul: contraband::MOONLIT_MUL.get(), catch_p: 0.2, curfew_share: 0.5, honest_outing: 0.05, arbitrage_at: 0.75, catch_heat: (t.catch_heat, t.haul_heat), raid_heat: t.raid_heat, seed: 0, days: DAYS, shed: vivarium::SHED.get().0, board: crate::quests::commissions::COMMISSIONS.get(), board_hours: crate::quests::commissions::COMMISSION_BOARD_HOURS.get(), roster: None, ref_rule: None, years_of: None, brew_demand: None, loot_potions: None, clear_potions: None, shelves: sim_switch("SIM_SHELVES"), hamlets: sim_switch("SIM_HAMLETS"), t }
     }
 }
 
@@ -553,7 +566,10 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
     if cfg.brew_cost_floor {
         vendors.price_brew_lines(&cat);
     }
-    let shops = ShopStock::new(crate::inventory::living_lines(&vendors, &items));
+    let mut shops = ShopStock::new(crate::inventory::living_lines(&vendors, &items));
+    if cfg.shelves {
+        shops = shops.slow_made(|i| items.item_type(i));
+    }
     let mut brews: Vec<(crate::gathering::PotionRow, u8)> = cat.potions.values().filter_map(|p| learn_year(&cat, p).map(|y| (p.clone(), y))).collect();
     brews.sort_by(|a, b| a.0.id.cmp(&b.0.id));
     let crops = Crop::all(&cat, Some(cfg.seed_harvests));
@@ -679,6 +695,14 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
         // rc78: the launch world posts with the shop cap (`commissions::shop_cap`).
         if cfg.launch {
             crate::quests::commissions::cap_rows(&mut board, Some(&s.shops));
+        }
+        // Hamlet boards: as `commissions::post_today` posts them (their pay within the shop cap, as the server always
+        // caps them, in every world).
+        if cfg.hamlets {
+            let spec = crate::quests::commissions::parse_board(&crate::quests::commissions::HAMLET_ORDERS.get());
+            let wants = crate::quests::commissions::scale_board_for(&crate::quests::commissions::hamlet_wants(day, &spec, &evs, |v, i| s.shops.line(v, i).is_some()), yesterday_s, cfg.board_hours);
+            let pay = |i: &str| crate::quests::commissions::capped(i, crate::quests::commissions::unit_pay(price(i), 1.0, market_day), Some(&s.shops));
+            board = crate::quests::commissions::share_with_hamlets(day, board, &wants, pay);
         }
         brew_days += u32::from(board.iter().any(|r| crate::quests::commissions::mid_year_brew(&r.item)));
         let mut book = CommissionDay { day, budget, paid: 0, active_s: 0 };
@@ -1292,6 +1316,9 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
                 s.bots[b].inv.take(&row.item, units);
                 flows.add(s.bots[b].role, &row.item, "commission", units as i64, gold as i64);
                 super::credit(&mut s.bots[b].inv, gold, Reason::Kind("commission"));
+                if cfg.shelves {
+                    s.shops.deliver(&row.vendor, &row.item, units);
+                }
                 *paid_by.entry(account).or_default() += gold;
                 slot.delivered += units;
                 book.paid += gold;

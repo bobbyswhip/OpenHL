@@ -55,6 +55,7 @@ A round bought at the Three Broomsticks (`/round`) gives everyone at the bar the
 - Only 300 points a player per real week count toward the Cup.
 - A term is 4 real weeks. The Cup is each house's points ÷ its active members × 100.
 - Press `]` to see the standings.
+- A house that finishes its term's project keeps a perk until the term ends (see [House projects](40-resources.md#house-projects)).
 
 ## Curfew
 

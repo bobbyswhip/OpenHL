@@ -33,6 +33,7 @@ Shared nodes regrow one unit every 15 minutes (ingredients), 30 minutes (Moonsto
 - Some areas are richer than others for each ingredient: the best quarter yields 2 a pick.
 - Picking a wild herb drops its seed 10 % of the time (not combat plants).
 - Picking in the castle grounds after curfew yields double, but the pick is contraband until you reach your common room.
+- Shops sell what students bring them. When nobody delivers, their ingredients, potions and by-products run short and get dear, so gathering and brewing for commissions keeps the shelves full (see [Making money](30-gold.md)).
 
 ## Brewing
 
@@ -50,7 +51,7 @@ Shared nodes regrow one unit every 15 minutes (ingredients), 30 minutes (Moonsto
 | Thunderbrew | a lightning storm around you (8 m, a strike every 1.5 s) |
 | Felix Felicis | one extra unit from every harvest while it lasts |
 
-Wiggenweld needs Horklump Juice and Dittany, both found around the castle. Felix Felicis needs Lacewing Flies and Fluxweed.
+Wiggenweld needs Horklump Juice and Dittany, both found around the castle. Felix Felicis needs Lacewing Flies and Fluxweed, but its recipe comes only from an O in N.E.W.T. Potions.
 
 Combat plants are thrown: Mandrake stuns everything near you; Chomping Cabbage and Venomous Tentacula keep attacking enemies where they land.
 
@@ -94,7 +95,7 @@ Find a beast den, then hold your Nab-Sack on a beast in range until the capture 
 |---|---|---|
 | Potioneering | collect a brew | Wiggenweld → Felix Felicis |
 | Herbology | harvest a pot | Mallowsweet, Dittany → Venomous Tentacula |
-| Beast Husbandry | collect by-products | Puffskein → Phoenix |
+| Beast Husbandry | collect by-products | Puffskein → Unicorn |
 | Enchanting | work the Enchanted Loom | closed while the Room of Requirement is closed |
 
 - Skill 0-100, capped at 15 × your Year. `/craft` shows yours.
@@ -116,7 +117,7 @@ Find a beast den, then hold your Nab-Sack on a beast in range until the capture 
 | Dungeon chests | materials and brewing ingredients, gear by the dungeon's danger tier, a little gold; Tier 1 chests also hold Wiggenweld |
 | Boss caches | one tier better |
 | Enemies | their drops (fangs, pellets, hides…), sometimes gear |
-| Overland chests | gear and coin, once per character |
+| Overland chests | gear once per character, coin once per account |
 | Gladrags Wizardwear and other gear shops | Basic to Epic gear (no Legendary) |
 
 - Six slots: head, face, neck, back, hands, outfit. `I` opens your gear.
@@ -131,14 +132,14 @@ Find a beast den, then hold your Nab-Sack on a beast in range until the capture 
 
 Each term (4 real weeks) every house gets the same project and fills it with materials.
 
-| Project | Needs (for the whole house) |
-|---|---|
-| Restore the Greenhouses | Dittany, Mandrake, Fertiliser, Knotgrass |
-| Stock the Hospital Wing | Wiggenweld, Edurus |
-| Restock the Potions Classroom | Leech Juice, Spider Fangs, Ashwinder Eggs, wolf by-products, Dugbog pellets, Stench of the Dead, Troll Mucus, Dittany |
-| Rethread the Enchanted Loom | Moonstone and beast by-products |
+| Project | Needs (for the whole house) | Finished: until the term ends |
+|---|---|---|
+| Restore the Greenhouses | Dittany, Mandrake, Fertiliser, Knotgrass | the house's pots grow 10 % faster |
+| Stock the Hospital Wing | Wiggenweld, Edurus | a hurt member who comes to the Hospital Wing is given a Wiggenweld, once a day per account |
+| Restock the Potions Classroom | Leech Juice, Spider Fangs, Ashwinder Eggs, wolf by-products, Dugbog pellets, Stench of the Dead, Troll Mucus, Dittany | the house's brews finish 10 % sooner |
+| Rethread the Enchanted Loom | Moonstone and beast by-products | nothing while the Loom is closed |
 
-Donate at your house chest in your common room (`E`, or `/project donate <item> [qty]`). Donations pay house points (up to 60 a week), never gold.
+Donate at your house chest in your common room (`E`, or `/project donate <item> [qty]`). Donations pay house points (up to 60 a week), never gold. Every contributor gets a title when the project is finished. The Hospital Wing's Wiggenweld is drunk on the spot, never carried.
 
 ## Not open on default servers
 

@@ -65,6 +65,9 @@ mod sim_census;
 // rc159: a Market Day stall's takings from the crowd as the live server runs it.
 #[cfg(test)]
 mod sim_market;
+// Shelves pass: deliveries stock the shelves, made goods refill slowly, hamlet boards share the budget.
+#[cfg(test)]
+mod sim_shelves;
 pub mod stock;
 // Lore-loop §3: shop talk on opening a shop.
 pub mod shoptalk;

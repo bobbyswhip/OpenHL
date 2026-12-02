@@ -41,7 +41,7 @@ keys = ["pvp.default"]
 | [doors](doors.md) | 3 |
 | [dungeon](dungeon.md) | 27 |
 | [dungeons](dungeons.md) | 7 |
-| [economy](economy.md) | 55 |
+| [economy](economy.md) | 60 |
 | [enemy](enemy.md) | 78 |
 | [exchange](exchange.md) | 16 |
 | [flight](flight.md) | 6 |
@@ -73,7 +73,7 @@ keys = ["pvp.default"]
 | [realm](realm.md) | 6 |
 | [ror](ror.md) | 15 |
 | [rp](rp.md) | 7 |
-| [school](school.md) | 57 |
+| [school](school.md) | 60 |
 | [seasons](seasons.md) | 2 |
 | [server](server.md) | 4 |
 | [session](session.md) | 3 |

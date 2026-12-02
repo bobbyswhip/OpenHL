@@ -240,6 +240,41 @@ fn exceptional_brews() {
     assert!(out.status.success() && text.contains("1 passed"), "exceptional-off child: {text}{}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// A finished house project's perk: the Greenhouses cut a pot's growth (planting and regrowth) by
+/// `school.perk_grow_cut`, the Potions Classroom a brew by `school.perk_brew_cut`, each only its own job, on top of
+/// the tier's cut; the station shows the job's time; the Hospital Wing's perk touches neither.
+#[test]
+fn house_project_perks_quicken_their_own_jobs() {
+    use shared::crafts::ProjectPerk;
+    let w = world();
+    let plant = |p: &mut P, now| p.act(&w, GatherAction::Plant { station: TABLE, seed: "Dittany_Seed".into() }, now);
+    let with = |perk, pts| {
+        let mut p = P::new(&[(Craft::Potioneering, pts), (Craft::Herbology, pts)]);
+        p.c.perk = perk;
+        p
+    };
+    for (perk, brew_s, grow_s) in [(None, 100, 600), (Some(ProjectPerk::Grow), 100, 540), (Some(ProjectPerk::Brew), 90, 600), (Some(ProjectPerk::Nurse), 100, 600)] {
+        let mut p = with(perk, 0);
+        let shown = (p.c.recipe_previews(&w.0, &p.inv)[0].brew_s as i64, p.c.plant_previews(&w.0)[0].grow_s as i64);
+        let d = brew(&mut p, &w, T0).unwrap();
+        plant(&mut p, T0).unwrap();
+        assert_eq!((p.job("brew:1").ready_at - T0, p.job("pot:2:0").ready_at - T0), (brew_s, grow_s), "{perk:?}: {}", d.text);
+        assert_eq!(shown, (brew_s, grow_s), "{perk:?}: the station shows the job's time");
+        assert!(d.ops.iter().any(|o| matches!(o, CraftOp::PutJob(j) if j.slot == "brew:1" && j.ready_at == T0 + brew_s)), "the store gets the cut time");
+    }
+    // The regrowth after a harvest is cut too.
+    let mut p = with(Some(ProjectPerk::Grow), 0);
+    plant(&mut p, T0).unwrap();
+    let d = p.act(&w, GatherAction::HarvestPlant { station: TABLE }, T0 + 540).unwrap();
+    assert_eq!(p.job("pot:2:0").ready_at, T0 + 1080, "{}", d.text);
+    assert!(d.text.contains("your house's project: ready in 540 s"), "{}", d.text);
+    // With Herbology 25 the two cuts stack: 600 → 540 → 486.
+    let mut p = with(Some(ProjectPerk::Grow), 30);
+    plant(&mut p, T0).unwrap();
+    assert_eq!(p.job("pot:2:0").ready_at, T0 + 486);
+    assert_eq!(p.c.plant_previews(&w.0)[0].grow_s, 486);
+}
+
 /// Run by [`exceptional_brews`] in its own process (it turns `crafts.exceptional` off for the whole binary).
 #[test]
 #[ignore = "child of exceptional_brews"]

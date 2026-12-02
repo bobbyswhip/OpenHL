@@ -1894,7 +1894,8 @@ impl Plugin for InventoryPlugin {
         }
         // Economy Stage E (§7.1): the shops' living lines (`OPENHL_LIVING_PRICES=0`: none).
         if crate::economy::stock::enabled() {
-            let stock = crate::economy::stock::ShopStock::new(living_lines(&vendors, &items));
+            // Goods students make refill slowly; their deliveries stock the shelves (`economy.made_restock_frac`).
+            let stock = crate::economy::stock::ShopStock::new(living_lines(&vendors, &items)).slow_made(|i| items.item_type(i));
             info!("inventory: {} living shop line(s)", stock.lines.len());
             app.insert_resource(stock);
         }

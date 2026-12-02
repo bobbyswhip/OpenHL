@@ -26,7 +26,7 @@ use bevy::prelude::*;
 use lightyear::prelude::{MessageReceiver, MessageSender, server::ClientOf};
 use shared::{
     appearance::{Appearance, House},
-    crafts::{Craft, CraftsRequest, CraftsSync, SkillInfo},
+    crafts::{Craft, CraftsRequest, CraftsSync, ProjectPerk, SkillInfo},
     gathering::GatherAction,
     inventory::{EquipGear, GearPower, InventorySync},
     net::{PlayerName, PlayerWorld, ReliableChannel},
@@ -337,20 +337,30 @@ pub fn guide_line(s: &Skills, year: u8) -> Option<(String, String)> {
 
 /// A job span cut by `crafts.tier_time_cut` (the Potioneering / Herbology 25 tier).
 fn cut_span(span: i64) -> i64 {
-    let keep = 1.0 - TIER_TIME_CUT.get().clamp(0.0, 0.9) as f64;
+    cut_by(span, TIER_TIME_CUT.get())
+}
+
+/// A job span cut by `cut` (a share, at most 0.9).
+fn cut_by(span: i64, cut: f32) -> i64 {
+    let keep = 1.0 - cut.clamp(0.0, 0.9) as f64;
     ((span as f64 * keep).ceil() as i64).max(1)
 }
 
 /// rc99: the seconds a new `brew` / `grow` job of HL's `base_s` runs for this character, as the job itself
-/// will (`gathering::timed`, then [`apply_tiers`]' cut), for the station screens' times before a job starts.
-pub(crate) fn job_secs(s: &Skills, kind: &str, base_s: i64) -> i64 {
+/// will (`gathering::timed`, then [`apply_tiers`]' cut, then the house project's, [`after_act`]), for the station
+/// screens' times before a job starts.
+pub(crate) fn job_secs(s: &Skills, perk: Option<ProjectPerk>, kind: &str, base_s: i64) -> i64 {
     let span = crate::gathering::timed(base_s);
     let craft = match kind {
         "brew" => Craft::Potioneering,
         "grow" => Craft::Herbology,
         _ => return span,
     };
-    if s.tier(craft, 25) { cut_span(span) } else { span }
+    let span = if s.tier(craft, 25) { cut_span(span) } else { span };
+    match crate::school::house::perk_cut(perk) {
+        Some((k, cut)) if k == kind => cut_by(span, cut),
+        _ => span,
+    }
 }
 
 /// Potions a Potioneering master gets two of.
@@ -400,9 +410,9 @@ pub(crate) fn plant_yield(s: &Skills, base: u32) -> u32 {
     base + harvest_bonus(s)
 }
 
-/// Cuts the time of `done`'s new `kind` jobs (still to run) by `crafts.tier_time_cut`, in the op and the live
-/// job. The new ready time, if any job changed.
-fn quicken(done: &mut Done, c: &mut Crafting, kind: &str, now: i64) -> Option<i64> {
+/// Cuts the time of `done`'s new `kind` jobs (still to run) by `cut` (`crafts.tier_time_cut`, a house project's),
+/// in the op and the live job. The new ready time, if any job changed.
+fn quicken(done: &mut Done, c: &mut Crafting, kind: &str, now: i64, cut: f32) -> Option<i64> {
     let mut out = None;
     for op in done.ops.iter_mut() {
         if let CraftOp::PutJob(j) = op
@@ -410,7 +420,7 @@ fn quicken(done: &mut Done, c: &mut Crafting, kind: &str, now: i64) -> Option<i6
             && j.ready_at > now
             && j.ready_at != i64::MAX
         {
-            j.ready_at = j.started + cut_span(j.ready_at - j.started);
+            j.ready_at = j.started + cut_by(j.ready_at - j.started, cut);
             if let Some(live) = c.jobs.get_mut(&j.slot) {
                 live.ready_at = j.ready_at;
             }
@@ -429,7 +439,7 @@ pub(crate) fn apply_tiers(done: &mut Done, c: &mut Crafting, roll: f64, now: i64
     match done.action {
         "brew" => {
             if s.tier(Craft::Potioneering, 25)
-                && let Some(at) = quicken(done, c, "brew", now)
+                && let Some(at) = quicken(done, c, "brew", now, TIER_TIME_CUT.get())
             {
                 done.text.push_str(&format!(" (Potioneering 25: ready in {} s)", at - now));
             }
@@ -450,7 +460,7 @@ pub(crate) fn apply_tiers(done: &mut Done, c: &mut Crafting, roll: f64, now: i64
         }
         "plant" | "harvestplant" => {
             if s.tier(Craft::Herbology, 25)
-                && let Some(at) = quicken(done, c, "grow", now)
+                && let Some(at) = quicken(done, c, "grow", now, TIER_TIME_CUT.get())
             {
                 done.text.push_str(&format!(" (Herbology 25: grown in {} s)", at - now));
             }
@@ -507,6 +517,14 @@ pub(crate) fn after_act(done: &mut Done, inv: &mut Inventory, c: &mut Crafting, 
     // rc98: progression.md §7.1's tiers.
     let roll = if done.action == "brew" && c.skills.tier(Craft::Potioneering, 50) { roll01(c, now, 0x71e5) } else { 1.0 };
     apply_tiers(done, c, roll, now);
+    // A finished house project (`school::house::Projects::perk`): this term its house's pots grow, or brews
+    // finish, sooner. After the tier's cut, as `job_secs` shows it.
+    if let Some((kind, cut)) = crate::school::house::perk_cut(c.perk)
+        && matches!((done.action, kind), ("brew", "brew") | ("plant" | "harvestplant", "grow"))
+        && let Some(at) = quicken(done, c, kind, now, cut)
+    {
+        done.text.push_str(&format!(" (your house's project: ready in {} s)", at - now));
+    }
     // rc101: an Exceptional brew.
     if done.action == "brew" && exceptional_brewer(&c.skills) {
         let roll = roll01(c, now, 0xe8c3);
@@ -946,9 +964,12 @@ impl Plugin for CraftsPlugin {
             app.insert_resource(l);
         }
         app.add_message::<CraftsJob>()
+            // The Hospital Wing perk's daily claim (`school::house::nurse_perk`).
+            .add_message::<crate::persist::ChestClaimed>()
             .init_resource::<LoomAssists>()
             .init_resource::<crate::school::house::Projects>()
-            .add_systems(Update, (crate::school::house::tick_projects, receive, skill_requests, loom_requests, crate::school::house::donate_requests, equip_requests, console, send_syncs).chain());
+            .add_systems(Update, (crate::school::house::tick_projects, receive, skill_requests, loom_requests, crate::school::house::donate_requests, equip_requests, console, send_syncs).chain())
+            .add_systems(Update, crate::school::house::nurse_perk.after(crate::school::house::tick_projects));
     }
 }
 

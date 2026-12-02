@@ -770,6 +770,9 @@ pub struct Crafting {
     /// in class (from `school::Student::learned`'s `Recipe:X` keys, [`taught_recipes`]). Known like a
     /// carried card, and bound by nature: nothing to trade, lend or lose.
     pub taught: HashSet<String>,
+    /// The perk of the character's house's finished project this term (`school::house::Projects::perk`), set at
+    /// each request: its pots or brews run faster (`crafts::after_act`, `crafts::job_secs`).
+    pub(crate) perk: Option<shared::crafts::ProjectPerk>,
     dirty: bool,
     next_thunder: f32,
     /// Focus Potion: the cooldowns seen last frame.
@@ -812,7 +815,7 @@ impl Crafting {
         let mut v = cat.known_recipes(inv, &self.taught);
         for r in &mut v {
             let base = cat.potions.get(&r.potion).map_or(r.brew_s as i64, |p| p.brew_s);
-            r.brew_s = crate::crafts::job_secs(&self.skills, "brew", base) as u32;
+            r.brew_s = crate::crafts::job_secs(&self.skills, self.perk, "brew", base) as u32;
             r.yield_qty = crate::crafts::brew_yield(&self.skills, &r.potion, r.yield_qty);
         }
         v
@@ -823,7 +826,7 @@ impl Crafting {
         let mut v = cat.plant_infos();
         for p in &mut v {
             let base = cat.seeds.get(&p.seed).and_then(|id| cat.plants.get(id)).map_or(p.grow_s as i64, |pl| pl.growth_s);
-            p.grow_s = crate::crafts::job_secs(&self.skills, "grow", base) as u32;
+            p.grow_s = crate::crafts::job_secs(&self.skills, self.perk, "grow", base) as u32;
             p.yield_qty = crate::crafts::plant_yield(&self.skills, p.yield_qty);
         }
         v
@@ -1433,6 +1436,8 @@ fn handle_requests(
     mut class_work: Option<ResMut<crate::school::practical::ClassWork>>,
     // The gatherer's pick-up clip for everyone else (`social::relay_gather`).
     mut clips: (Option<Res<crate::social::SocialSwitches>>, Query<(&mut shared::social::Social, &shared::Locomotion, &shared::Seated)>),
+    // A finished house project's perk (pots grow, brews finish, sooner this term).
+    projects: Option<Res<crate::school::house::Projects>>,
 ) {
     let tick = timeline.tick().0;
     for (mut rx, info, mut result, mut sync, mut inv_tx) in &mut links {
@@ -1443,6 +1448,10 @@ fn handle_requests(
         let Some(player) = info.player else { continue };
         let Ok((pos, pid, world, mut inv, mut c, mut persisted, fx, student)) = players.get_mut(player) else { continue };
         let house = student.map(|s| s.house);
+        let perk = house.zip(projects.as_deref()).and_then(|(h, p)| p.perk(h, unix()));
+        if c.perk != perk {
+            c.perk = perk;
+        }
         for GatherRequest(action) in reqs {
             let now = unix();
             let refuse = |result: &mut MessageSender<GatherResult>, action: &str, why: String| {

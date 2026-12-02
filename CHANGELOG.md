@@ -15,12 +15,15 @@ topic tags) is described in `site/README.md`.
 - [servers] `openhl-server pack check <folder>` runs the players' validator on a pack and prints why any file is rejected.
 - [plugins] Plugins can play pack sounds and music, place pack props and show pack images as item icons (`openhl:packs`, capabilities `packs.audio` and `packs.props`).
 - [economy] Castle requests: one of your daily tasks can be a request from a member of staff, such as Wiggenweld for Nurse Blainey, spider fangs for Professor Sharp or Mallowsweet for Professor Garlick. Bring the goods to their room and `/deliver`; they are used up. It pays what any daily task pays, once per account per day (`quests.daily_requests`).
+- [economy] Hamlet orders: each hamlet shopkeeper posts an order a day for something nobody near that hamlet makes, and a second on some market-event days, paid from the same daily commission budget (the Hogsmeade board shrinks to make room). The board names the shopkeeper and hamlet and marks the way; Years 1 and 2 can deliver there on weekdays (`economy.hamlet_orders`, `economy.hamlet_share`).
+- [school] A house that finishes its term's project keeps a perk until the term ends: Greenhouses, its pots grow 10 % faster; Potions Classroom, its brews finish 10 % sooner; Hospital Wing, a hurt member who comes to the Hospital Wing is given a Wiggenweld, drunk on the spot, once per account per day. The news names the perk and the project screen shows it. No perk gives gold or anything to sell (`school.perk_grow_cut`, `school.perk_brew_cut`, `school.perk_nurse`).
 - [economy] Rounds at the Three Broomsticks: `/round` at the bar shows the price for everyone within 10 m (4 g a head, at most 8 heads paid for), `/round confirm` buys it. Everyone there is Well Fed until the next meal, as if they had eaten in the Great Hall; the gold leaves the game (`sinks.round_*`).
 
 ### Changed
 
 - [servers] Network protocol 003d: older clients and servers can't join each other.
 - [economy] Incursion goals pay gold for 2 goals a day per account, across all your characters (it was 2 per character).
+- [economy] Commission deliveries go on the shop's shelf, so shops sell what students bring. Potions, plants, ingredients, by-products and Moonstone come back on their own at a quarter of the old pace, so a shop nobody delivers to runs short and its price climbs. Seeds, feed and Wiggenweld come back as before (`economy.made_restock_frac`, `economy.restock_full`, `economy.delivery_shelf_mul`).
 - [beasts] Brood and Peck and Spintwitches post commissions for Puffskein, Kneazle, Fwooper and Jobberknoll by-products. The Magic Neep and Dogweed and Deathcap ask for fewer plants to make room, so the board pays out the same gold as before.
 - [beasts] Beasts eat Mallowsweet first. Penny's Creature Feed costs 10 g (was 2 g) and she sells each account 10 a day, so keepers buy their feed from growers. Feed you already carry still works.
 - [beasts] The Dung Composter works in the open world while the Room of Requirement is closed: `/room conjure composter` (50 Moonstone), then `/room run composter` turns a collection's dung into Fertiliser for your pots or a grower's.

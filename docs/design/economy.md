@@ -457,6 +457,21 @@ infinite catalogue items):
 
 - Each vendor line gets `stock`, `target` (default 40 units; 10 for combat plants and rare
   by-products) and `restock_per_h` (target / 24).
+- **Deliveries stock the shelf** (shelves pass). A commission delivered to a shop puts its units on that shop's
+  line for the item, up to `economy.delivery_shelf_mul` × the target (1: the target; the rest the shopkeeper uses),
+  so what a shop sells is what students brought (`stock::ShopStock::deliver`). Lines of goods students make
+  (brewed potions, grown plants, gathered ingredients, beast by-products, Moonstone, drops: every living type but
+  seeds and sanctuary goods) refill on their own at `economy.made_restock_frac` (0.25) of the usual rate, so a
+  shelf nobody delivers to runs short and its price climbs toward the 2.5× ceiling. Seeds, feed and the goods in
+  `economy.restock_full` (Wiggenweld) refill as before, so a new student on a quiet server can always buy the
+  basics. A flood still drains at the usual rate. The rate travels with each line to the shared store
+  (`StockDelta`), so realms agree. No arbitrage: a commission pays at most 0.95 × the least any shop ever asks
+  (`commission_shop_pay_cap`), so delivering and buying the goods back always loses, and a shop pays 25 % of its
+  price, so buying at one shop and selling at another always loses
+  (`commissions::tests::deliveries_never_buy_back_at_a_profit`). Shop talk ("Out of Wiggenweld until the next
+  delivery", "Moonstone's dear this week") already reads the shelf; the Prophet reports Exchange prices only.
+  The launch sim (`sim_shelves`, 20 players, mean of 12 seeds): 63.42 → 63.44 g created a player-hour at Years
+  1-7, 61.76 → 61.75 at Years 1-2, 4-week ratio 1.016 both.
 - **Buy price** = scaled HL value × clamp((target / max(stock, 1))^0.5, **0.7, 2.5**). Selling out
   makes the price climb, so NPC shops become a **ceiling** that players undercut on the Exchange.
 - **Players can sell raw goods to the shop that stocks them** at 25 % of the current buy price,
@@ -497,6 +512,24 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
   the board promises the same gold at the living-value pay and the day's budget, account caps and shop cap are
   unchanged (`commissions::the_closed_board_asks_keepers_for_by_products`; the launch sim at 20 players: 63.4 g a
   player-hour with the old board and with the new).
+- **Hamlet boards** (`economy.hamlet_orders`, `economy.hamlet_share`). Each hamlet with a shopkeeper posts one
+  order a day from its entries in turn, and a second on a day a market event wants one of them (the full moon's
+  Mooncalf fur at Cragcroft and Lower Hogsfield, Halloween's Stench at Aranshire, Dragon Pox's Wiggenweld at
+  Feldcroft, Marunweem and Pitt-Upon-Ford). A hamlet never asks for what its own shop sells, so each order is a
+  reason to carry goods from another region. The orders come out of the board: they take at most 20 % of what the
+  Hogsmeade board promises (at least one unit, on a quiet day) and the Hogsmeade orders shrink by what they take, a
+  unit off each in turn from the back, so the day never promises more (`commissions::share_with_hamlets`,
+  `tests::hamlet_boards_share_the_budget`). Year 1-2 goods (Wiggenweld, Dittany, Mallowsweet, Knotgrass:
+  `commissions::year_two_good`) are posted first, so every day, at any budget, at least one hamlet order is one a
+  Year 1-2 student can fill, and the hamlets are outside Hogsmeade's weekday rule. The board lists them as "Bernard Ndiaye in Feldcroft" with the counter's waypoint (HL `Locations`);
+  hand-in is at that shopkeeper, as at Hogsmeade's. The eleven shops: Agnes Coffey (Bainburgh), Bernard Ndiaye
+  (Feldcroft), Claire Beaumont (Upper Hogsfield), Clifford Cromwell (Marunweem), Edgar Adley (Aranshire), Eddie
+  Thistlewood (Brocburrow), Fatimah Lawang (Keenbridge), Hermenegilda Navarro (Cragcroft), Indira Wolff
+  (Pitt-Upon-Ford), Jalal Sehmi (Lower Hogsfield), Padraic Haggarty (Irondale). The launch sim with them (`sim_shelves`,
+  mean of 12 seeds): 62.76 g created a player-hour at Years 1-7 (63.42 before), 60.94 at Years 1-2 (61.76);
+  commissions paid 11.04 → 10.24 g a player-hour, since the sim's students make few of the far goods. The 4-week
+  ratio moves 1.016 → 1.026 (Years 1-2: 1.017 → 1.020): with less gold in their purses the students buy less from shops
+  (seed 0: shop and gear buys 47.2 → 45.8 g a player-hour), so less is destroyed too; it stays inside 1.00-1.15.
 - **Castle requests** (`quests/requests.rs`): ten daily tasks that are deliveries to named staff in their own room
   (Nurse Blainey: Wiggenweld or Dittany; Professor Sharp: spider fangs or Leech Juice; Professor Garlick:
   Mallowsweet; Professor Ronen: Moonstone; the Kitchens' house-elves: Shrivelfigs, Year 2; Professor Howin: Puffskein
@@ -548,7 +581,10 @@ tally.
 a cooperative goal: each term every house gets the same HL-flavoured project, for example
 "Restore the Greenhouses" (400 Dittany, 200 Mandrake, 50 Fertiliser) or "Stock the Hospital
 Wing" (300 Wiggenweld, 100 Edurus). Each unit donated pays fixed house points (capped per
-character per week, like `school.hp_week_cap`); finishing pays every contributor a title. Gold
+character per week, like `school.hp_week_cap`); finishing pays every contributor a title and
+gives the house a small perk until the term ends: Greenhouses, pots grow 10 % faster; Potions
+Classroom, brews finish 10 % sooner; Hospital Wing, a daily Wiggenweld drunk on the spot in the
+Hospital Wing, once per account (progression.md §4.2). No perk makes gold or a sellable good. Gold
 **cannot** buy house points (owner decision §11.7).
 
 **Why players need each other**: two masteries out of four; three-input potions; Contested

@@ -51,6 +51,19 @@ pub mod tuning {
         /// How often changed stock is written to the store (s).
         #[prop(unit = "s", min = 1.0)]
         pub static STOCK_SAVE_S: f32 = 30.0;
+        /// Lines students make (brewed potions, grown plants, gathered ingredients, beast by-products, Moonstone)
+        /// refill on their own at this share of the usual rate; commission deliveries fill the rest. Seeds,
+        /// feed and other goods no student makes refill as usual. 1: everything refills as before.
+        #[prop(min = 0.0, max = 1.0)]
+        pub static MADE_RESTOCK_FRAC: f32 = 0.25;
+        /// Goods students make that still refill at the usual rate, so a new student can always buy them
+        /// (comma-separated HL item ids).
+        #[prop()]
+        pub static RESTOCK_FULL: String = "WoundCleaning".to_owned();
+        /// A commission delivery puts its units on the shop's own line for that item, up to this × the
+        /// line's target (0: deliveries never reach the shelf).
+        #[prop(min = 0.0, max = 20.0)]
+        pub static DELIVERY_SHELF_MUL: f32 = 1.0;
     }
 }
 pub use tuning::*;
@@ -87,6 +100,12 @@ pub fn sellback(price: u32) -> u32 {
     ((price as f32 * SELLBACK_FRAC.get()).floor() as u32).max(1)
 }
 
+/// Does a student make this (HL `ItemType` `item_type`)? Every living type but seeds and sanctuary goods,
+/// less [`RESTOCK_FULL`].
+pub fn made_by_students(item: &str, item_type: &str) -> bool {
+    living_type(item_type) && !matches!(item_type, "Recipe_Plant" | "SanctuaryItem") && !RESTOCK_FULL.get().split(',').any(|s| s.trim() == item)
+}
+
 /// One living shop line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
@@ -97,12 +116,14 @@ pub struct Line {
     pub stock: f32,
     /// A market event's price multiplier (1 = none).
     pub mul: f32,
+    /// The share of the usual refill this line gets on its own ([`MADE_RESTOCK_FRAC`] for goods students make).
+    pub rate: f32,
 }
 
 impl Line {
     pub fn new(base: u32, item: &str) -> Self {
         let target = if rare(item) { STOCK_TARGET_RARE.get() } else { STOCK_TARGET.get() };
-        Line { base, target, stock: target as f32, mul: 1.0 }
+        Line { base, target, stock: target as f32, mul: 1.0, rate: 1.0 }
     }
 
     /// Units a buyer can take now.
@@ -144,15 +165,21 @@ impl Line {
         ((self.target as f32 * STOCK_MAX_MUL.get()) - self.stock).max(0.0).floor() as u32
     }
 
-    /// `hours` of restocking toward the target (and of a flood draining back to it).
+    /// `hours` of restocking toward the target at the line's [`Line::rate`] (and of a flood draining back to it
+    /// at the usual rate).
     pub fn restock(&mut self, hours: f32) {
         let step = self.target as f32 / 24.0 * hours.max(0.0);
         let t = self.target as f32;
         if self.stock < t {
-            self.stock = (self.stock + step).min(t);
+            self.stock = (self.stock + step * self.rate.max(0.0)).min(t);
         } else if self.stock > t {
             self.stock = (self.stock - step).max(t);
         }
+    }
+
+    /// Units of a commission delivery this shelf takes ([`DELIVERY_SHELF_MUL`] × the target, at most its room).
+    pub fn shelf_room(&self) -> u32 {
+        ((self.target as f32 * DELIVERY_SHELF_MUL.get()).min(self.target as f32 * STOCK_MAX_MUL.get()) - self.stock).max(0.0).floor() as u32
     }
 }
 
@@ -209,6 +236,28 @@ impl ShopStock {
         }
     }
 
+    /// A commission delivered to `vendor`: its units go on the shop's own line for the item, up to
+    /// [`Line::shelf_room`] (the rest the shopkeeper uses). Returns the units shelved.
+    pub fn deliver(&mut self, vendor: &str, item: &str, qty: u32) -> u32 {
+        let item = shared::inventory::base_item(item);
+        let n = self.line(vendor, item).map_or(0, |l| l.shelf_room().min(qty));
+        if n > 0 {
+            self.put(vendor, item, n);
+        }
+        n
+    }
+
+    /// Lines of goods students make ([`made_by_students`], by HL `ItemType`) refill at [`MADE_RESTOCK_FRAC`].
+    pub fn slow_made(mut self, item_type: impl Fn(&str) -> Option<String>) -> Self {
+        let frac = MADE_RESTOCK_FRAC.get().clamp(0.0, 1.0);
+        for ((_, i), l) in self.lines.iter_mut() {
+            if item_type(i).is_some_and(|t| made_by_students(i, &t)) {
+                l.rate = frac;
+            }
+        }
+        self
+    }
+
     /// Every line restocks for `hours`.
     pub fn restock(&mut self, hours: f32) {
         for l in self.lines.values_mut() {
@@ -253,7 +302,7 @@ impl ShopStock {
         delta
             .into_iter()
             .filter(|(_, d)| *d != 0.0)
-            .filter_map(|(k, d)| self.lines.get(&k).map(|l| (k.0.clone(), k.1.clone(), d, l.target, l.target as f32 * STOCK_MAX_MUL.get())))
+            .filter_map(|(k, d)| self.lines.get(&k).map(|l| (k.0.clone(), k.1.clone(), d, l.target, l.target as f32 * STOCK_MAX_MUL.get(), l.rate)))
             .collect()
     }
 
@@ -386,7 +435,7 @@ mod tests {
         let target = s.line("V", "Moonstone").unwrap().target;
         s.take("V", "Moonstone", 3);
         s.put("V", "Moonstone", 1);
-        assert_eq!(s.take_changes(), vec![("V".to_owned(), "Moonstone".to_owned(), -2.0, target, target as f32 * STOCK_MAX_MUL.get())]);
+        assert_eq!(s.take_changes(), vec![("V".to_owned(), "Moonstone".to_owned(), -2.0, target, target as f32 * STOCK_MAX_MUL.get(), 1.0)]);
         assert!(s.take_changes().is_empty(), "sent once");
         s.take("V", "Moonstone", 1);
         s.take_theirs(vec![("V".to_owned(), "Moonstone".to_owned(), 20, 1_000)], 1_000);
@@ -439,6 +488,56 @@ mod tests {
         l.restock(24.0);
         assert_eq!(l.stock, 80.0, "a flood drains back");
         assert_eq!(Line { stock: 150.0, ..Line::new(20, "LeechJuice") }.room(), 10, "full at 4 × the target");
+    }
+
+    /// Shelves pass: goods students make refill at `made_restock_frac` (seeds, feed and Wiggenweld as before), a
+    /// delivery fills the shelf up to its target, a flood still drains at the usual rate, and the store refills a
+    /// stored line at the line's own rate.
+    #[test]
+    fn made_goods_refill_slowly_and_deliveries_stock_the_shelf() {
+        let ty = |i: &str| {
+            Some(match i {
+                "Maxima" | "WoundCleaning" => "PotionUsable",
+                "Dittany_Seed" => "Recipe_Plant",
+                "CreatureFeed" => "SanctuaryItem",
+                _ => "BeastByProduct",
+            })
+            .map(str::to_owned)
+        };
+        assert!(made_by_students("Maxima", "PotionUsable") && made_by_students("Moonstone", "Resource") && made_by_students("Puffskein_Byproduct", "BeastByProduct"));
+        assert!(!made_by_students("Dittany_Seed", "Recipe_Plant") && !made_by_students("CreatureFeed", "SanctuaryItem") && !made_by_students("WoundCleaning", "PotionUsable"), "seeds, feed and the healing potion refill as usual");
+        let v = |i: &str| ("PercivalPippin".to_owned(), i.to_owned(), 20);
+        let mut s = ShopStock::new([v("Maxima"), v("WoundCleaning"), v("Dittany_Seed"), v("CreatureFeed"), v("Puffskein_Byproduct")]).slow_made(ty);
+        let frac = MADE_RESTOCK_FRAC.get();
+        for l in s.lines.values_mut() {
+            l.stock = 0.0;
+        }
+        s.restock(12.0);
+        let at = |s: &ShopStock, i: &str| s.line("PercivalPippin", i).unwrap().stock;
+        assert_eq!(at(&s, "Maxima"), 20.0 * frac, "half a day refills {frac} of half the target");
+        for i in ["WoundCleaning", "Dittany_Seed", "CreatureFeed"] {
+            assert_eq!(at(&s, i), 20.0, "{i}: half the target in half a day, as before");
+        }
+        // A delivery fills the shelf to its target; the rest the shopkeeper keeps.
+        let before = at(&s, "Maxima");
+        let room = 40 - before.ceil() as u32;
+        assert_eq!(s.deliver("PercivalPippin", "Maxima", 100), room);
+        assert_eq!(at(&s, "Maxima"), before + room as f32);
+        assert_eq!(s.deliver("PercivalPippin", "Maxima", 5), 0, "full: nothing more goes on the shelf");
+        assert_eq!(s.deliver("Nobody", "Maxima", 5), 0, "a shop without the line shelves nothing");
+        assert_eq!(s.deliver("PercivalPippin", "Puffskein_Byproduct", 3), 3);
+        // The sold-out price falls as students deliver: the shelf, not a timer, sets it.
+        let mut l = Line { stock: 0.0, rate: frac, ..Line::new(60, "Maxima") };
+        let dear = l.price();
+        l.stock += 20.0;
+        assert!(l.price() < dear, "{} -> {}", dear, l.price());
+        // A flood drains at the usual rate.
+        let mut l = Line { stock: 120.0, rate: frac, ..Line::new(20, "Maxima") };
+        l.restock(24.0);
+        assert_eq!(l.stock, 80.0);
+        // The rate travels with the line to the store.
+        let changes = s.take_changes();
+        assert!(changes.iter().any(|c| c.1 == "Maxima" && c.5 == frac) && changes.iter().any(|c| c.1 == "Puffskein_Byproduct" && c.5 == frac));
     }
 
     #[test]

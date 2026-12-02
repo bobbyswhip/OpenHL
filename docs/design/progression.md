@@ -644,6 +644,13 @@ House points (HP) come from four kinds of activity, all ledgered:
 - **Term = 4 real weeks.** The winning house gets HL's Great Hall House Cup banners for the next
   term (HL's `Progression_Main_HouseCup` set dressing), a house-coloured robe trim, a title for
   members who contributed ≥ 100, and the common-room seasonal decoration. All cosmetic.
+- **House project perks:** a house that finishes the term's project (economy.md §8) keeps a small perk
+  for the rest of that term. Greenhouses: its pots grow 10 % faster (`school.perk_grow_cut`). Potions
+  Classroom: its brews finish 10 % sooner (`school.perk_brew_cut`). Hospital Wing: a hurt member who
+  comes to the Hospital Wing is given a Wiggenweld, drunk on the spot, once per account per day
+  (`school.perk_nurse`). The Loom's project has none while the Loom is closed. No perk gives gold or
+  anything that can be sold. The perk is read from the stored finish, so it survives a restart, and
+  it ends with the term.
 
 ### 4.3 Talents (HL's trees, re-themed)
 

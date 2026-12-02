@@ -272,17 +272,17 @@ pub(super) fn load_stock(conn: &dyn Db) -> anyhow::Result<Vec<StockRow>> {
 }
 
 /// Shared store phase 3: one living line's trades since the last sync: (vendor, item, units sold to the shop
-/// (+) or bought from it (-), the line's target, the most it holds).
-pub type StockDelta = (String, String, f32, u32, f32);
+/// (+) or bought from it (-), the line's target, the most it holds, its refill rate).
+pub type StockDelta = (String, String, f32, u32, f32, f32);
 
 /// Shared store phase 3: each line's trades merged into its stored stock, under the line's lock: the stored
 /// stock restocked to now (`economy::stock::Line::restock`) plus the delta, kept in 0..=most. Returns the
 /// lines another realm wrote since `since` (this realm's cache takes them).
 pub(super) fn sync_stock(tx: &dyn Db, changes: &[StockDelta], since: i64, now: i64) -> anyhow::Result<Vec<StockRow>> {
-    for (vendor, item, delta, target, most) in changes {
+    for (vendor, item, delta, target, most, rate) in changes {
         super::db::lock_key(tx, &format!("stock:{vendor}:{item}"))?;
         let row: Option<(i64, i64)> = tx.query_row("SELECT stock, updated FROM vendor_stock WHERE vendor_id = ?1 AND item_id = ?2", params![vendor, item], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-        let mut line = crate::economy::stock::Line { base: 1, target: *target, stock: *target as f32, mul: 1.0 };
+        let mut line = crate::economy::stock::Line { base: 1, target: *target, stock: *target as f32, mul: 1.0, rate: *rate };
         if let Some((stock, at)) = row {
             line.stock = stock as f32;
             line.restock((now - at).max(0) as f32 / 3600.0);

@@ -167,6 +167,16 @@ pub mod tuning {
         /// (the lines at the back give way); an order this small may be filled by one account. 1: as sized (`brew_floor`).
         #[prop(min = 1.0, max = 10.0)]
         pub static COMMISSION_BREW_MIN_UNITS: u32 = 1;
+        /// Hamlet boards: what each hamlet shopkeeper may ask for, as `shopkeeper:HL item:units` (units sized like
+        /// the board). A shopkeeper posts one of its entries a day, in turn, and a second when a market event in force
+        /// wants one of them; never what its own shop sells. Empty: no hamlet orders.
+        #[prop()]
+        pub static HAMLET_ORDERS: String = "AgnesCoffey:Knotgrass_Byproduct:8,AgnesCoffey:Fwooper_Byproduct:4,BernardNdiaye:WoundCleaning:6,BernardNdiaye:Mandrake_Byproduct:2,ClaireBeaumont:Dittany_Byproduct:8,ClaireBeaumont:Maxima:3,CliffordCromwell:WoundCleaning:6,CliffordCromwell:Puffskein_Byproduct:3,EdgarAdley:Mallowsweet_Byproduct:8,EdgarAdley:StenchOfTheDead:3,EddieThistlewood:Knotgrass_Byproduct:8,EddieThistlewood:Jobberknoll_Byproduct:4,FatimahLawang:Mallowsweet_Byproduct:8,FatimahLawang:Kneazle_Byproduct:2,HermenegildaNavarro:Dittany_Byproduct:8,HermenegildaNavarro:Mooncalf_Byproduct:3,IndiraWolff:WoundCleaning:6,IndiraWolff:InvisibilityPotion:2,JalalSehmi:Mallowsweet_Byproduct:8,JalalSehmi:Mooncalf_Byproduct:3,PadraicHaggarty:Dittany_Byproduct:8,PadraicHaggarty:Edurus:3".to_owned();
+        /// Hamlet boards: the most of the Hogsmeade board's promised galleons the hamlet orders take (at least one unit
+        /// of a Year 1-2 good while the board holds it); the Hogsmeade orders shrink by what they take, so the day
+        /// promises no more than before. 0: no hamlet orders.
+        #[prop(min = 0.0, max = 0.9)]
+        pub static HAMLET_SHARE: f32 = 0.2;
     }
 }
 pub use tuning::{
@@ -174,6 +184,7 @@ pub use tuning::{
     COMMISSION_MIN_ACTIVE_HOURS as MIN_ACTIVE_HOURS, COMMISSION_PAY_MUL as PAY_MUL, COMMISSIONS, MARKET_EVENT_CHANCE,
     COMMISSION_ACCOUNT_DAILY_MIN, COMMISSION_ACCOUNT_DAILY_SHARE, COMMISSION_BOARD_HOURS, COMMISSION_MIN_TRADES, COMMISSION_NO_HISTORY_FRAC, COMMISSION_TRANCHES, HAPPENING_ORDERS, HAPPENING_PRIORITY_S,
     CROWD_SHARE, HAPPENING_RESERVE, RUSH_ORDER, UNREST_ORDER, COMMISSIONS_ROOM_CLOSED, COMMISSION_SHOP_PAY_CAP, COMMISSION_BREW_MIN_UNITS, COMMISSION_LIFT_MARGIN,
+    HAMLET_ORDERS, HAMLET_SHARE,
 };
 
 /// rc78: the board to post: [`COMMISSIONS_ROOM_CLOSED`] while the Room of Requirement is closed, else
@@ -240,6 +251,9 @@ pub fn why(r: &CommissionRow) -> String {
     }
     if let Some(h) = r.event.strip_prefix("happening:") {
         return happening_text(h, &r.vendor, &r.item, r.qty);
+    }
+    if let Some(h) = hamlet(&r.vendor) {
+        return format!("Nobody near {} makes these.", h.hamlet);
     }
     match r.vendor.as_str() {
         "PercivalPippin" => "J. Pippin brews with these for his shelves.",
@@ -526,7 +540,40 @@ fn beast_shop_place() -> bool {
     *ON.get_or_init(|| shared::social::env_on("OPENHL_BEAST_SHOP_PLACE"))
 }
 
+/// Hamlet boards: a hamlet's shopkeeper (HL `VendorStocks`), how the board names them, their hamlet (HL
+/// `HamletLocations`) and the `Locations` row of their counter (`Schedule_Overland`'s vendor activity).
+pub struct HamletShop {
+    pub vendor: &'static str,
+    pub name: &'static str,
+    pub hamlet: &'static str,
+    pub place: &'static str,
+}
+
+/// Every hamlet with a shopkeeper (Crispin Dunn's stall in Aranshire opens only after his quest, so Edgar Adley's
+/// takes Aranshire's orders; Marianne Moffett has no counter in HL's schedules).
+pub const HAMLET_SHOPS: &[HamletShop] = &[
+    HamletShop { vendor: "AgnesCoffey", name: "Agnes Coffey in Bainburgh", hamlet: "Bainburgh", place: "HAM_BaghanTaigh_Vendor" },
+    HamletShop { vendor: "BernardNdiaye", name: "Bernard Ndiaye in Feldcroft", hamlet: "Feldcroft", place: "HAM_Feldcroft_Vendor" },
+    HamletShop { vendor: "ClaireBeaumont", name: "Claire Beaumont in Upper Hogsfield", hamlet: "Upper Hogsfield", place: "HAM_Stirling_Vendor" },
+    HamletShop { vendor: "CliffordCromwell", name: "Clifford Cromwell in Marunweem", hamlet: "Marunweem", place: "HAM_Marunweem_Vendor" },
+    HamletShop { vendor: "EdgarAdley", name: "Edgar Adley in Aranshire", hamlet: "Aranshire", place: "HAM_Hearth_Vendor_Eddie" },
+    HamletShop { vendor: "EddieThistlewood", name: "Eddie Thistlewood in Brocburrow", hamlet: "Brocburrow", place: "HAM_Motherwell_Vendor" },
+    HamletShop { vendor: "FatimahLawang", name: "Fatimah Lawang in Keenbridge", hamlet: "Keenbridge", place: "HAM_Keenbridge_Vendor" },
+    HamletShop { vendor: "HermenegildaNavarro", name: "Hermenegilda Navarro in Cragcroft", hamlet: "Cragcroft", place: "HAM_Cragcroft_Vendor" },
+    HamletShop { vendor: "IndiraWolff", name: "Indira Wolff in Pitt-Upon-Ford", hamlet: "Pitt-Upon-Ford", place: "HAM_PittUponFord_Vendor" },
+    HamletShop { vendor: "JalalSehmi", name: "Jalal Sehmi in Lower Hogsfield", hamlet: "Lower Hogsfield", place: "HAM_Larkhall_Vendor" },
+    HamletShop { vendor: "PadraicHaggarty", name: "Padraic Haggarty in Irondale", hamlet: "Irondale", place: "HAM_Irondale_Vendor" },
+];
+
+/// A hamlet's shopkeeper, if `vendor` is one.
+pub fn hamlet(vendor: &str) -> Option<&'static HamletShop> {
+    HAMLET_SHOPS.iter().find(|h| h.vendor == vendor)
+}
+
 pub fn shop(vendor: &str) -> (&'static str, &'static str) {
+    if let Some(h) = hamlet(vendor) {
+        return (h.name, h.place);
+    }
     match vendor {
         "PercivalPippin" => ("J. Pippin's Potions", "HM_JPippensPotions"),
         "TimothyTeasdale" => ("The Magic Neep", "HM_MagicNeep"),
@@ -583,6 +630,90 @@ pub fn scale_board_for(board: &[(String, String, u32)], yesterday_active_s: i64,
 /// The galleons a board still promises: undelivered units × their pay.
 pub fn promised(rows: &[CommissionRow]) -> u64 {
     rows.iter().map(|r| r.qty.saturating_sub(r.delivered) as u64 * r.unit_pay as u64).sum()
+}
+
+/// Hamlet boards ([`HAMLET_ORDERS`] parsed as `spec`): the day's hamlet orders (shopkeeper, HL item, units). Each
+/// hamlet shopkeeper posts its entries in turn by the day, and a second order for an entry a market event in force
+/// wants (`events`); never an item its own shop sells (`own`: shopkeeper, item). Year 1-2 goods come first.
+pub fn hamlet_wants(day: i64, spec: &[(String, String, u32)], events: &[MarketEvent], own: impl Fn(&str, &str) -> bool) -> Vec<(String, String, u32)> {
+    let wanted: Vec<&str> = events.iter().flat_map(|e| e.commissions()).map(|c| c.1).collect();
+    let mut vendors: Vec<&str> = vec![];
+    for (v, _, _) in spec {
+        if hamlet(v).is_some() && !vendors.contains(&v.as_str()) {
+            vendors.push(v);
+        }
+    }
+    let mut out = vec![];
+    for (n, v) in vendors.into_iter().enumerate() {
+        let mine: Vec<&(String, String, u32)> = spec.iter().filter(|e| e.0 == v && !own(v, &e.1)).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let turn = mine[(day + n as i64).rem_euclid(mine.len() as i64) as usize];
+        if let Some(ev) = mine.iter().find(|e| wanted.contains(&e.1.as_str()))
+            && ev.1 != turn.1
+        {
+            out.push((*ev).clone());
+        }
+        out.push(turn.clone());
+    }
+    // A Year 1-2 student's goods first, so a small budget still posts one of them.
+    out.sort_by_key(|w| !year_two_good(&w.1));
+    out
+}
+
+/// A good a Year 1-2 student makes: the Potions classes' potion or a by-product of the Herbology classes' seeds in
+/// Years 1-2 (`shared::school::practical`).
+pub fn year_two_good(item: &str) -> bool {
+    taught_potion(item, 1, 2) || (1..=2).any(|y| (0..3).any(|s| shared::school::practical::class_seed(y, s).strip_suffix("_Seed").is_some_and(|p| item.strip_suffix("_Byproduct") == Some(p))))
+}
+
+/// Hamlet boards: the day's Hogsmeade board (`rows`, as it would be posted) shares its promise with the hamlet orders
+/// `wants` at `pay` a unit. The hamlet orders get at most [`HAMLET_SHARE`] of what `rows` promise; the board's own
+/// orders (not events' or happenings') shrink by what they took, then the lines at the back give way, so the day
+/// never promises more than `rows` did alone.
+pub fn share_with_hamlets(day: i64, mut rows: Vec<CommissionRow>, wants: &[(String, String, u32)], pay: impl Fn(&str) -> u32) -> Vec<CommissionRow> {
+    let before = promised(&rows);
+    if wants.is_empty() || before == 0 {
+        return rows;
+    }
+    let defs: Vec<_> = wants.iter().enumerate().map(|(k, (v, i, q))| (format!("commission_hamlet_{k}"), v.clone(), i.clone(), *q, pay(i), String::new())).collect();
+    // At least one unit of the first order (a Year 1-2 good, `hamlet_wants`) while the board holds it.
+    let pot = (before as f64 * HAMLET_SHARE.get().clamp(0.0, 0.9) as f64).floor().min(u32::MAX as f64) as u32;
+    let pot = if HAMLET_SHARE.get() > 0.0 { pot.max(defs[0].4).min(before.min(u32::MAX as u64) as u32) } else { 0 };
+    let mut hamlets = fit(day, pot, &defs);
+    let took = promised(&hamlets);
+    if took == 0 {
+        return rows;
+    }
+    let alone = rows.clone();
+    let over = |rows: &[CommissionRow], hamlets: &[CommissionRow]| promised(rows) + promised(hamlets) > before;
+    // A unit off each board order in turn, from the back, until the day fits; then whole lines at the back.
+    while over(&rows, &hamlets) {
+        let mut cut = false;
+        for k in (0..rows.len()).rev() {
+            if rows[k].event.is_empty() && rows[k].qty > 1 && over(&rows, &hamlets) {
+                rows[k].qty -= 1;
+                cut = true;
+            }
+        }
+        if cut {
+            continue;
+        }
+        if let Some(k) = rows.iter().rposition(|r| r.event.is_empty()) {
+            rows.remove(k);
+        } else if hamlets.pop().is_none() {
+            break;
+        }
+    }
+    if hamlets.is_empty() {
+        return alone;
+    }
+    for r in rows.iter_mut().filter(|r| r.event.is_empty()) {
+        r.house_points = house_points_of(r.qty);
+    }
+    rows.extend(hamlets);
+    rows
 }
 
 /// Sizes orders to fit `budget`: `wants` = (definition id, vendor, item, units, pay per unit, event);
@@ -1114,6 +1245,10 @@ fn post_today(board: &mut Board, store: Option<&Store>, events: &MarketEvents, i
     board.rows = plan_full(board.day, board_budget(budget), &tpl, &evs, price_of(items, market, at), market_day, |i, p| capped(i, p, stock), brew_demand(), lift, COMMISSION_BREW_MIN_UNITS.get());
     // rc78: no order pays more than a shop's floor for what the shop sells (`shop_cap`).
     cap_rows(&mut board.rows, stock);
+    // Hamlet boards: the hamlets' orders take their share of the board's promise.
+    let wants = scale_board(&hamlet_wants(board.day, &parse_board(&HAMLET_ORDERS.get()), &evs, |v, i| stock.is_some_and(|s| s.line(v, i).is_some())), board.yesterday_s);
+    let price = price_of(items, market, at);
+    board.rows = share_with_hamlets(board.day, std::mem::take(&mut board.rows), &wants, |i| capped(i, unit_pay(price(i), 1.0, market_day), stock));
     board.posted_events = evs.iter().map(|e| e.id().to_owned()).collect();
     board.book = CommissionDay { day: board.day, budget, paid: board.book.paid, active_s: board.book.active_s };
     board.defs_dirty = true;
@@ -1177,7 +1312,8 @@ fn deliver_requests(
     // Economy Stage G: gear-class orders read the gear catalog; holiday orders pay HL's house capes.
     (gear, capes, mut awards): (Option<Res<crate::inventory::GearCatalog>>, Option<Res<crate::worldloop::HouseCapes>>, Option<ResMut<crate::worldloop::HolidayAwards>>),
     // rc124: a sleeping shopkeeper's shop is closed; the shop's waypoint says which shop a player stands at.
-    (pop, school): (Option<Res<crate::population::Population>>, Option<Res<crate::school::SchoolData>>),
+    // Delivered units go on the shop's shelf (`economy::stock::ShopStock::deliver`).
+    (pop, school, mut stock): (Option<Res<crate::population::Population>>, Option<Res<crate::school::SchoolData>>, Option<ResMut<crate::economy::stock::ShopStock>>),
 ) {
     // The stored board's answers to earlier reservations.
     let mut answers = vec![];
@@ -1346,6 +1482,8 @@ fn deliver_requests(
             p.inv.take(&row.item, units);
         }
         crate::economy::credit(&mut p.inv, gold, Reason::Kind("commission"));
+        // What the shop sells is what students brought.
+        let shelved = stock.as_deref_mut().map_or(0, |s| s.deliver(&row.vendor, &row.item, units));
         // Economy Stage G: the account's first Halloween / Christmas order this year also pays HL's
         // house cape (`REW_HouseChest_*`), in the same transaction (`OPENHL_HOLIDAY_COSMETICS=0`: none).
         let cape = match (awards.as_deref_mut(), capes.as_deref(), p.student.as_deref()) {
@@ -1395,7 +1533,7 @@ fn deliver_requests(
             crate::school::commit(store.as_deref(), st, None, vec![op]);
         }
         super::feed::emit(bus.as_deref(), p.entity, Ev::Deliver { item: row.item.clone(), qty: units, commission: row.id.split('@').next().unwrap_or(&row.id).to_owned() });
-        info!("economy: {who} delivered {units} x {} to {} for {gold} g ({}/{} filled; day {} g of {} g paid)", row.item, row.vendor, board.rows[ix].delivered, row.qty, board.book.paid, board.book.budget);
+        info!("economy: {who} delivered {units} x {} to {} for {gold} g ({}/{} filled; day {} g of {} g paid; {shelved} on the shelf)", row.item, row.vendor, board.rows[ix].delivered, row.qty, board.book.paid, board.book.budget);
         if let Some((ids, key)) = cape {
             info!("economy: {who} earned {ids:?} for a holiday commission ({key})");
             if let Some(store) = store.as_deref() {
@@ -1592,6 +1730,161 @@ mod tests {
             assert_eq!(n, 1, "{v}'s shop place {place} is one of HL's Locations");
         }
         assert_eq!(shop("LeonaPeck").1, "HM_BeastShop");
+    }
+
+    /// Hamlet boards: every hamlet shopkeeper's counter is one of HL's `Locations`, outside Hogsmeade, nearest the
+    /// hamlet the board names (HL `HamletLocations`), where HL's schedule puts that shopkeeper at work; the board
+    /// names them as HL's character id reads; every good a hamlet asks for is an HL item.
+    #[test]
+    fn hamlet_shops_stand_in_their_hamlets() {
+        let Some(conn) = shared::paths::openhl_home()
+            .and_then(|h| std::fs::read_dir(h.join("cache")).ok())
+            .and_then(|d| d.flatten().map(|e| e.path().join("PhoenixGameData.sqlite")).find(|p| p.is_file()))
+            .and_then(|p| rusqlite::Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok())
+        else {
+            println!("hamlet_shops_stand_in_their_hamlets: no HL data on this machine; skipped");
+            return;
+        };
+        let xy = |sql: &str, id: &str| conn.query_row(sql, [id], |r| Ok((r.get::<_, f64>(0)?, r.get::<_, f64>(1)?))).unwrap();
+        let hamlets: Vec<(String, f64, f64)> = conn.prepare("SELECT Name, XPos, YPos FROM HamletLocations").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().flatten().collect();
+        // `Hamlet_Pitt-Upon_Ford_FO_AV` -> "Pitt-Upon-Ford", `Hamlet_LowerHogsfield_HN_BG` -> "Lower Hogsfield".
+        let readable = |n: &str| {
+            let core: Vec<&str> = n.trim_start_matches("Hamlet_").split('_').collect();
+            let core = core[..core.len() - 2].join("-");
+            core.chars().enumerate().fold(String::new(), |mut s, (i, c)| {
+                if i > 0 && c.is_uppercase() && !s.ends_with('-') {
+                    s.push(' ');
+                }
+                s.push(c);
+                s
+            })
+        };
+        for h in HAMLET_SHOPS {
+            assert!(!h.place.starts_with("HM_"), "{} is outside Hogsmeade", h.vendor);
+            let (x, y) = xy("SELECT XPos, YPos FROM Locations WHERE LocationID = ?1", h.place);
+            let near = hamlets.iter().min_by(|a, b| ((a.1 - x).hypot(a.2 - y)).total_cmp(&(b.1 - x).hypot(b.2 - y))).unwrap();
+            assert_eq!(readable(&near.0), h.hamlet, "{}'s counter {} is in {}", h.vendor, h.place, near.0);
+            let (wx, wy) = xy(
+                "SELECT l.XPos, l.YPos FROM Schedule_Overland s JOIN ActivityDefinition a ON a.ActivityID = s.ActivityID JOIN Locations l ON l.LocationID = COALESCE(s.OverrideLocationID, a.LocationID) WHERE s.CharacterID = ?1 AND s.ActivityID LIKE '%Vendor%' LIMIT 1",
+                h.vendor,
+            );
+            assert!((wx - x).hypot(wy - y) < 2500.0, "{} works within 25 m of {}", h.vendor, h.place);
+            let mut spaced = String::new();
+            for (i, c) in h.vendor.chars().enumerate() {
+                if i > 0 && c.is_uppercase() {
+                    spaced.push(' ');
+                }
+                spaced.push(c);
+            }
+            assert_eq!(h.name, format!("{spaced} in {}", h.hamlet));
+        }
+        for (v, item, _) in parse_board(&HAMLET_ORDERS.get()) {
+            assert!(hamlet(&v).is_some(), "{v} keeps a hamlet shop");
+            let n: i64 = conn.query_row("SELECT COUNT(*) FROM ItemDefinition WHERE ItemID = ?1", [&item], |r| r.get(0)).unwrap();
+            assert_eq!(n, 1, "{item} is an HL item");
+        }
+    }
+
+    /// Hamlet boards: the hamlets' orders take at most `hamlet_share` of the Hogsmeade board's promise and the day
+    /// never promises more than the board alone (nor the budget); every day a Year 1-2 student can fill one of them
+    /// outside Hogsmeade; a hamlet never asks for what its own shop sells; a market event's goods come first where a
+    /// hamlet wants them.
+    #[test]
+    fn hamlet_boards_share_the_budget() {
+        let board = parse_board(&COMMISSIONS_ROOM_CLOSED.get());
+        let spec = parse_board(&HAMLET_ORDERS.get());
+        // Jalal Sehmi sells Wiggenweld and Maxima, Indira Wolff the beast by-products.
+        let shops = crate::economy::stock::ShopStock::new([("JalalSehmi".to_owned(), "Mallowsweet_Byproduct".to_owned(), 30), ("IndiraWolff".to_owned(), "WoundCleaning".to_owned(), 20)]);
+        let own = |v: &str, i: &str| shops.line(v, i).is_some();
+        for budget in [80, 400, 2000, 10_000] {
+            for day in 20_760..20_788 {
+                let rows = plan(day, board_budget(budget), &board, &[], price, false);
+                let before = promised(&rows);
+                let wants = hamlet_wants(day, &spec, &[], own);
+                assert!(wants.iter().all(|(v, i, _)| !own(v, i)), "a hamlet never asks for its own goods");
+                assert!(wants.iter().any(|(_, i, _)| year_two_good(i)), "day {day}: something for Years 1-2");
+                let shared = share_with_hamlets(day, rows.clone(), &wants, |i| unit_pay(price(i), 1.0, false));
+                let ham: Vec<&CommissionRow> = shared.iter().filter(|r| hamlet(&r.vendor).is_some()).collect();
+                assert!(promised(&shared) <= before && before <= budget as u64, "day {day}, budget {budget}: {} > {before}", promised(&shared));
+                let took: u64 = ham.iter().map(|r| r.qty as u64 * r.unit_pay as u64).sum();
+                let first = unit_pay(price(&wants[0].1), 1.0, false) as f64;
+                assert!(took as f64 <= (before as f64 * HAMLET_SHARE.get() as f64).max(first) + 1e-9, "the hamlets take at most their share, or one unit");
+                assert!(shared.iter().all(|r| r.qty > 0) && shared.iter().map(|r| &r.id).collect::<HashSet<_>>().len() == shared.len());
+                assert!(ham.iter().any(|r| year_two_good(&r.item)), "day {day}, budget {budget}: a Year 1-2 order is posted");
+                if budget >= 10_000 {
+                    assert!(ham.len() >= HAMLET_SHOPS.len() - 1, "day {day}: {} hamlet orders", ham.len());
+                }
+            }
+        }
+        // One hamlet order a day each, a second on an event day for the event's goods.
+        assert!(hamlet_wants(5, &spec, &[], |_, _| false).len() == HAMLET_SHOPS.len());
+        let moon = hamlet_wants(5, &spec, &[MarketEvent::FullMoon], |_, _| false);
+        for v in ["HermenegildaNavarro", "JalalSehmi"] {
+            let mine: Vec<&str> = moon.iter().filter(|w| w.0 == v).map(|w| w.1.as_str()).collect();
+            assert!(mine.contains(&"Mooncalf_Byproduct") && mine.len() <= 2, "{v}: the full moon's goods, and at most two orders: {mine:?}");
+        }
+        // Nothing to share: the board is unchanged.
+        let rows = plan(5, 400, &board, &[], price, false);
+        assert_eq!(share_with_hamlets(5, rows.clone(), &[], |_| 10), rows);
+    }
+
+    /// Shelves pass: no loop of deliveries and shop trades pays. A commission pays at most `commission_shop_pay_cap`
+    /// of the least any shop ever asks (Market Day and event pay included), so delivering and buying the same goods
+    /// back always loses; a shop buys at `sellback_frac` of its price, so buying at one shop and selling at another
+    /// always loses too, however full or empty either shelf is.
+    #[test]
+    fn deliveries_never_buy_back_at_a_profit() {
+        use crate::economy::stock::{Line, ShopStock};
+        let ty = |_: &str| Some("PotionUsable".to_owned());
+        for base in [2u32, 20, 60, 200] {
+            let mut s = ShopStock::new([("PercivalPippin".to_owned(), "Maxima".to_owned(), base), ("JalalSehmi".to_owned(), "Maxima".to_owned(), base)]).slow_made(ty);
+            for mul in [1.0, 1.5, 3.0] {
+                for market_day in [false, true] {
+                    let pay = capped("Maxima", unit_pay(base, mul, market_day), Some(&s));
+                    for start in [0.0, 3.0, 20.0, 40.0, 160.0] {
+                        for v in ["PercivalPippin", "JalalSehmi"] {
+                            s.lines.values_mut().for_each(|l| l.stock = start);
+                            // The galleons of every unit delivered and bought back (a unit not back on any shelf is
+                            // simply sold to the order).
+                            let (mut gold, mut back) = (0i64, 0u32);
+                            for q in 1..=8u32 {
+                                s.deliver("PercivalPippin", "Maxima", q);
+                                let l = s.line(v, "Maxima").unwrap().clone();
+                                let n = q.min(l.on_shelf());
+                                gold += (n * pay) as i64 - l.cost(n).unwrap() as i64;
+                                s.take(v, "Maxima", n);
+                                back += n;
+                                // At a 2 g item the 1 g floors meet (pay 1, price 1): even, never up.
+                                assert!(gold < 0 || back == 0 || (base <= 2 && gold == 0), "base {base} mul {mul} market day {market_day} from {start} at {v}: up {gold} g on {back} units");
+                            }
+                        }
+                    }
+                }
+            }
+            // Buy at one shop, sell at the other, at every pair of shelves (an event's price multiplier is the same
+            // for every shop: `MarketEvent::stock_effects` sets them for "*").
+            for m in [1.0, 1.5] {
+                for a in 0..=160 {
+                    for b in 0..=160 {
+                        let la = Line { stock: a as f32, mul: m, ..Line::new(base, "Maxima") };
+                        let lb = Line { stock: b as f32, mul: m, ..Line::new(base, "Maxima") };
+                        if la.on_shelf() > 0 && lb.room() > 0 {
+                            let (buy, sell) = (la.cost(1).unwrap(), lb.payout(1));
+                            // At a 2 g item rounding can make them meet: even, never up.
+                            assert!(sell < buy || (base <= 2 && sell == buy), "base {base}: buy at {a} for {buy}, sell at {b} for {sell}");
+                        }
+                    }
+                }
+            }
+        }
+        // Every price-multiplying event is the same for every shop, so the pair above covers them.
+        for e in MarketEvent::ALL {
+            for f in e.stock_effects() {
+                if matches!(f.op, crate::economy::stock::StockOp::PriceMul(_)) {
+                    assert_eq!(f.vendor, "*", "{}: a price change for one shop would open a gap between shops", e.id());
+                }
+            }
+        }
     }
 
     fn price(i: &str) -> u32 {

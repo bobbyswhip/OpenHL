@@ -55,6 +55,18 @@ Hogsmeade's shopkeepers post orders every UTC day. You deliver at the shop with 
 - The board opens in 24 hourly slices through the day.
 - Every 5 units delivered also give 1 house point.
 - Day-long market events (see [The world](60-world.md)) post extra orders.
+- What you deliver goes on that shop's shelf. Shops get little of what students make any other way, so a shop nobody delivers to runs short and its price climbs.
+
+**Hamlet orders.** Each hamlet shopkeeper also posts an order a day, for something nobody near that hamlet makes, and a second on some market-event days. They come out of the same daily budget. The board names the shopkeeper and hamlet ("Bernard Ndiaye in Feldcroft") and marks the way; deliver to them in person. Hamlets are outside Hogsmeade, so Years 1 and 2 can deliver there on weekdays, and every day at least one hamlet wants something a Year 1 or 2 makes.
+
+| Hamlet | Shopkeeper | Hamlet | Shopkeeper |
+|---|---|---|---|
+| Aranshire | Edgar Adley | Keenbridge | Fatimah Lawang |
+| Bainburgh | Agnes Coffey | Lower Hogsfield | Jalal Sehmi |
+| Brocburrow | Eddie Thistlewood | Marunweem | Clifford Cromwell |
+| Cragcroft | Hermenegilda Navarro | Pitt-Upon-Ford | Indira Wolff |
+| Feldcroft | Bernard Ndiaye | Upper Hogsfield | Claire Beaumont |
+| Irondale | Padraic Haggarty | | |
 
 ## Castle requests
 
@@ -78,6 +90,7 @@ One of your 3 daily tasks may be a request from a member of staff. Bring the goo
 - A shop buys only what it stocks. Clothing sells only to gear shops.
 - It pays a quarter of its current price. Selling lowers the price; buying raises it.
 - Prices of goods (ingredients, seeds, potions, by-products, Moonstone) move between 0.7× and 2.5× of the base price with stock.
+- Goods students make come back slowly on their own; commission deliveries refill them. Seeds, feed and Wiggenweld always come back at the usual pace.
 - At the Owlery you can also sell gathered goods by owl, at the same buy-back price and limit.
 
 ## Trading with players

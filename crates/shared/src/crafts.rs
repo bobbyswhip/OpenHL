@@ -198,6 +198,38 @@ pub struct ProjectInfo {
     pub hp_week_cap: u32,
 }
 
+/// What a finished house project gives its house until the term ends, by the project's id (the
+/// server sets the numbers). The Loom's project gives nothing while the Loom is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectPerk {
+    /// The Greenhouses: the house's pots grow faster.
+    Grow,
+    /// The Hospital Wing: a free Wiggenweld a day in the Hospital Wing, drunk on the spot.
+    Nurse,
+    /// The Potions Classroom: the house's brews finish sooner.
+    Brew,
+}
+
+impl ProjectPerk {
+    pub fn of(project: &str) -> Option<ProjectPerk> {
+        match project {
+            "greenhouses" => Some(ProjectPerk::Grow),
+            "hospital" => Some(ProjectPerk::Nurse),
+            "potions" => Some(ProjectPerk::Brew),
+            _ => None,
+        }
+    }
+
+    /// The project screen's line once the project is finished.
+    pub fn line(self) -> &'static str {
+        match self {
+            ProjectPerk::Grow => "pots grow faster this term",
+            ProjectPerk::Nurse => "a free Wiggenweld daily in the Hospital Wing",
+            ProjectPerk::Brew => "potions brew faster this term",
+        }
+    }
+}
+
 /// Server → owner: after a request, a change, or the Loom being opened.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct CraftsSync {

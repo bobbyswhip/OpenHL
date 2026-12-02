@@ -231,7 +231,7 @@ fn refresh(
     }
     if let Some(e) = inst.get("categoryText") {
         let line = match &project {
-            Some(p) if p.done => "Finished: thank you!".to_owned(),
+            Some(p) if p.done => shared::crafts::ProjectPerk::of(&p.id).map_or_else(|| "Finished: thank you!".to_owned(), |k| format!("Finished: {}", k.line())),
             Some(p) => format!("{} given · {} / {} house points this week", p.mine, p.hp_week, p.hp_week_cap),
             None => "No project this term".to_owned(),
         };

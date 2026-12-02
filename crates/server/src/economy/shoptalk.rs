@@ -181,7 +181,7 @@ mod tests {
     use super::*;
 
     fn l(base: u32, stock: f32) -> Line {
-        Line { base, target: 40, stock, mul: 1.0 }
+        Line { base, target: 40, stock, mul: 1.0, rate: 1.0 }
     }
 
     #[test]

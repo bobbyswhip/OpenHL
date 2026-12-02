@@ -128,7 +128,7 @@ pub fn chest_event(id: &str) -> Vec<Ev> {
         vec![Ev::TokenDeposit(1)]
     } else if id.starts_with("dungeon:") {
         vec![Ev::Chest { dungeon: true }]
-    } else if id.starts_with("quest:") || id.starts_with("house_chest:") {
+    } else if id.starts_with("quest:") || id.starts_with("house_chest:") || id.starts_with(crate::school::house::NURSE_PREFIX) {
         vec![]
     } else {
         vec![Ev::Chest { dungeon: false }]
@@ -387,6 +387,7 @@ mod tests {
         assert_eq!(chest_event("dungeon:Cav_Dungeon_03:Chest_1#2"), vec![Ev::Chest { dungeon: true }]);
         assert_eq!(chest_event("BP_Chest_Small_12"), vec![Ev::Chest { dungeon: false }]);
         assert!(chest_event("quest:daily_page@d1").is_empty() && chest_event("house_chest:reward").is_empty());
+        assert!(chest_event(&crate::school::house::nurse_claim(1_800_000_000)).is_empty(), "the nurse's Wiggenweld opens no chest");
     }
 
     /// rc76 (A1): by default a plain knock-out is no duel win (only `groups`' formal duels emit one).

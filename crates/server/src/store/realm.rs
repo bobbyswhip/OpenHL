@@ -849,12 +849,12 @@ mod tests {
         for (be, mut b, mut a) in two_realms() {
             eprintln!("shop_stock_merges_trades: {be}");
             let t = 10_000;
-            assert!(a.sync_vendor_stock(&[("V".into(), "I".into(), -3.0, 40, 160.0)], 0, t).unwrap().is_empty());
-            assert!(b.sync_vendor_stock(&[("V".into(), "I".into(), -2.0, 40, 160.0)], 0, t).unwrap().is_empty(), "B wrote the line last");
+            assert!(a.sync_vendor_stock(&[("V".into(), "I".into(), -3.0, 40, 160.0, 1.0)], 0, t).unwrap().is_empty());
+            assert!(b.sync_vendor_stock(&[("V".into(), "I".into(), -2.0, 40, 160.0, 1.0)], 0, t).unwrap().is_empty(), "B wrote the line last");
             let theirs = a.sync_vendor_stock(&[], t, t).unwrap();
             assert_eq!(theirs, vec![("V".to_owned(), "I".to_owned(), 35, t)], "both trades counted");
             // An hour later the line has restocked (40/24 a unit an hour) before the next delta lands.
-            a.sync_vendor_stock(&[("V".into(), "I".into(), 1.0, 40, 160.0)], t, t + 3600).unwrap();
+            a.sync_vendor_stock(&[("V".into(), "I".into(), 1.0, 40, 160.0, 1.0)], t, t + 3600).unwrap();
             assert_eq!(a.load_vendor_stock().unwrap()[0].2, 38, "35 + 1.67 restocked + 1 sold back");
         }
     }

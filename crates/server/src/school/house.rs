@@ -18,6 +18,7 @@ use bevy::prelude::*;
 use lightyear::prelude::{MessageSender, server::ClientOf};
 use shared::{
     appearance::House,
+    crafts::ProjectPerk,
     net::ReliableChannel,
     school::*,
 };
@@ -185,7 +186,11 @@ fn standings(term: i64, rows: &[(String, i64, i64)], mem: [i64; 4], students: &Q
 // [`PROJECTS`]) and fills it with **materials only**: galleons never buy house points. Each
 // [`ProjectDef::per_hp`] units donated pay a house point (within [`PROJECT_HP_WEEK_CAP`] per
 // character per week, and the Cup's own `school.hp_week_cap`). The donation that meets every need
-// finishes the project: every contributor gets its title and the whole server hears of it.
+// finishes the project: every contributor gets its title and the whole server hears of it, and
+// until the term ends the house has the project's perk ([`Projects::perk`], `shared::crafts::ProjectPerk`):
+// the Greenhouses' pots grow faster, the Potions Classroom's brews finish sooner, the Hospital Wing's
+// nurse gives a hurt member a Wiggenweld a day ([`nurse_perk`]). Read from the stored finish, so it
+// survives a restart; nothing it gives can be sold.
 // rc121: donations are taken only at the donor's own house chest ([`chest_refusal`]).
 // Escape: `OPENHL_HOUSE_PROJECTS=0` (no projects; donations refused).
 
@@ -217,9 +222,20 @@ pub mod project_tuning {
         /// stored with it) ÷ this, within 0.5×–3×, rounded up. 0: every house gets the needs as written.
         #[prop(min = 0.0)]
         pub static PROJECT_MEMBERS: u32 = 0;
+        /// A finished Greenhouses project: until the term ends, its house's pots grow this share faster.
+        #[prop(min = 0.0, max = 0.5)]
+        pub static PERK_GROW_CUT: f32 = 0.10;
+        /// A finished Potions Classroom project: until the term ends, its house's brews finish this share sooner.
+        #[prop(min = 0.0, max = 0.5)]
+        pub static PERK_BREW_CUT: f32 = 0.10;
+        /// A finished Hospital Wing project: until the term ends, a hurt member of its house who comes to the
+        /// Hospital Wing is given a Wiggenweld Potion, drunk on the spot (never carried), once per account per UTC
+        /// day. false: no free potion.
+        #[prop()]
+        pub static PERK_NURSE: bool = true;
     }
 }
-pub use project_tuning::{PROJECT_HP_WEEK_CAP, PROJECT_MEMBERS, PROJECTS};
+pub use project_tuning::{PERK_BREW_CUT, PERK_GROW_CUT, PERK_NURSE, PROJECT_HP_WEEK_CAP, PROJECT_MEMBERS, PROJECTS};
 
 /// `OPENHL_HOUSE_PROJECTS=0`: no house projects.
 pub fn projects_enabled() -> bool {
@@ -403,6 +419,14 @@ impl Projects {
             hp_week: if w == week { hp } else { 0 },
             hp_week_cap: PROJECT_HP_WEEK_CAP.get(),
         })
+    }
+
+    /// The perk `house`'s finished project gives it now: none before it is finished, and none once the term it
+    /// was finished in has ended (the next term's load starts every house afresh).
+    pub fn perk(&self, house: House, now: i64) -> Option<ProjectPerk> {
+        let def = self.def.as_ref()?;
+        let on = projects_enabled() && self.loaded && self.term == term_of(now) && self.houses[house as usize].done;
+        if on { ProjectPerk::of(&def.id) } else { None }
     }
 
     pub fn apply_rows(&mut self, term: i64, rows: Vec<crate::store::crafts::ProjectRow>) {
@@ -614,7 +638,10 @@ fn donate_one(
     }
     if plan.completes {
         let title = def.reward_title();
-        let msg = format!("{} has finished {}! Every contributor is now titled \"{title}\".", house_name(house), def.title);
+        let mut msg = format!("{} has finished {}! Every contributor is now titled \"{title}\".", house_name(house), def.title);
+        if let Some(news) = ProjectPerk::of(&def.id).and_then(|k| perk_news(k, house)) {
+            msg.push_str(&format!(" {news}"));
+        }
         info!("school: {msg}");
         let donors: Vec<i64> = pr.houses[house as usize].donors.iter().filter(|d| d.1.0 > 0).map(|d| *d.0).collect();
         for (_, sp, _, p, st, ..) in players.iter_mut() {
@@ -630,6 +657,94 @@ fn donate_one(
         }
     }
     Ok(text)
+}
+
+/// A perk's cut of a job's time: (job kind, share), for `crafts`.
+pub fn perk_cut(perk: Option<ProjectPerk>) -> Option<(&'static str, f32)> {
+    match perk? {
+        ProjectPerk::Grow => Some(("grow", PERK_GROW_CUT.get())),
+        ProjectPerk::Brew => Some(("brew", PERK_BREW_CUT.get())),
+        ProjectPerk::Nurse => None,
+    }
+}
+
+/// The completion news's perk sentence (`None`: the perk is set to nothing).
+pub fn perk_news(perk: ProjectPerk, house: House) -> Option<String> {
+    let h = house_name(house);
+    let pct = |x: f32| format!("{:.0} %", x * 100.0);
+    match perk {
+        ProjectPerk::Grow if PERK_GROW_CUT.get() > 0.0 => Some(format!("Until the term ends, {h}'s pots grow {} faster.", pct(PERK_GROW_CUT.get()))),
+        ProjectPerk::Brew if PERK_BREW_CUT.get() > 0.0 => Some(format!("Until the term ends, {h}'s brews finish {} sooner.", pct(PERK_BREW_CUT.get()))),
+        ProjectPerk::Nurse if PERK_NURSE.get() => Some(format!("Until the term ends, the Hospital Wing gives every hurt {h} student a Wiggenweld Potion a day.")),
+        _ => None,
+    }
+}
+
+/// The account claim of the day's free Wiggenweld (once per account per UTC day; `account_claims` through the
+/// chest claim path, as the store cupboards).
+pub fn nurse_claim(now: i64) -> String {
+    format!("{NURSE_PREFIX}{}", now.div_euclid(86_400))
+}
+pub const NURSE_PREFIX: &str = "nurse:";
+
+/// Is a student given the free Wiggenweld now? Their house's perk, in the Hospital Wing, hurt and awake. The
+/// once-a-day gate is the account's claims.
+pub fn nurse_gives(perk: Option<ProjectPerk>, in_ward: bool, hp: f32, max_hp: f32, knocked_out: bool) -> bool {
+    PERK_NURSE.get() && perk == Some(ProjectPerk::Nurse) && in_ward && !knocked_out && hp < max_hp
+}
+
+/// Every 2 s: a hurt student of a house whose Hospital Wing is finished, standing in the Hospital Wing, is given
+/// a Wiggenweld Potion and drinks it there (never in the bag, so nothing to sell), once per account per day.
+pub fn nurse_perk(
+    time: Res<Time<Real>>,
+    mut next: Local<f32>,
+    timeline: Option<Res<lightyear::prelude::LocalTimeline>>,
+    school: Option<Res<super::SchoolData>>,
+    projects: Option<Res<Projects>>,
+    mut players: Query<(
+        Entity,
+        &ServerPlayer,
+        &Student,
+        &avian3d::prelude::Position,
+        Option<&shared::net::PlayerWorld>,
+        &mut shared::combat::Vitals,
+        &shared::combat::CombatState,
+        Option<&crate::combat::MaxHealth>,
+        &mut shared::gathering::PotionEffects,
+        &mut crate::economy::AccountChests,
+    )>,
+    mut claims: MessageWriter<crate::persist::ChestClaimed>,
+    mut events: Query<&mut MessageSender<SchoolEvent>, With<ClientOf>>,
+) {
+    let t = time.elapsed_secs();
+    if t < *next {
+        return;
+    }
+    *next = t + 2.0;
+    let (Some(school), Some(projects), Some(timeline)) = (school.as_deref(), projects.as_deref(), timeline.as_deref()) else { return };
+    let Some(ward) = school.hospital.and_then(|i| school.places.get(i)) else { return };
+    let Some(shared::inventory::ConsumeEffect::Heal(heal)) = shared::inventory::consumable("WoundCleaning").map(|c| c.effect) else { return };
+    let (now, tick) = (crate::store::now(), timeline.tick().0);
+    for (e, sp, st, pos, world, mut vit, cs, max, mut fx, mut ac) in &mut players {
+        if !st.loaded || !ac.loaded {
+            continue;
+        }
+        let in_ward = crate::wardrobe::overland_feet(Some(pos), world).is_some_and(|f| ward.contains(f, 2.0));
+        let max = crate::combat::max_hp(max);
+        if !nurse_gives(projects.perk(st.house, now), in_ward, vit.hp, max, cs.knocked_out(tick)) {
+            continue;
+        }
+        let claim = nurse_claim(now);
+        if !ac.coin_once(&claim) {
+            continue;
+        }
+        vit.hp = (vit.hp + heal).min(max);
+        fx.use_seq = fx.use_seq.wrapping_add(1);
+        fx.last_item = "WoundCleaning".into();
+        claims.write(crate::persist::ChestClaimed { player: e, id: claim, items: vec![], tier: 0 });
+        info!("school: the Hospital Wing gives {:?} a Wiggenweld ({} perk)", sp.link, house_name(st.house));
+        super::event(&mut events, sp.link, SchoolEventKind::Info, "The nurse gives you a Wiggenweld Potion, thanks to your house's Hospital Wing.", 0);
+    }
 }
 
 #[cfg(test)]
@@ -1068,6 +1183,82 @@ mod tests {
         assert_eq!((d.items.clone(), d.completes), (vec![("Dittany_Byproduct".to_owned(), 200)], false), "clamped to 200");
         h.apply(c, week, &d);
         assert!(plan_donation(&now, &h, c, last.1, &last.0, last.1, week).unwrap().completes, "then the old last need finishes it");
+    }
+
+    /// A finished project gives its own house its perk (and no other house), only for the term it was finished
+    /// in, and the stored finish brings it back after a restart (no schema change: `house_projects.done_at`).
+    #[test]
+    fn a_finished_project_gives_its_house_a_perk_for_the_term() {
+        use crate::store::{Repo, crafts::Donation, sqlite::SqliteRepo};
+        if !projects_enabled() {
+            return;
+        }
+        let all = parse_projects(&PROJECTS.get());
+        let term = (2_000..).find(|t| project_for(*t).is_some_and(|d| d.id == "greenhouses")).unwrap();
+        let now = term_end(term) - 3_600;
+        assert_eq!(term_of(now), term);
+        let def = project_for(term).unwrap();
+        let mut pr = Projects { term, def: Some(def.clone()), loaded: true, ..Default::default() };
+        assert_eq!(pr.perk(House::Gryffindor, now), None, "not before it is finished");
+        pr.houses[House::Gryffindor as usize].done = true;
+        assert_eq!(pr.perk(House::Gryffindor, now), Some(ProjectPerk::Grow));
+        for h in [House::Hufflepuff, House::Ravenclaw, House::Slytherin] {
+            assert_eq!(pr.perk(h, now), None, "{h:?}: only the house that finished");
+        }
+        assert_eq!(pr.perk(House::Gryffindor, term_end(term)), None, "the term's end ends it");
+        // Each default project's perk; the Loom's is none while the Loom is closed.
+        let perks: Vec<_> = all.iter().map(|d| (d.id.as_str(), ProjectPerk::of(&d.id))).collect();
+        assert_eq!(perks, [("greenhouses", Some(ProjectPerk::Grow)), ("hospital", Some(ProjectPerk::Nurse)), ("potions", Some(ProjectPerk::Brew)), ("loom", None)]);
+        assert_eq!(perk_cut(Some(ProjectPerk::Grow)), Some(("grow", PERK_GROW_CUT.get())));
+        assert_eq!(perk_cut(Some(ProjectPerk::Brew)), Some(("brew", PERK_BREW_CUT.get())));
+        assert_eq!(perk_cut(Some(ProjectPerk::Nurse)), None);
+        assert_eq!(perk_news(ProjectPerk::Grow, House::Gryffindor).as_deref(), Some("Until the term ends, Gryffindor's pots grow 10 % faster."));
+        // A restart: the store's finish loads back as the perk.
+        let mut r = SqliteRepo::memory().unwrap();
+        let a = r.create_account("perk", "h", 1).unwrap().unwrap();
+        let c = r.save_character(a.id, "Perk", &Default::default(), 1).unwrap().unwrap();
+        let d = Donation { account: a.id, character: c, term, house: "Gryffindor".into(), project: def.id.clone(), items: def.needs.clone(), week: utc_week(now), needs: def.needs.clone(), title: def.reward_title(), ..Default::default() };
+        assert_eq!(r.donate_project(&d, now).unwrap(), Some(vec![c]));
+        let mut back = Projects::default();
+        back.apply_rows(term, r.load_projects(term).unwrap());
+        assert_eq!((back.perk(House::Gryffindor, now), back.perk(House::Slytherin, now)), (Some(ProjectPerk::Grow), None));
+        // The next term starts every house afresh.
+        let mut next = Projects::default();
+        next.apply_rows(term + 1, r.load_projects(term + 1).unwrap());
+        assert_eq!(next.perk(House::Gryffindor, term_end(term)), None);
+    }
+
+    /// The Hospital Wing's perk: a hurt, awake student of the house in the Hospital Wing is given one Wiggenweld,
+    /// drunk on the spot (no item, so nothing to sell or trade), once per account per UTC day: an alt of the same
+    /// account gets nothing that day; the next day it is given again.
+    #[test]
+    fn the_nurse_gives_one_wiggenweld_per_account_per_day() {
+        let nurse = Some(ProjectPerk::Nurse);
+        assert!(nurse_gives(nurse, true, 200.0, 500.0, false));
+        assert!(!nurse_gives(Some(ProjectPerk::Grow), true, 200.0, 500.0, false), "another house's perk");
+        assert!(!nurse_gives(None, true, 200.0, 500.0, false), "no perk");
+        assert!(!nurse_gives(nurse, false, 200.0, 500.0, false), "outside the Hospital Wing");
+        assert!(!nurse_gives(nurse, true, 500.0, 500.0, false), "unhurt: the day's potion is kept");
+        assert!(!nurse_gives(nurse, true, 0.0, 500.0, true), "knocked out");
+        let day = 1_800_000_000;
+        assert_eq!(nurse_claim(day), nurse_claim(day - day.rem_euclid(86_400)), "one claim a UTC day");
+        assert_ne!(nurse_claim(day), nurse_claim(day + 86_400));
+        assert!(!crate::economy::ledger::is_overland_chest(&nurse_claim(day)) && crate::economy::Reason::of_claim(&nurse_claim(day)) == crate::economy::Reason::Chest);
+        // The account's claims (`AccountChests`, loaded at join for every character of the account).
+        let mut main = crate::economy::AccountChests::loaded(Vec::<String>::new());
+        assert!(main.coin_once(&nurse_claim(day)), "the first today");
+        assert!(!main.coin_once(&nurse_claim(day + 60)), "not twice a day");
+        let mut alt = crate::economy::AccountChests::loaded(main.ids.iter().cloned());
+        assert!(!alt.coin_once(&nurse_claim(day + 120)), "an alt of the account: nothing more today");
+        assert!(alt.coin_once(&nurse_claim(day + 86_400)), "the next day");
+    }
+
+    /// Initialise-in-World: the nurse's queries don't overlap.
+    #[test]
+    fn nurse_perk_initialises() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).add_message::<crate::persist::ChestClaimed>().init_resource::<Projects>().add_systems(Update, nurse_perk);
+        app.update();
     }
 
     #[test]
