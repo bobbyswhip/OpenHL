@@ -116,7 +116,8 @@ pub mod tuning {
         /// Galleons a reached happening goal (an incursion's) pays everyone who joined it (0: house points only).
         #[prop(min = 0.0)]
         pub static HAPPENING_GOAL_GOLD: u32 = 40;
-        /// The most happening goals a character is paid galleons for a real (UTC) day; the house points still pay
+        /// The most happening goals an account is paid galleons for a real (UTC) day, every character together
+        /// (`OPENHL_HAPPENING_GOAL_PER_ACCOUNT=0`: each character, as rc107 counted); the house points still pay
         /// (0 = no cap). Counted in the economy's day book, so a relog or a restart does not reset it. rc147: 2 (was 0,
         /// the only gold source with no daily bound; set 0 to restore).
         #[prop(min = 0.0)]
@@ -1360,7 +1361,7 @@ fn tick_happenings(
         let max = HAPPENING_GOAL_DAILY_MAX.get();
         for (e, sp, name, st, persisted, pid) in &mut players {
             if joined.contains(&e) {
-                // rc107: `quests.happening_goal_daily_max` goal golds a character a day (0: no cap, nothing counted).
+                // rc107: `quests.happening_goal_daily_max` goal golds an account a day (0: no cap, nothing counted).
                 let key = crate::economy::account_key(persisted, pid.map_or(e.to_bits(), |p| p.0));
                 let character = persisted.map_or(0, |p| p.character_id);
                 let rewards = happenings::settle_goal_rewards(daily.as_deref_mut(), fx.store.as_deref(), key, character, &rewards, max);

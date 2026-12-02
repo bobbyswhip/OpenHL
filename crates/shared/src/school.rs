@@ -540,7 +540,7 @@ pub fn exam_kind(year: u8) -> &'static str {
     }
 }
 
-/// Exams: Saturdays, the Great Hall, from 10:00 game time (enrolment until 10:30).
+/// Exams: Saturdays, the Great Hall, enrolment `school.exam_start`-`school.exam_enrol_end` game time (10:00-14:00).
 pub const EXAM_DAY: u8 = 6;
 
 /// A subject's grade percentage: 60 % the lessons' Knowledge average, 40 % the exam.

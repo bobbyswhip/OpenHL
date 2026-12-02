@@ -18,6 +18,11 @@ topic tags) is described in `site/README.md`.
 ### Changed
 
 - [servers] Network protocol 003d: older clients and servers can't join each other.
+- [economy] Incursion goals pay gold for 2 goals a day per account, across all your characters (it was 2 per character).
+- [trading] Pressing Confirm in the trade window before the offers have been frozen 3 seconds now says how long is left.
+- [trading] Galleons in a letter before 5 hours of play are refused with the time they unlock, like the trade window.
+- [trading] Paying Cash on Delivery also needs 5 hours of play, like every other way of sending galleons.
+- [economy] The guide's money page lists collection gold and the trade-window rules, and the design docs now give the same dungeon gold, Market Day and exam enrolment rules as the game.
 
 ### Fixed
 

@@ -290,32 +290,52 @@ pub fn send_cost_with(send: &MailSend, free: bool) -> (u32, u32) {
 }
 
 /// Checks a letter against the sender's inventory and the rules (not the recipient).
-pub fn check_send(inv: &Inventory, send: &MailSend, playtime_h: f32, ok: impl Fn(&str) -> bool) -> Result<(), &'static str> {
+pub fn check_send(inv: &Inventory, send: &MailSend, playtime_h: f32, ok: impl Fn(&str) -> bool) -> Result<(), String> {
     check_send_with(inv, send, playtime_h, ok, false)
 }
 
+/// The refusal of galleons in a letter from a character with `playtime_h` hours played (anti-RMT, §9: a fresh
+/// character can't pass gold on), worded like the trade window's (`trade::gold_gate`): when galleons unlock.
+pub fn gold_gate_text(playtime_h: f32) -> String {
+    format!("galleons can be sent by owl after {} hours of play ({:.1} h so far); goods can be sent now", GOLD_MIN_PLAYTIME_H.get(), playtime_h.max(0.0))
+}
+
+/// Economy consistency pass (2026-12-01): paying Cash on Delivery sends galleons too (the recipient's, to the
+/// sender), so it follows the same playtime rule as galleons in a letter or the trade window. Without it a fresh
+/// character could pay any sum to anyone for one junk parcel. `OPENHL_COD_GOLD_GATE=0`: no gate (as before).
+pub fn cod_gate(cod: u32, playtime_h: f32) -> Result<(), String> {
+    if cod > 0 && playtime_h < GOLD_MIN_PLAYTIME_H.get() && shared::social::env_on("OPENHL_COD_GOLD_GATE") {
+        return Err(format!(
+            "Cash on Delivery is paid in galleons, which can be sent after {} hours of play ({:.1} h so far); send the letter back or collect it then",
+            GOLD_MIN_PLAYTIME_H.get(),
+            playtime_h.max(0.0)
+        ));
+    }
+    Ok(())
+}
+
 /// [`check_send`] with the postage waived (`free`).
-pub fn check_send_with(inv: &Inventory, send: &MailSend, playtime_h: f32, ok: impl Fn(&str) -> bool, free: bool) -> Result<(), &'static str> {
+pub fn check_send_with(inv: &Inventory, send: &MailSend, playtime_h: f32, ok: impl Fn(&str) -> bool, free: bool) -> Result<(), String> {
     if send.to.trim().is_empty() {
-        return Err("to whom?");
+        return Err("to whom?".into());
     }
     if send.text.chars().count() > MAIL_MAX_TEXT {
-        return Err("that letter is too long");
+        return Err("that letter is too long".into());
     }
     if send.text.trim().is_empty() && send.items.is_empty() && send.gold == 0 {
-        return Err("an empty envelope");
+        return Err("an empty envelope".into());
     }
     if send.gold > 0 && playtime_h < GOLD_MIN_PLAYTIME_H.get() {
-        return Err("new students can't send galleons by owl");
+        return Err(gold_gate_text(playtime_h));
     }
     if send.cod > 0 && send.items.is_empty() {
-        return Err("Cash on Delivery needs a parcel");
+        return Err("Cash on Delivery needs a parcel".into());
     }
     let offer = Offer { items: send.items.clone(), gold: 0 };
     crate::trade::check_offer(inv, &offer, MAIL_MAX_STACKS, ok)?;
     let (gold, post) = send_cost_with(send, free);
     if inv.money < gold.saturating_add(post) {
-        return Err("not enough galleons for that and the postage");
+        return Err("not enough galleons for that and the postage".into());
     }
     Ok(())
 }
@@ -548,9 +568,9 @@ fn handle_requests(
                     let maybe_free = crate::groups::has_pact(character);
                     if let Err(why) = check_send_with(&body.inv, &send, playtime_h, ok, maybe_free) {
                         if why == "you don't carry that" || why == "that can't be traded" || why == "Floo Powder can't be traded" || why == "that offer is malformed" {
-                            crate::cheats::note(&who, crate::cheats::Check::TradeInvalid, why);
+                            crate::cheats::note(&who, crate::cheats::Check::TradeInvalid, &why);
                         }
-                        refuse(&mut tx, &post, why);
+                        refuse(&mut tx, &post, &why);
                         continue;
                     }
                     let to = send.to.trim().to_owned();
@@ -575,6 +595,10 @@ fn handle_requests(
                         continue;
                     }
                     let Some(p) = body.persisted.as_deref_mut() else { continue };
+                    if let Err(why) = cod_gate(m.cod, (p.playtime_s(t) / 3600.0) as f32) {
+                        refuse(&mut tx, &post, &why);
+                        continue;
+                    }
                     let pre = crate::persist::take_inventory_change_as(p, &body.inv, None);
                     if let Err(why) = open_parcel(&mut body.inv, &m) {
                         refuse(&mut tx, &post, why);
@@ -760,7 +784,7 @@ fn send_letter(body: &mut PostBodyItem, send: &MailSend, found: Option<Recipient
     let playtime_h = (p.playtime_s(t) / 3600.0) as f32;
     let free = crate::groups::post_free(p.character_id, to_id);
     if let Err(why) = check_send_with(&body.inv, send, playtime_h, |id| bound.allows(id, sw), free) {
-        return why.into();
+        return why;
     }
     let unix = now();
     let id = ids.mint();
@@ -910,16 +934,25 @@ mod tests {
         let inv = bag(40, &[("Spider_Fang", 5), (shared::inventory::FLOO_POWDER_ID, 3)]);
         assert!(check_send(&inv, &letter("Bea", &[("Spider_Fang", 2)], 10, 0), 10.0, ok).is_ok());
         // Floo Powder never travels by owl (owner decision §11.1 #10); the Stage A escape allows it.
-        assert_eq!(check_send(&inv, &letter("Bea", &[(shared::inventory::FLOO_POWDER_ID, 1)], 0, 0), 10.0, ok), Err("Floo Powder can't be traded"));
+        assert_eq!(check_send(&inv, &letter("Bea", &[(shared::inventory::FLOO_POWDER_ID, 1)], 0, 0), 10.0, ok), Err("Floo Powder can't be traded".into()));
         assert!(check_send(&inv, &letter("Bea", &[(shared::inventory::FLOO_POWDER_ID, 1)], 0, 0), 10.0, |id| bound.allows(id, Switches::OFF)).is_ok());
-        assert_eq!(check_send(&inv, &letter("Bea", &[], 5, 0), 1.0, ok), Err("new students can't send galleons by owl"));
-        assert_eq!(check_send(&inv, &letter("Bea", &[], 0, 5), 10.0, ok), Err("Cash on Delivery needs a parcel"));
-        assert_eq!(check_send(&inv, &letter("Bea", &[("Spider_Fang", 9)], 0, 0), 10.0, ok), Err("you don't carry that"));
-        assert_eq!(check_send(&inv, &letter("Bea", &[("Spider_Fang", 1)], 38, 0), 10.0, ok), Err("not enough galleons for that and the postage"));
+        // Anti-RMT: a fresh character can't post galleons, and is told when they unlock (goods go now).
+        assert_eq!(check_send(&inv, &letter("Bea", &[], 5, 0), 1.0, ok), Err(format!("galleons can be sent by owl after {} hours of play (1.0 h so far); goods can be sent now", GOLD_MIN_PLAYTIME_H.get())));
+        assert!(check_send(&inv, &letter("Bea", &[("Spider_Fang", 1)], 0, 0), 1.0, ok).is_ok(), "goods only: fine before the hours");
+        assert_eq!(check_send(&inv, &letter("Bea", &[], 0, 5), 10.0, ok), Err("Cash on Delivery needs a parcel".into()));
+        assert_eq!(check_send(&inv, &letter("Bea", &[("Spider_Fang", 9)], 0, 0), 10.0, ok), Err("you don't carry that".into()));
+        assert_eq!(check_send(&inv, &letter("Bea", &[("Spider_Fang", 1)], 38, 0), 10.0, ok), Err("not enough galleons for that and the postage".into()));
         let mut long = letter("Bea", &[], 0, 0);
         long.text = "x".repeat(MAIL_MAX_TEXT + 1);
-        assert_eq!(check_send(&inv, &long, 10.0, ok), Err("that letter is too long"));
-        assert_eq!(check_send(&inv, &letter("", &[], 0, 0), 10.0, ok), Err("to whom?"));
+        assert_eq!(check_send(&inv, &long, 10.0, ok), Err("that letter is too long".into()));
+        assert_eq!(check_send(&inv, &letter("", &[], 0, 0), 10.0, ok), Err("to whom?".into()));
+        // Paying Cash on Delivery is sending galleons: the same playtime rule on the recipient.
+        let need = GOLD_MIN_PLAYTIME_H.get();
+        if shared::social::env_on("OPENHL_COD_GOLD_GATE") {
+            assert_eq!(cod_gate(500, 0.5), Err(format!("Cash on Delivery is paid in galleons, which can be sent after {need} hours of play (0.5 h so far); send the letter back or collect it then")));
+        }
+        assert!(cod_gate(0, 0.5).is_ok(), "a parcel without COD: fine at once");
+        assert!(cod_gate(500, need).is_ok());
         // The parcel, the gold and the postage leave together, through the ledger.
         let mut inv = inv;
         let items = take_parcel(&mut inv, &letter("Bea", &[("Spider_Fang", 2)], 10, 0));

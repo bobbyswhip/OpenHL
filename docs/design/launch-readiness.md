@@ -39,7 +39,7 @@ only Basic Cast (`shared/src/school.rs:229`).
 | ~0:45 | First lesson (10 min): Knowledge, spells (Year 1: Lumos, Wingardium, Reparo, Protego, Stupefy, Levioso; Wiggenweld recipe) (`shared/src/school.rs:178-198`) | Lesson HUD | +20, +5 HP (`content.rs:77`) |
 | 1:00 | Floo chain (+3 Floo). Then "A Trip to Hogsmeade": on a game weekday the shops refuse ("Shouldn't you be at school?"). The quest still completes | Toast (`school/hogsmeade.rs:96`) | +40 |
 | 1:30 | "Wand at the Ready": 3 kills. Open-world PvP is live and grace lasts only 12 s after a respawn (`conduct.spawn_grace_s`) | – | +50 |
-| 2:00 | "Into the Depths": a dungeon chest. T1 purse 2–4 g, 2 dungeons' purses a day (`dungeon.purses_daily`). Gear sells only at gear shops. Hamlet vendors serve Years 1–2 on weekdays (the bar applies only in `hm_*` regions, `hogsmeade.rs:90`), but no hint says so | – | +60 |
+| 2:00 | "Into the Depths": a dungeon chest. T1 purse 1–3 g × 1.25 a chest, ≤ 20 g a day, 2 dungeons' purses a day (`dungeon.purses_daily`). Gear sells only at gear shops. Hamlet vendors serve Years 1–2 on weekdays (the bar applies only in `hm_*` regions, `hogsmeade.rs:90`), but no hint says so | – | +60 |
 | 2:30 | Daedalian Keys, "Settled In" title. The chain ends with ~390 g | – | +50 |
 | 3–6 | Repeat: lessons (~1.4/h averaged over weekdays and weekends), 3 dailies (15–35 g each), happenings (every 30 min for 10 min), allowance-ring gathering (1 a pick, 30 min regrow), Wiggenweld at a station, 6 Year 1 assignments (30 g each), side errands (~330 g at Year 1) | Journal Tasks tab; "What next?" economy lines (`quests/econ_hints.rs:97`) | ~90 g/h *(est.)* |
 | 6–10 | Same, plus a game weekend opens Hogsmeade for ~66 real min in every 5.6 h (weekend minus curfew): broom (Spintwitches 120 g), seeds, gear, commission deliveries | Market Day hint (`econ_hints.rs:151`) | – |
@@ -126,8 +126,8 @@ hoarding.
 | Assignments | 30 × Year each: Y1 6, Y2 4, Y3 2, Y4 1 (`content.rs:139`) | once per account |
 | Challenges | 20 × (tier+1) + Moonstone/by-product bundle (`quests.challenge_gold_per_tier`) | once |
 | Dailies / weeklies | 3 a day at 15–35 g; 2 a week at 80–120 g (`content.rs:252-270`) | gold once per account per period |
-| Happenings | incursion ~40 g | – |
-| Dungeon purse | T1 2–4 … T5 12–28 | 2 dungeons a day, once each per account |
+| Happenings | incursion goal 40 g × 0.25 = 10 g (`quests.incursion_goal_gold_share`) | 2 goals' gold a day per account (`quests.happening_goal_daily_max`; per character until 2026-12-01) |
+| Dungeon purse | every chest T1 1–3 … T5 6–12 × 1.25 (rc76; this table said Stage A's T1 2–4 … T5 12–28) | first cycle of 2 dungeons a day, ≤ 20 g a day per account (`dungeon.gold_daily_max`) |
 | NPC buy-back | 60 g full, then 10 %, ≤ 100 g a day | per account |
 | Commissions | 40 g × yesterday's active hours (min 2 h), hourly slices, ×1.5 real Saturday | ≤ max(25 %, 60 g) per account a day |
 | Poacher fence | 1.5 × Exchange median ≤ shop price | 300 g a day server-wide, 25 % per account |
@@ -212,7 +212,8 @@ by size:
   Depulso in Year 3; Bombarda in Year 5; Confringo in Year 7. Dungeon braziers need Incendio
   (`dungeon.brazier_hit_m`). *Unverified:* whether every dungeon has a Year 1-reachable chest for "Into the
   Depths". Walk one before launch.
-- **Exam wall:** sign-up is open only 10:00–10:30 game time on Saturday (`school.exam_start` /
+- **Exam wall** (since fixed: enrolment is 10:00–14:00, `school.exam_enrol_end` 1400, about 8 real minutes, and
+  "What next?" names the window; the text below is the audit's): sign-up is open only 10:00–10:30 game time on Saturday (`school.exam_start` /
   `exam_enrol_end`, checked at `school/exams.rs:105-108`). That is **1 real minute every 5.6 h**, standing in the
   Great Hall. No server-side reminder exists (grep finds no announcement; only the sync's exam line and the
   "Exam Season" quest waypoint). Miss it and wait 5.6 h. Fail and wait 7 real days and pay 250 × Year
@@ -279,7 +280,7 @@ by size:
 5. **Hide Room-only hints and help when the Room is closed:** beast, rent and generator lines
    (`quests/econ_hints.rs:106-128`); `/room`, `/decor`, `/loom` in `/help` (`plugins/mod.rs:118-121`). Why:
    dead ends at the top of "What next?". **S**
-6. **Widen the exam window.** Set `school.exam_enrol_end` to e.g. 1400 (8 real min; property only). Add a "What
+6. **Widen the exam window.** (Done: `school.exam_enrol_end` 1400.) Set `school.exam_enrol_end` to e.g. 1400 (8 real min; property only). Add a "What
    next?" line when the student is exam-ready and Saturday 10:00 is near (`quests/guide.rs:143`). Why: a
    1-minute window every 5.6 h is the main progression wall. **S**
 7. **Seed launch-week commissions.** Set `economy.commission_min_active_hours` to ~30 for week 1 (property

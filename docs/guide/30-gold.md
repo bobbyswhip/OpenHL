@@ -23,12 +23,13 @@
 | Professor assignments | 15 g × the assignment's Year | once |
 | Daily tasks | 9-21 g each, 3 a day | gold once per account per day |
 | Weekly tasks | 48-72 g each, 2 a week | gold once per account per week |
-| Challenges (HL's Field Guide challenges) | 20 g × (tier + 1), plus Moonstone and by-products | once per tier |
+| Challenges (HL's Field Guide challenges) | 20 g × (tier + 1), plus Moonstone and by-products | once per tier per account |
+| Collections | 25, 50, 75 and 100 g as each collection reaches a quarter, half, three quarters and all | once per account |
 | Commissions | see below | at least 60 g a day per account, more on a busy server |
-| Dungeon chests | T1 1-3 g … T5 6-12 g a chest (+25 % in Contested dungeons) | first visit of a dungeon each day, 2 dungeons a day, 20 g a day per account |
+| Dungeon chests | T1 1-3 g … T5 6-12 g a chest, +25 % (every dungeon is Contested) | your first run of a dungeon each day, in 2 dungeons a day; 20 g a day in all, per account |
 | Overland chests | HL's coin | once per account per chest |
 | Selling to shops | a quarter of the shop's price | 60 g a day at that rate, then a tenth; 100 g a day in all, per account |
-| Incursion goals | 10 g each | 2 paid a day |
+| Incursion goals | 10 g each | 2 paid a day per account |
 | Poacher fence | about 1.5 × an item's value | risky; a server-wide daily budget |
 | Night smuggler | about 1.4 × value, contraband only | risky; a server-wide daily budget |
 | Other players | whatever they pay | trade, Owl Post, the Exchange, Market stalls |
@@ -71,9 +72,11 @@ Hogsmeade's shopkeepers post orders every UTC day. You deliver at the shop with 
 | Gringotts Exchange: `/ex` | Gringotts' agent behind Honeydukes' counter | 1 % to list (min 1 g); 5 % tax on each sale |
 | Market stall: `/stall` | Hogsmeade Plaza, Market Day | 100 g licence once, 10 g rent each Market Day, Exchange tax |
 
-**Trade window.** Up to 8 stacks and gold each side. Both press Accept, the offers freeze for 3 seconds, then both Confirm. Moving 2 m away, being hit or leaving cancels it.
+**Trade window.** Up to 8 stacks and gold each side. Both press Accept and the offers freeze. Confirm opens 3 seconds later (the window counts down), so neither side can swap an offer at the last moment. Moving 2 m away, being hit or leaving cancels it.
 
-**Owl Post.** Up to 4 stacks, gold and a Cash on Delivery price per letter. Delivery takes 1 game hour (2 real minutes). Uncollected letters go back after 7 real days. A character needs 5 hours played to send gold.
+**Galleons need 5 hours of play.** A character can't offer gold in a trade, send it by owl or pay Cash on Delivery before 5 hours played. Goods can be traded from the start.
+
+**Owl Post.** Up to 4 stacks, gold and a Cash on Delivery price per letter. Delivery takes 1 game hour (2 real minutes). Uncollected letters go back after 7 real days.
 
 **Exchange.** An order book per item. Buy and sell orders match by price; your goods or gold wait in escrow. Results arrive by owl.
 

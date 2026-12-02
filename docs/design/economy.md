@@ -92,6 +92,7 @@ sim uses (since rc140 the sim's targets carry `economy.buyback_daily`'s share: 1
   Overland `Clothing_*` pools) is on HL's price scale, so it is divided like HL's prices; the purse
   bands are our numbers but were sized against HL's scale, so they take the same ÷ 5 (T1 2–4 …
   T5 12–28). With × 0.4 a 4-hour Cairn_Dungeon_8 (T3) day made 194 g/h against Year 3's 100.
+  (Superseded by rc76's smaller bands and daily dungeon gold cap: see §1.3's "As built".)
 - **A daily buy-back ceiling** `economy.buyback_daily_max` = 100 g (the 60 g at full price plus at
   most 40 g at 10 %). Without it, 10 % of a day of T3 gear was ~285 g: a faucet that grows with
   loot volume, which is what the cap exists to stop.
@@ -119,6 +120,14 @@ gates, so those two stay owner decisions. Setting the old value restores either 
 | Quest gold | Unchanged (it is the reliable baseline); since rc140 the daily, weekly and house tasks pay 0.6 of their hand-written gold (`quests.repeat_gold_scale` 0.6) and the one-time quests half since rc124 (`quests.one_time_gold_scale` 0.5). Challenge tiers with no gear reward pay 50 × (tier+1) g today → **20 × (tier+1)** plus a material bundle (Stage A built the gold; the bundle waits for Stage F's materials list) | `quests.challenge_gold_per_tier` (20) |
 | Happening goal 40 g | Unchanged |  |
 | Contested KO purse 10 %, cap 200 | Cap → **40** (the price scale) | `dungeon.pvp_drop_cap` |
+
+**As built (dungeon gold, rc76 + rc140; consistency pass 2026-12-01).** The Stage A purse above was replaced at
+launch: every dungeon chest, stash or cache, pays **T1 1–3, T2 2–5, T3 3–7, T4 4–9, T5 6–12 g** × the Contested
+1.25, with no cache multiplier (one extra roll for a cache); HL's Knuts always become one more roll of the band's
+materials. Gold comes only in an account's first cycle of a dungeon each UTC day, in at most 2 dungeons
+(`dungeon.purses_daily`), and at most **20 g a day per account** in all (`dungeon.gold_daily_max`, 40 before
+rc140), every dungeon, character and realm together. Later cycles pay goods. Source: `dungeon_loot.rs`
+`LootConfig::default`, `dungeon_world.rs` `chests`. The player guide (`docs/guide/30-gold.md`) states the same.
 
 ### 1.4 Sinks with lore
 
@@ -902,7 +911,8 @@ rows (`stageg:*`), the licence a school title.
   start and end as HL's happening toast to everyone online, with the lore line and what changed;
   joiners are told what's on. The happenings' own events and the full moon keep their own banners.
 - **Market Day** (§6.4): the Plaza's HL seat-filler rows (`HM_ThePlaza*`) × 1.5 on Saturdays (UTC)
-  (`population`). **Stalls** (`worldloop/stalls.rs`): licence 100 g (Year 3+, sink `licence`), pitch
+  (`population`). Since the integrity pass Market Day is the **game** Saturday (crowd, stalls, rent, the 2.5 %
+  tax); only the commission × 1.5 stays on the real UTC Saturday (§6.4). **Stalls** (`worldloop/stalls.rs`): licence 100 g (Year 3+, sink `licence`), pitch
   rent 10 g a Market Day (sink `stall_rent`) inside HL's `HM_ThePlaza` volume, up to 8 lines at fixed
   prices inside the Exchange's band, bought in person on HL's vendor screen (vendor id `stall:<name>`,
   client `/stall visit <name>`) or `/stall buy`; both inventories in one transaction, `stall` a

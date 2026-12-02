@@ -210,6 +210,11 @@ HL's chests roll HL's single-player tables. Ours (`dungeon_loot.rs`) tie to prog
   Horklump juice, Moonstone…), potions (Wound Cleaning, Edurus, Maxima, Felix) and gear, where a
   gear entry is an **HL loot category used as a pool** (`DUNG_General_Small/Medium/Large`, HL's own
   dungeon gear tiers) — the band decides which pools and how often, not HL's per-chest table.
+- **As built since the launch economy (rc76, rc140):** these were the first numbers. A chest now pays
+  T1 1–3 … T5 6–12 g × 1.25 (stash or cache alike; a cache gets one extra roll, not ×3 gold), only in an
+  account's first cycle of a dungeon each UTC day, in 2 dungeons, at most 20 g a day per account
+  (`dungeon.gold_daily_max`); stashes are per account a cycle, gear comes from each band's odds, and the
+  table is the `dungeon.loot` property. See economy.md §1.3 "As built".
 - **Configurable**: `<server state dir>/dungeon_loot.json` (written with the defaults on first run;
   `OPENHL_DUNGEON_LOOT` overrides the path): bands, pools, weights, gold, cache bonus, per-world
   band overrides, the reset time.

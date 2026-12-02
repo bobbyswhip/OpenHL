@@ -92,7 +92,7 @@
 - Puzzles gate the way: Revelio, Depulso, padlocks (Alohomora), braziers (Incendio), webs.
 - Chests refill; the dungeon resets 10 minutes after it empties.
 - Dungeons are Contested. Natural health regeneration still works inside.
-- Chests pay materials, potions and gear by tier. Gold only on your first visit of a dungeon each real day, in 2 dungeons a day, at most 20 g a day per account.
+- Chests pay materials, potions and gear by tier. Gold only on your first run of a dungeon each real day, in 2 dungeons a day, at most 20 g a day per account.
 - A first-come cache goes to whoever opens it; your study group shares it.
 - Logging out inside a dungeon brings you back inside next time.
 
@@ -104,7 +104,7 @@ A new happening starts every 30 real minutes and lasts 10.
 
 | Happening | What happens |
 |---|---|
-| Ashwinder Incursion, Goblin Raid, Spider Swarm, Poacher Sweep | every kill of that family counts toward a shared goal and gives your house a point; reaching it pays 10 g to everyone who joined |
+| Ashwinder Incursion, Goblin Raid, Spider Swarm, Poacher Sweep | every kill of that family counts toward a shared goal and gives your house a point; reaching it pays 10 g to everyone who joined (2 goals' gold a day per account) |
 | Duelling Club Hour | duel wins pay their house extra points |
 | Field Guide Hunt | Field Guide pages pay house points |
 | Poacher Raid | poachers camp by beast dens; the dens stop refilling until the camp is cleared |

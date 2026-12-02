@@ -45,7 +45,7 @@
 | `V` | Push-to-talk |
 | `Esc` | Close / menu |
 
-**With the timetable open:** `1`-`8` start a catch-up lesson for that class, `9` sits your exam (Saturday morning, Great Hall).
+**With the timetable open:** `1`-`8` start a catch-up lesson for that class, `9` sits your exam (Saturday 10:00-14:00 game time, Great Hall).
 
 **In a lesson:** `1`-`4` answer a quiz question or take a brewing step.
 

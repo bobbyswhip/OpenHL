@@ -18,9 +18,11 @@
 //! pieces) — the band decides which pools and how many rolls, not HL's per-chest table.
 //!
 //! rc76 (launch economy, `OPENHL_DUNGEON_GOODS=0` restores rc75): chests pay goods, not gold.
-//! Stashes pay no gold, HL's loot coin (`Knuts`) becomes one more roll of the band's materials, and
-//! caches pay a small purse that an account takes at most [`GOLD_DAILY_MAX`] of a day (every dungeon,
-//! character and realm). Gear comes from the band's [`GearOdds`]: a chance per chest, then a rarity
+//! HL's loot coin (`Knuts`) becomes one more roll of the band's materials, and every chest (stash or
+//! cache: `stash_gold` stays on, no cache multiplier) pays a small purse, T1 1-3 ... T5 6-12 × the
+//! Contested 1.25, only in an account's first cycle of a dungeon each UTC day, in at most
+//! [`PURSES_DAILY`] dungeons, and at most [`GOLD_DAILY_MAX`] a day in all (every dungeon, character and
+//! realm). Gear comes from the band's [`GearOdds`]: a chance per chest, then a rarity
 //! picked along a curve that falls as the piece's power (`Rarity::stat_pct`) rises, from HL's own
 //! dungeon gear pools (`RONE_Gear_<Slot>_<Rarity>`, the pools HL's `DUNG_General_*` roll from). Only
 //! T3+ boss caches and T4/T5 chests can hold Legendary gear; an account finds at most

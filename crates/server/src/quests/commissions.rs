@@ -7,7 +7,8 @@
 //! - **The budget**: [`BUDGET_PER_ACTIVE_HOUR`] galleons × yesterday's active player-hours (at least
 //!   [`MIN_ACTIVE_HOURS`]). The board is sized so its orders never promise more than the budget, and
 //!   a delivery is stored only if the day's paid total stays within it (`store::exchange::deliver`).
-//! - **Pay**: [`PAY_MUL`] × the scaled NPC price per unit (× [`MARKET_DAY_MUL`] on Saturdays, × the
+//! - **Pay**: [`PAY_MUL`] × the scaled NPC price per unit (× [`MARKET_DAY_MUL`] on the real UTC Saturday, not on
+//!   every game-week Market Day (`worldloop::market_day`), × the
 //!   event's own multiplier), plus a house point per [`HP_PER_UNITS`] units. Delivered at the shop
 //!   (`QuestAction::Deliver`, `/deliver`), partial deliveries welcome, first come; one account
 //!   delivers at most [`ACCOUNT_SHARE`] of an order (§9 alt farming).
@@ -76,7 +77,8 @@ pub mod tuning {
         /// A commission pays this × the scaled NPC price per unit.
         #[prop(min = 0.0, max = 10.0)]
         pub static COMMISSION_PAY_MUL: f32 = 1.2;
-        /// Commission pay × this on Market Day (Saturday, UTC; §6.4).
+        /// Commission pay × this on the real Saturday (UTC), the weekly "grand market"; the game-week Market Days in
+        /// between (every game Saturday) don't pay it (§6.4).
         #[prop(min = 1.0, max = 10.0)]
         pub static COMMISSION_MARKET_DAY_MUL: f32 = 1.5;
         /// The share of one commission a single account may deliver (§9 alt farming).

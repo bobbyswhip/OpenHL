@@ -8,7 +8,8 @@
 //!   × 1.25), and extra groups patrol out from HL's goblin camps and troll haunts. Both are read by
 //!   `enemies::spawners` ([`surge_count`], [`patrol_orders`]); when the event ends no volume wakes
 //!   surged again and the patrol groups are retired (a fight in progress finishes first).
-//! - **Market Day** (Saturday, UTC; `economy::exchange::market_day`): the Plaza's HL crowd rows
+//! - **Market Day** (the game Saturday, about every 5.6 real hours: [`market_day`]; `OPENHL_MARKET_DAY_GAME_WEEK=0`
+//!   the UTC Saturday, `economy::exchange::market_day`; the commission ×1.5 stays on the UTC Saturday): the Plaza's HL crowd rows
 //!   (`SeatFillerSchedule` `HM_ThePlaza*`) swell by [`MARKET_CROWD_MUL`] (`population`), and players
 //!   with a licence keep stalls there ([`stalls`]).
 //! - **Announcements**: every start and end goes to everyone online as HL's happening toast

@@ -433,7 +433,7 @@ fn run_bot_steps(
                     info!("bot school: trophy {} at ({:.2}, {:.2}, {:.2}){}", s.index + 1, s.pos.x, s.pos.y, s.pos.z, if s.done { " polished" } else { "" });
                 }
             }
-            // Sit the Year's exam (Saturday 10:00-10:30 in the Great Hall; the server checks).
+            // Sit the Year's exam (Saturday enrolment, 10:00-14:00 by default, in the Great Hall; the server checks).
             Some("exam") => {
                 out.write(SchoolInput(SchoolAction::SitExam));
             }

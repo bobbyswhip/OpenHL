@@ -273,8 +273,24 @@ pub fn goal_tally(character: i64) -> String {
 /// (`quests.happening_goal_daily_max`; 0: `rewards` as they are, nothing counted). A goal that pays gold is
 /// counted in today's book (saved with the account's day row, so a relog or restart keeps the count).
 pub fn settle_goal_rewards(daily: Option<&mut crate::economy::EconomyDaily>, store: Option<&crate::store::Store>, account: i64, character: i64, rewards: &[Reward], max: u32) -> Vec<Reward> {
+    settle_goal_rewards_with(daily, store, account, character, rewards, max, goal_gold_per_account())
+}
+
+/// Economy consistency pass (2026-12-01): the goal-gold cap counts per **account**, like every other daily gold
+/// cap (the guide: "extra characters don't earn more"); rc107 counted per character, so each alt took its own two
+/// goals a day. `OPENHL_HAPPENING_GOAL_PER_ACCOUNT=0`: per character again.
+pub fn goal_gold_per_account() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| shared::social::env_on("OPENHL_HAPPENING_GOAL_PER_ACCOUNT"))
+}
+
+/// The account's day-book tally of goal golds (every character together).
+pub const ACCOUNT_GOAL_TALLY: &str = "hgoal";
+
+/// [`settle_goal_rewards`] with the cap counted per account (`per_account`) or per character (rc107).
+pub fn settle_goal_rewards_with(daily: Option<&mut crate::economy::EconomyDaily>, store: Option<&crate::store::Store>, account: i64, character: i64, rewards: &[Reward], max: u32, per_account: bool) -> Vec<Reward> {
     let Some(d) = daily.filter(|_| max > 0) else { return rewards.to_vec() };
-    let tally = goal_tally(character);
+    let tally = if per_account { ACCOUNT_GOAL_TALLY.to_owned() } else { goal_tally(character) };
     let (out, gold) = capped_goal_rewards(rewards.to_vec(), d.tally(account, &tally), max);
     if gold {
         d.add_tally(store, account, &tally, 1);
@@ -605,11 +621,38 @@ mod tests {
         assert!(MarketEvent::DragonPox.commissions()[0].3 > 1.0, "Dragon Pox: the Wiggenweld commission pays x3");
     }
 
+    /// Economy consistency pass: the goal-gold cap is per account. After an account's two paid goals, another of its
+    /// characters gets the house points but no gold (rc107 paid each character its own two); another account and the
+    /// next day pay again. `OPENHL_HAPPENING_GOAL_PER_ACCOUNT=0` (`per_account` false) is rc107's count.
+    #[test]
+    fn goal_gold_cap_is_per_account() {
+        let gold = |r: &[Reward]| r.iter().map(|r| if let Reward::Gold(g) = r { *g } else { 0 }).sum::<u32>();
+        let base = goal_rewards();
+        let mut d = crate::economy::EconomyDaily::pinned(700);
+        let paid: Vec<u32> = [11, 11, 12].iter().map(|c| gold(&settle_goal_rewards_with(Some(&mut d), None, 1, *c, &base, 2, true))).collect();
+        assert_eq!(paid, [40, 40, 0], "an alt of the same account is not paid past the account's two");
+        assert!(settle_goal_rewards_with(Some(&mut d), None, 1, 12, &base, 2, true).iter().any(|r| matches!(r, Reward::HousePoints(_))), "the house points still pay");
+        assert_eq!(gold(&settle_goal_rewards_with(Some(&mut d), None, 2, 21, &base, 2, true)), 40, "another account is paid");
+        assert_eq!(d.tally(1, ACCOUNT_GOAL_TALLY), 2);
+        d.pinned_day = Some(701);
+        assert_eq!(gold(&settle_goal_rewards_with(Some(&mut d), None, 1, 12, &base, 2, true)), 40, "the next day pays again");
+        // The escape: rc107's per-character count.
+        let mut d = crate::economy::EconomyDaily::pinned(700);
+        let paid: Vec<u32> = [11, 11, 12].iter().map(|c| gold(&settle_goal_rewards_with(Some(&mut d), None, 1, *c, &base, 2, false))).collect();
+        assert_eq!(paid, [40, 40, 40]);
+        if goal_gold_per_account() {
+            let mut d = crate::economy::EconomyDaily::pinned(700);
+            let paid: Vec<u32> = [11, 11, 12].iter().map(|c| gold(&settle_goal_rewards(Some(&mut d), None, 1, *c, &base, 2))).collect();
+            assert_eq!(paid, [40, 40, 0], "the default counts per account");
+        }
+    }
+
     /// rc107: `quests.happening_goal_gold` (40) pays every goal at the default cap 0; with a cap of 2 a
     /// character's third goal of the day pays the house points but no gold, another character of the account
-    /// and the next day pay again, and a poacher raid (no gold) is never counted.
+    /// (per-character count, the escape) and the next day pay again, and a poacher raid (no gold) is never counted.
     #[test]
     fn goal_gold_daily_cap() {
+        let settle_goal_rewards = |d: Option<&mut crate::economy::EconomyDaily>, s: Option<&crate::store::Store>, a: i64, c: i64, r: &[Reward], m: u32| settle_goal_rewards_with(d, s, a, c, r, m, false);
         let gold = |r: &[Reward]| r.iter().map(|r| if let Reward::Gold(g) = r { *g } else { 0 }).sum::<u32>();
         let hp = |r: &[Reward]| r.iter().any(|r| matches!(r, Reward::HousePoints(_)));
         let base = goal_rewards();

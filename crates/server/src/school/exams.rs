@@ -1,6 +1,7 @@
 //! Exams and Year promotion (docs/design/progression.md §2.3, §8.1).
 //!
-//! - **When / where**: Saturdays, the Great Hall, enrolment 10:00-10:30 game time
+//! - **When / where**: Saturdays, the Great Hall, enrolment 10:00-14:00 game time (`school.exam_start`,
+//!   `school.exam_enrol_end`; rc76 widened it from 10:30)
 //!   (`SchoolAction::SitExam`); admin `/startexam <name> [force]` sits one here and now.
 //! - **Eligibility**: Knowledge ≥ `T(Year)` (400 … 1000) in all but two of the Year's core
 //!   subjects. A failed attempt can be retaken after a week, for 250 g × Year (a sink).
@@ -74,10 +75,12 @@ pub fn note(st: &Student, unix: i64) -> (bool, String) {
         Ok((attempt, fee)) => (
             true,
             format!(
-                "Year {} {}: ready{} — Saturdays 10:00, the Great Hall",
+                "Year {} {}: ready{} — Saturdays {}-{}, the Great Hall",
                 st.year,
                 exam_kind(st.year),
-                if attempt > 1 { format!(" (retake {attempt}, {fee} g)") } else { String::new() }
+                if attempt > 1 { format!(" (retake {attempt}, {fee} g)") } else { String::new() },
+                hhmm_label(EXAM_START.get()),
+                hhmm_label(EXAM_ENROL_END.get())
             ),
         ),
         Err(why) if st.year <= 7 && st.graduated_at.is_none() => (false, format!("Year {} {}: {why}", st.year, exam_kind(st.year))),
@@ -312,6 +315,9 @@ mod tests {
             st.subjects.insert((*s, 1), super::super::SubjRec { kp: 480, full: 6, total: 6 });
         }
         assert_eq!(eligibility(&st, now, false), Ok((1, 0)));
+        // The ready line names the whole enrolment window (rc76 widened it to 14:00; this line still said only 10:00).
+        assert_eq!(note(&st, now), (true, format!("Year 1 {}: ready — Saturdays {}-{}, the Great Hall", exam_kind(1), hhmm_label(EXAM_START.get()), hhmm_label(EXAM_ENROL_END.get()))));
+        assert_eq!((EXAM_START.default_value(), EXAM_ENROL_END.default_value()), (1000, 1400), "the guide says 10:00 to 14:00");
         let mut ledger = HouseLedger::default();
         st.exam_pending = Some((1, 0));
         let out = conclude(None, &mut ledger, &mut st, "t", 0.9, &[1.0, 0.8], now);

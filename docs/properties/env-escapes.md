@@ -3522,3 +3522,16 @@ Store migration 22 adds `accounts.openhl_sub` (unique where set) and `sessions.b
 | `auth.reject_banned` (property) | server | `true` | `false`: tickets with an OpenHL network ban are taken; `/status` and `/bans` show who. `/ban allow <name>` lets one player in while it is on. | same |
 | `auth.service_url` (property) | server | `shared::account::SERVICE_URL` | Where the ticket keys are fetched (`<url>/v1/keys`, cached 1 h; on an unknown `kid` at most once a minute). Empty: never fetched (only built-in and `auth.trust_key` keys). Restart. | `crates/server/src/auth/ticket.rs` `service_fetch`, `main.rs` `openhl_verifier` |
 | `auth.trust_key` (property) | server | `""` | Development only: one more ES256 key, as `directory-local.py --print-key` prints it. Restart. | `auth/ticket.rs` `parse_trust_key` |
+
+## Economy consistency pass (2026-12-01, server only, protocol unchanged, no store migration, no new property)
+
+Code, design docs and the player guide now agree on Market Day, dungeon gold and exam enrolment (docs only for
+those three). Two gold rules changed: the happening goal-gold cap counts per account, and paying Cash on Delivery
+follows the 5-hour galleon rule. The day book keeps the
+count as the tally `hgoal` on the account's day row (rc107 used `hgoal.<character>`; no migration, old keys lapse
+with their UTC day).
+
+| Variable | Side | Default | Effect when changed | Code |
+|---|---|---|---|---|
+| `OPENHL_COD_GOLD_GATE` | server | on | `0`: a character with fewer than `owlpost.gold_min_playtime_h` (5) hours played may pay Cash on Delivery (before: a fresh character could send any sum to anyone for one junk parcel, past the gate on galleons by owl and in the trade window). On: collecting a COD letter is refused with when galleons unlock; the letter waits or can be sent back. Test `sending_rules`. | `crates/server/src/owlpost.rs` (`cod_gate`, `Collect`) |
+| `OPENHL_HAPPENING_GOAL_PER_ACCOUNT` | server | on | `0`: `quests.happening_goal_daily_max` counts per character (rc107), so each character of an account takes its own two goals' gold a day. On: per account, every character together, like every other daily gold cap. Test `goal_gold_cap_is_per_account`. | `crates/server/src/quests/happenings.rs` (`goal_gold_per_account`, `settle_goal_rewards_with`) |

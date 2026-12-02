@@ -512,8 +512,8 @@ pay **no KP**. They pay house points and club titles, and Duelling Club hosts th
 - **Promotion requirement for Year N → N+1:**
   1. **Term Knowledge:** ≥ `T(N)` KP (table in §8.1) in **at least 6 of your 8** Year-N subjects.
      You can't skip a whole subject without consequence, but you can drop two you hate.
-  2. **End-of-year exam**, passed. Exams are held in the Great Hall, Saturdays 10:00 game time (one
-     session per game week, ≈ every 5.6 real hours), at most 40 minutes:
+  2. **End-of-year exam**, passed. Exams are held in the Great Hall on Saturdays, enrolment 10:00-14:00
+     game time (one enrolment window per game week, ≈ every 5.6 real hours), at most 40 minutes:
      - written: 20 questions from the year's pool across subjects;
      - **3 practicals**, from 3 of your subjects drawn by the server.
 
@@ -887,6 +887,12 @@ its own service (mega-servers.md §3).
   boss gear.
 
 ### 7.3 Faucets, sinks, and keeping inflation flat
+
+The table below is this document's first sketch. The economy as built is
+[`economy.md`](economy.md), and the player guide's "Making money" page lists every faucet and sink with
+its numbers. Where they differ, those win: there are no enemy galleon drops and no exam or House Cup
+purses; the buy-back cap is 100 g a day per account (not 500); Floo Powder is 6 g at J. Pippin's and 9 g
+at Arn's; dungeon gold is at most 20 g a day per account.
 
 | Faucets (galleons in) | Sinks (galleons out) |
 |---|---|
@@ -1325,7 +1331,8 @@ migration 4 adds `banked_xp`, `graduated_at`, `exams` and `pvp_results`. Protoco
   - Daily soft cap: 20 full wins, then 25 %.
   - Every win, rewarded or not, is a `pvp_results` row with its flags (`no-engagement`,
     `repeat`, `daily-cap`, `no-xp`) for the win-trading job.
-- **Exams** (`school/exams.rs`): Saturdays 10:00-10:30 game time, in the Great Hall. Players
+- **Exams** (`school/exams.rs`): Saturdays, enrolment 10:00-14:00 game time (`school.exam_start`,
+  `school.exam_enrol_end`; 10:30 until rc76), in the Great Hall. Players
   press key 9 with the timetable open (`SitExam`); the console has
   `/startexam <name> [force]`.
   - Eligibility: Knowledge ≥ `T(Year)` (400 … 1000) in all but two of the Year's core subjects.

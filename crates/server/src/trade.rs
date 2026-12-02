@@ -152,6 +152,11 @@ fn give(from: &mut Inventory, to: &mut Inventory, o: &Offer) {
     }
 }
 
+/// The refusal of a Confirm pressed `left` seconds before the freeze ends.
+pub fn settle_text(left: f32) -> String {
+    format!("confirm in {:.0} s: the offers stay frozen for {:.0} s after both accept, so both can check them", left.ceil().max(1.0), TRADE_FREEZE_S)
+}
+
 /// One open trade.
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -202,13 +207,16 @@ impl Session {
         self.locked_at.map_or(TRADE_FREEZE_S, |at| (TRADE_FREEZE_S - (t - at)).max(0.0))
     }
 
-    /// One side confirms; `Ok(true)` when both have (commit now).
-    pub fn confirm(&mut self, side: usize, t: f32) -> Result<bool, &'static str> {
+    /// One side confirms; `Ok(true)` when both have (commit now). Anti-scam: Confirm opens only after the
+    /// offers have stood frozen for `TRADE_FREEZE_S`, so both sides see the final offers before either can
+    /// commit to them; the refusal says how long is left.
+    pub fn confirm(&mut self, side: usize, t: f32) -> Result<bool, String> {
         if self.locked_at.is_none() {
-            return Err("both must accept first");
+            return Err("both must accept first".into());
         }
-        if self.freeze_left(t) > 0.0 {
-            return Err("wait for the offers to settle");
+        let left = self.freeze_left(t);
+        if left > 0.0 {
+            return Err(settle_text(left));
         }
         self.confirmed[side] = true;
         Ok(self.confirmed == [true; 2])
@@ -426,7 +434,7 @@ fn handle_requests(
                     match s.confirm(side, t) {
                         Ok(false) => broadcast(s, &players.as_readonly(), &mut out, t, ""),
                         Ok(true) => commit(&mut trades, &mut players, &mut out, id, store.as_deref(), ok, t),
-                        Err(why) => out.refuse(link, why, Some(s.sync(side, t, s.phase(), ""))),
+                        Err(why) => out.refuse(link, &why, Some(s.sync(side, t, s.phase(), ""))),
                     }
                 }
             }
@@ -788,13 +796,16 @@ mod tests {
         // A change resets both accepts.
         s.set_offer(1, offer(&[], 5)).unwrap();
         assert_eq!(s.accepted, [false; 2]);
-        assert_eq!(s.confirm(0, 2.0), Err("both must accept first"));
+        assert_eq!(s.confirm(0, 2.0), Err("both must accept first".into()));
         s.accept(0, 2.0).unwrap();
         s.accept(1, 2.5).unwrap();
         assert_eq!(s.phase(), TradePhase::Locked);
         assert_eq!(s.set_offer(1, offer(&[], 6)), Err("the offers are locked"));
-        assert_eq!(s.confirm(0, 4.0), Err("wait for the offers to settle"));
+        // Anti-scam freeze: a Confirm 1.5 s after the lock is refused, and the refusal says how long is left.
+        assert_eq!(s.confirm(0, 4.0), Err("confirm in 2 s: the offers stay frozen for 3 s after both accept, so both can check them".into()));
         assert!((s.freeze_left(4.0) - 1.5).abs() < 1e-4);
+        assert_eq!(settle_text(0.01), "confirm in 1 s: the offers stay frozen for 3 s after both accept, so both can check them", "never \"in 0 s\"");
+        assert_eq!(s.confirmed, [false; 2], "a refused Confirm doesn't count");
         assert_eq!(s.confirm(0, 5.6), Ok(false));
         assert_eq!(s.confirm(1, 5.7), Ok(true));
         let v = s.sync(1, 5.7, TradePhase::Done, "");
