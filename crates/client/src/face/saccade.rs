@@ -5,10 +5,10 @@
 //! 1. **HL's clip bones** ([`FaceHead::bones`], composed by the arbiter from `Hu_Facial_Idle` and the
 //!    expression clips' bone tracks, plus the pose-table jaw of a speaking line): the eyes' held
 //!    looks and glances, the lids following them, the jaw pair.
-//! 2. **Eye aim** ([`super::bones::eye_aim`]): a remote player looking at the camera (the same rule as
-//!    `lookat`: in front, fading out 4-9 m) lands BOTH eyes on it, each on its own line (so they
-//!    converge instead of staring parallel through the viewer), up to 30 deg past where the head and
-//!    the clip leave them. The eyes reach it at once (a saccade) while `lookat`'s head eases in over
+//! 2. **Eye aim** ([`super::bones::eye_aim`]): a remote player looking at someone (`lookat`'s
+//!    [`crate::lookat::PlayerGaze`]: the one it faces, a passer-by it glances at; never the camera)
+//!    lands BOTH eyes on them, each on its own line (so they converge instead of staring parallel),
+//!    up to 30 deg past where the head and the clip leave them. The eyes reach it at once (a saccade) while `lookat`'s head eases in over
 //!    0.25 s, so the eyes lead the head and counter-turn as it arrives, like HL's AimEyes.
 //! 3. **Micro-looks** (`DA_IdleAimEyes`): every `MinTimeBetweenMicroLook`..`Max` = 1-2 s a new gaze
 //!    offset, `CentralFocusWeight` 0.85 a tiny correction near centre; while aiming at someone the rest
@@ -107,21 +107,10 @@ fn find_bones(body: Entity, children: &Query<&Children>, names: &Query<&Name>) -
     out
 }
 
-/// What a remote player's eyes aim at: the camera, with `lookat`'s weight (in front, 4-9 m fade).
-fn player_target(body: &GlobalTransform, head: Vec3, cam: Vec3) -> Option<(Vec3, f32)> {
-    if !crate::lookat::enabled() {
-        return None;
-    }
-    let inv = body.affine().inverse();
-    let local = inv.transform_point3(cam) - inv.transform_point3(head);
-    crate::lookat::aim(local)?;
-    let w = crate::lookat::distance_gain(head.distance(cam));
-    (w > 0.0).then_some((cam, w))
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn saccades(
     time: Res<Time>,
+    player_gaze: Option<Res<crate::lookat::PlayerGaze>>,
     cams: Query<&GlobalTransform, With<Camera3d>>,
     heads: Query<(Entity, &GlobalTransform, &FaceHead)>,
     children: Query<&Children>,
@@ -165,13 +154,13 @@ pub fn saccades(
         let Some(bone_es) = rig.bones else { continue };
         let npc = npcs.get(head.body).ok();
         let Ok(body) = globals.get(head.body) else { continue };
-        // The look target: an NPC's own (turned toward by `npc_look_at`), the camera for a remote player.
+        // The look target: an NPC's own (turned toward by `npc_look_at`), a remote player's `lookat` pick.
         let target = if !near || !aim_on || head.local {
             None
         } else if let Some(look) = npc {
             look.target.filter(|t| t.distance(hp) < 30.0).map(|t| (t, look.weight.clamp(0.0, 1.0)))
         } else {
-            player_target(body, hp, cam)
+            player_gaze.as_ref().and_then(|g| g.0.get(&head.body).copied()).filter(|(t, _)| t.distance(hp) < 30.0).map(|(t, w)| (t, w.clamp(0.0, 1.0)))
         };
         let want_w = target.map_or(0.0, |t| t.1);
         rig.aim_w += (want_w - rig.aim_w) * ka;
@@ -355,15 +344,16 @@ mod tests {
         assert!(max <= GLANCE.length() + 1e-3, "never more than one offset: {max}");
     }
 
-    /// A remote player (not local, not an NPC) 2 m in front of the camera lands each eye on it: the
-    /// two gazes cross at the camera (vergence) instead of running parallel.
+    /// A remote player (not local, not an NPC) whose `lookat` target is someone 2 m in front lands
+    /// each eye on them: the two gazes cross there (vergence) instead of running parallel.
     #[test]
-    fn remote_eyes_converge_on_the_camera() {
+    fn remote_eyes_converge_on_their_target() {
         let mut app = app();
-        // The body faces -Z; the camera 2 m in front of it, 0.3 m to its left.
+        // The body faces -Z; the one it looks at 2 m in front of it, 0.3 m to its left.
         let cam = Vec3::new(-0.3, 1.6, -2.0);
-        app.world_mut().spawn((Camera3d::default(), GlobalTransform::from_translation(cam)));
+        app.world_mut().spawn((Camera3d::default(), GlobalTransform::from_translation(Vec3::new(1.0, 1.7, -3.0))));
         let (body, l, r) = rig(&mut app, ());
+        app.world_mut().insert_resource(crate::lookat::PlayerGaze([(body, (cam, 1.0))].into_iter().collect()));
         app.world_mut().spawn((GlobalTransform::from_translation(Vec3::new(0.0, 1.6, 0.0)), FaceHead::new(vec!["eye_blink_l".into()], None, body, false, 1)));
         for _ in 0..60 {
             app.update();
@@ -375,10 +365,30 @@ mod tests {
         for e in [l, r] {
             let (g, p) = gaze(e);
             let to = (cam - p).normalize();
-            assert!(g.angle_between(to) < 2.5f32.to_radians(), "eye looks at the camera (within the micro-look): {}", g.angle_between(to).to_degrees());
+            assert!(g.angle_between(to) < 2.5f32.to_radians(), "eye looks at its target (within the micro-look): {}", g.angle_between(to).to_degrees());
         }
         let ((gl, _), (gr, _)) = (gaze(l), gaze(r));
         assert!(gl.angle_between(gr) > 0.5f32.to_radians(), "the eyes converge, not parallel");
+    }
+
+    /// trailer6's stare: with nobody to look at, a remote player's eyes never land on the camera, even
+    /// one 2 m straight in front at eye height (they used to aim at it).
+    #[test]
+    fn remote_eyes_ignore_the_camera() {
+        let mut app = app();
+        let cam = Vec3::new(-1.0, 1.6, -2.0);
+        app.world_mut().spawn((Camera3d::default(), GlobalTransform::from_translation(cam)));
+        let (body, l, r) = rig(&mut app, ());
+        app.world_mut().init_resource::<crate::lookat::PlayerGaze>();
+        app.world_mut().spawn((GlobalTransform::from_translation(Vec3::new(0.0, 1.6, 0.0)), FaceHead::new(vec!["eye_blink_l".into()], None, body, false, 1)));
+        for _ in 0..60 {
+            app.update();
+            for e in [l, r] {
+                let t = app.world().get::<Transform>(e).unwrap();
+                let to = (cam - t.translation).normalize();
+                assert!((t.rotation * Vec3::Y).angle_between(to) > 12f32.to_radians(), "an eye turned to the camera");
+            }
+        }
     }
 
     /// An NPC rig's offsets go to `npc_look_at` (through `Gazes`), not onto its eye bones.

@@ -1382,7 +1382,8 @@ fn task_overlays(
     avatars: Query<(Entity, &RemoteAvatar)>,
     npcs: Query<(&Npc, Option<&Appearance>, &avian3d::prelude::Position, Option<&avian3d::prelude::Rotation>, Option<&avian3d::prelude::LinearVelocity>)>,
     bodies: Query<&avian3d::prelude::Position, Without<Npc>>,
-    local: Query<&GlobalTransform, With<crate::camera::LocalPlayer>>,
+    local: Query<(&GlobalTransform, Option<&InheritedVisibility>), With<crate::camera::LocalPlayer>>,
+    shown: Query<&InheritedVisibility>,
     children: Query<&Children>,
     sets: Query<(), With<AnimSet>>,
     mut overlays: Query<(&mut AnimOverlay, Option<&mut crate::anim::OverlayPhase>)>,
@@ -1399,12 +1400,15 @@ fn task_overlays(
     let t = clock.server.unwrap_or(now as f64);
     let on = shared::ambient::life_tuning::ENABLED.get();
     let eyes = Vec3::Y * (super::npc_life::STAND_EYES - FLOAT_HEIGHT);
-    // Every NPC body, and players' eyes (remote players' replicated bodies, the local player).
+    // Every NPC body, and players' eyes (remote players' replicated bodies, the local player), only
+    // those drawn: nobody glances at a hidden body (a filming or spectating player).
     let mut list: Vec<(Entity, super::npc_life::Body)> = vec![];
-    let mut players: Vec<Vec3> = local.iter().map(|g| g.translation() + eyes).collect();
+    let mut players: Vec<Vec3> = local.iter().filter(|(_, v)| v.is_none_or(|v| v.get())).map(|(g, _)| g.translation() + eyes).collect();
     for (av, a) in &avatars {
         let Ok((npc, look, pos, rot, vel)) = npcs.get(a.data) else {
-            if let Ok(p) = bodies.get(a.data) {
+            if let Ok(p) = bodies.get(a.data)
+                && shown.get(av).map_or(true, |v| v.get())
+            {
                 players.push(p.0 + eyes);
             }
             continue;

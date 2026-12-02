@@ -1533,12 +1533,25 @@ fn victim_info(kinds: &BodyKinds, e: Entity, hp: f32, caster_id: u64) -> VictimI
     VictimInfo { class, size, hp, caster_id, own_damage: None }
 }
 
-/// `spell`'s effect on this victim: HL's per-victim hold length, nothing on a body over the
+/// The largest body a spell lifts off the ground (Levioso's float): `XL` (troll, acromantula, the
+/// tomb protector boss) stays on its feet.
+const LIFT_SIZE_LIMIT: SizeClass = SizeClass::L;
+
+/// `spell`'s effect on this victim: HL's per-victim hold length, a daze instead of a float for a
+/// body too big to lift ([`LIFT_SIZE_LIMIT`]), nothing on a body over the
 /// spell's `SizeLimit` (Transformation on a troll), nothing from Imperius on a player
 /// (`BP_ImperiusSpell.bCanAffectPlayer` false).
 fn effect_on(spell: Spell, effect: Effect, vi: &VictimInfo) -> Effect {
     if vi.size > size_limit(spell) {
         return Effect::None;
+    }
+    // Too big to lift (a troll): HL has no levitated pose for these rigs, only `Trl_Rct_Dazed_*`.
+    // Lifted, the troll hung in the air playing its walk (trailer6, 2026-12-02); it is dazed where
+    // it stands instead, for the same hold.
+    if let Effect::Lift { secs, .. } = effect
+        && vi.size > LIFT_SIZE_LIMIT
+    {
+        return Effect::Stun { secs: cc_secs(spell, vi.class, secs) };
     }
     if matches!(effect, Effect::Imperius { .. }) && vi.class == VictimClass::Player {
         return Effect::None;
@@ -1844,8 +1857,10 @@ fn resolve_gated(
     if matches!(spell, Spell::Incendio | Spell::Confringo) && vi.class != VictimClass::Player && BURN_DPS.get() > 0.0 {
         st.burn_until = st.burn_until.max(tick + ticks(5.0));
     }
-    // A Control spell holds its target (the combo window; Levioso's float; Glacius' ice).
+    // A Control spell holds its target (the combo window; Levioso's float; Glacius' ice). Not a
+    // Levioso that could not lift its target: a Levioso hold is a float (`CombatState::lifted`).
     if category(spell) == SpellCategory::Control
+        && !(spell == Spell::Levioso && !matches!(effect, Effect::Lift { .. }))
         && let Effect::Lift { secs, .. } | Effect::Slow { secs } | Effect::Stun { secs } | Effect::Transform { secs } = effect
     {
         let keep_since = matches!(effect, Effect::Lift { .. }) && was_lifted && st.control_spell == spell as u8;
@@ -3125,6 +3140,27 @@ mod tests {
         let _ = hit_on(Spell::Levioso, VictimClass::Player, SizeClass::M, &mut st, at);
         let _ = hit_on(Spell::Expelliarmus, VictimClass::Player, SizeClass::M, &mut st, at);
         assert!(!st.lifted(1001));
+    }
+
+    /// trailer6's troll walked in the air: Levioso lifted it. A body too big to lift (`XL`) is dazed
+    /// on its feet for the creature hold instead: stunned, reacting to Levioso, never floating, and
+    /// no Levioso hold (that hold is the float).
+    #[test]
+    fn levioso_dazes_a_troll_on_the_ground() {
+        let at = Vec3::new(0.0, 1.0, -10.0);
+        let mut st = CombatState::default();
+        let (_, _, _, vel) = hit_on(Spell::Levioso, VictimClass::Creature, SizeClass::XL, &mut st, at);
+        assert!(!st.lifted(1001) && !st.has(Status::Levitated, 1001), "a troll never floats");
+        assert!(st.stunned(1001) && st.stunned(1000 + ticks(3.5) - 1) && !st.stunned(1000 + ticks(3.5)), "dazed for HL's creature hold");
+        assert_eq!(st.reacting_to(1001), Some(Spell::Levioso));
+        assert!(vel.0.y <= 0.0, "not pushed up");
+        // Juggling has nothing to keep up: a Basic Cast and a Force spell are plain hits.
+        let (_, combo, ..) = hit_on(Spell::Depulso, VictimClass::Creature, SizeClass::XL, &mut st, at);
+        assert!(combo.is_none());
+        // Large (a dugbog) still floats.
+        let mut st = CombatState::default();
+        let _ = hit_on(Spell::Levioso, VictimClass::Creature, SizeClass::L, &mut st, at);
+        assert!(st.lifted(1001));
     }
 
     /// HL Descendo on a grounded target pops it up (`UpwardVelocity` 10 m/s), then the shared

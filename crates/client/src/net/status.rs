@@ -222,6 +222,10 @@ pub fn status_hold(st: &CombatState, tick: u32) -> Option<&'static str> {
         "status_slammed|hit_descendo"
     } else if st.has(Status::KnockedBack, tick) && matches!(react, Some(Spell::Depulso | Spell::AncientThrow)) {
         "status_sent|hit_knockdown"
+    } else if react == Some(Spell::Levioso) && st.stunned(tick) {
+        // A Levioso that could not lift its target (a troll, server `combat::LIFT_SIZE_LIMIT`):
+        // dazed on its feet (HL `Trl_Rct_Dazed_*`).
+        "status_dazed"
     } else {
         return None;
     })
@@ -237,6 +241,7 @@ pub fn hold_end(from: &str) -> Option<&'static str> {
         "status_pulled" => "status_pulled_land",
         "status_slammed" => "status_slammed_end",
         "status_sent" => "status_sent_land|hit_splat",
+        "status_dazed" => "status_dazed_end",
         _ => return None,
     })
 }
@@ -344,6 +349,11 @@ mod tests {
         assert_eq!(status_hold(&dead, t + 1), Some("status_dead|ko"));
         assert_eq!(status_hold(&CombatState { ko_until: t + 300, ..default() }, t + 1), Some("ko"));
         assert_eq!(status_hold(&CombatState::default(), t), None);
+        // A troll hit by Levioso (too big to lift): dazed on its feet, then HL's dazed end.
+        let dazed = CombatState { stun_until: t + 210, react_spell: Spell::Levioso as u8, react_since: t, react_until: t + 210, ..default() };
+        assert_eq!(status_hold(&dazed, t + 1), Some("status_dazed"));
+        assert_eq!(status_hold(&dazed, t + 211), None);
+        assert_eq!(hold_end("status_dazed"), Some("status_dazed_end"));
     }
 
     #[test]

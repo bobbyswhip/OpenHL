@@ -23,6 +23,9 @@ AnimSetDef(
         (name: "hit_left", file: "Trl_Rct_Stumble_Rht_anm.glb", root_motion: StripAll),
         (name: "hit_right", file: "Trl_Rct_Stumble_Lft_anm.glb", root_motion: StripAll),
         (name: "death",  file: "Trl_Rct_KnckDn_Bck_anm.glb",     root_motion: StripAll),
+        // A Levioso it is too big to be lifted by (server `combat::LIFT_SIZE_LIMIT`): dazed on its feet.
+        (name: "dazed",  file: "Trl_Rct_Dazed_Loop_anm.glb",     looping: true, root_motion: StripAll),
+        (name: "dazed_end", file: "Trl_Rct_Dazed_End_anm.glb",   root_motion: StripAll),
     ],
     overlays: [
         (name: "attack0", clip: "swing",  body: Full, blend_in: 0.1, blend_out: 0.3),
@@ -35,6 +38,8 @@ AnimSetDef(
         (name: "hit_left", clip: "hit_left", body: Full, blend_in: 0.05, blend_out: 0.25),
         (name: "hit_right", clip: "hit_right", body: Full, blend_in: 0.05, blend_out: 0.25),
         (name: "ko",      clip: "death",  body: Full, blend_in: 0.1, blend_out: 0.4),
+        (name: "status_dazed", clip: "dazed", body: Full, blend_in: 0.2, blend_out: 0.3),
+        (name: "status_dazed_end", clip: "dazed_end", body: Full, blend_in: 0.1, blend_out: 0.3),
     ],
     initial: "Locomotion",
     states: [

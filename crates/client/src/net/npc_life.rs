@@ -407,25 +407,33 @@ fn talk_group(bodies: &[Body], group: &[usize], t: f64, out: &mut [Choice]) {
     }
 }
 
-/// The nearest player in front of `b` within `npclife.glance_m`, during `b`'s glance window.
-fn glance(b: &Body, players: &[Vec3], t: f64) -> Option<Vec3> {
+/// A glance at a passing player lasts at most this long (s), whatever `npclife.glance_share` of the
+/// cycle is: a longer look reads as a stare (trailer6, 2026-12-02).
+pub const GLANCE_MAX_S: f64 = 2.0;
+/// At most this many NPCs glance at the same player at once (the nearest): a whole crowd turning
+/// its heads to one passer-by is uncanny.
+pub const GLANCERS_PER_PLAYER: usize = 2;
+
+/// The nearest player in front of `b` within `npclife.glance_m` (its index in `players`), during
+/// `b`'s glance window.
+fn glance(b: &Body, players: &[Vec3], t: f64) -> Option<usize> {
     let reach = tune::GLANCE_M.get();
     if reach <= 0.0 {
         return None;
     }
     let eyes = b.eyes();
     let fwd = forward(b.yaw);
-    let p = players
+    let (i, _) = players
         .iter()
-        .copied()
-        .filter(|p| {
-            let d = (*p - eyes).with_y(0.0);
+        .enumerate()
+        .filter(|(_, p)| {
+            let d = (**p - eyes).with_y(0.0);
             d.length() < reach && d.length() > 0.3 && fwd.dot(d.normalize()) > -0.2
         })
-        .min_by(|a, b| a.distance_squared(eyes).total_cmp(&b.distance_squared(eyes)))?;
+        .min_by(|a, b| a.1.distance_squared(eyes).total_cmp(&b.1.distance_squared(eyes)))?;
     let c = tune::GLANCE_CYCLE_SECS.get();
     let (_, into, len) = cycle(t, mix(b.key, 0x61A), c, c * 1.4);
-    (into < len * tune::GLANCE_SHARE.get() as f64).then_some(p)
+    (into < (len * tune::GLANCE_SHARE.get() as f64).min(GLANCE_MAX_S)).then_some(i)
 }
 
 /// What every body does at shared-clock time `t` (seconds); `players` are players' eye points.
@@ -447,6 +455,9 @@ pub fn choose(bodies: &[Body], players: &[Vec3], t: f64) -> Vec<Choice> {
         talk_group(bodies, &group, t, &mut out);
         group.iter().for_each(|&i| done[i] = true);
     }
+    // Glances: (player, distance, body) for everyone free to look up, then only the nearest
+    // `GLANCERS_PER_PLAYER` per player do.
+    let mut glances: Vec<(usize, f32, usize)> = vec![];
     for (i, b) in bodies.iter().enumerate() {
         if !done[i] {
             out[i] = single(b, t);
@@ -455,7 +466,15 @@ pub fn choose(bodies: &[Body], players: &[Vec3], t: f64) -> Vec<Choice> {
             && b.kind != NpcKind::Ghost
             && let Some(p) = glance(b, players, t)
         {
-            out[i].look = Some(p);
+            glances.push((p, players[p].distance(b.eyes()), i));
+        }
+    }
+    glances.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let mut taken = (usize::MAX, 0);
+    for (p, _, i) in glances {
+        taken = if taken.0 == p { (p, taken.1 + 1) } else { (p, 1) };
+        if taken.1 <= GLANCERS_PER_PLAYER {
+            out[i].look = Some(players[p]);
             out[i].look_weight = 1.0;
         }
     }
@@ -711,6 +730,34 @@ mod tests {
         assert!(looks > 40 && looks < 300, "{looks}");
         let behind = Vec3::new(0.0, 1.6, 2.5);
         assert!((0..400).all(|k| choose(&b, &[behind], k as f64 * 0.5)[0].look.is_none()));
+    }
+
+    /// trailer6: a glance is brief (never more than `GLANCE_MAX_S` in a row), and a crowd standing
+    /// round one player never turns its heads to them all at once (at most `GLANCERS_PER_PLAYER`).
+    #[test]
+    fn glances_are_brief_and_never_a_whole_crowd() {
+        let player = Vec3::new(0.0, 1.6, 0.0);
+        // Ten browsers in a ring 2.5 m round the player, each facing them.
+        let ring: Vec<Body> = (0..10)
+            .map(|k| {
+                let a = k as f32 * std::f32::consts::TAU / 10.0;
+                let (x, z) = (2.5 * a.sin(), 2.5 * a.cos());
+                // Facing the centre: forward (-Z rotated by yaw) = -(x, z).
+                body(100 + k, x, z, x.atan2(z), NpcTask::Browse)
+            })
+            .collect();
+        let (mut longest, mut run, mut any) = (0.0f64, 0.0f64, false);
+        for s in 0..2400 {
+            let t = s as f64 * 0.05;
+            let c = choose(&ring, &[player], t);
+            let n = c.iter().filter(|c| c.look == Some(player)).count();
+            assert!(n <= GLANCERS_PER_PLAYER, "{n} glance at once at t {t}");
+            any |= n > 0;
+            run = if c[0].look == Some(player) { run + 0.05 } else { 0.0 };
+            longest = longest.max(run);
+        }
+        assert!(any, "someone glances now and then");
+        assert!(longest <= GLANCE_MAX_S + 0.1, "a {longest:.1} s look is a stare");
     }
 
     /// Round 2: a startled body plays one of HL's reaction clips from its start (stable per key);

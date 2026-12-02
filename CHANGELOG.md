@@ -36,6 +36,8 @@ topic tags) is described in `site/README.md`.
 
 ### Fixed
 
+- [npcs] Other players no longer stare into your camera. They look at the player they face in a trade, a talk or a duel, glance briefly at people passing by, and otherwise look where they walk. NPCs glance at a passing player for 2 seconds at most, and no more than two of them at once.
+- [combat] Levioso no longer lifts a troll into the air, where it kept walking. A troll, an acromantula or the tomb protector boss is too big to lift and is dazed on its feet instead.
 - [economy] `/deliver` away from every shop on the board says commissions go to the shop that posted them, instead of "Nothing you carry is wanted at this shop today".
 - [quests] Going up a Year during the day no longer adds extra daily tasks.
 - [travel] `/tp` to coordinates lands exactly there when the spot is free, and otherwise on the nearest free spot, never inside another player. A teleport that can't land tells the player why.
