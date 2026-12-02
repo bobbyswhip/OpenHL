@@ -1341,6 +1341,8 @@ pub struct Enemies {
     queued_alerts: Vec<(usize, Entity)>,
     /// `worldfx` egg sacs destroyed after this tick are still to hatch.
     eggsac_tick: u32,
+    /// Volumes with a body that is alert, engaged or fleeing, as of the last tick ([`Enemies::cleared_at`]).
+    fighting: std::collections::HashSet<usize>,
     /// Economy Stage G (`crate::worldloop`): the market events' patrol groups (tag, spawner), the
     /// signature of the orders they were placed for, and retired groups still finishing a fight.
     event_groups: Vec<(String, usize)>,
@@ -1420,13 +1422,14 @@ impl Enemies {
     }
 
     /// Every volume of `world_key` at `spot` (a final volume and its champion) is cleared, and no volume within
-    /// `room` metres of it is still fighting. A volume nobody woke does not count: it may sit behind a wall.
+    /// `room` metres of it has a body still fighting (alert, engaged or fleeing). An idle straggler, or a group
+    /// behind a wall that never noticed anyone, does not hold the cache shut.
     pub fn cleared_at(&self, world_key: &str, spot: Vec3, room: f32) -> bool {
         let here = |s: &&Spawner| matches!(&s.world, PlayerWorld::Dungeon(k) if k == world_key);
         let mut at = self.spawners.iter().filter(here).filter(|s| s.center.distance(spot) < 0.5).peekable();
         at.peek().is_some()
             && at.all(|s| matches!(s.state, SpawnState::Cleared { .. }))
-            && !self.spawners.iter().filter(here).any(|s| s.center.distance(spot) <= room && matches!(s.state, SpawnState::Active { .. }))
+            && !self.spawners.iter().enumerate().any(|(i, s)| here(&s) && s.center.distance(spot) <= room && matches!(s.state, SpawnState::Active { .. }) && self.fighting.contains(&i))
     }
 
     /// rc102 (`crate::worldboss`): a world boss's fight grew to `party` (latecomers): its health scale × `hp_k` (the
@@ -2032,6 +2035,7 @@ impl Plugin for EnemiesPlugin {
             spawners: volumes,
             max_enemies: cfg.max_enemies,
             next_id: 1,
+            fighting: default(),
             rng: 0x9E37_79B9_7F4A_7C15,
             stats: Stats::default(),
             summons: vec![],
@@ -2855,13 +2859,19 @@ pub(crate) fn spawners(
                         None => left.push(d),
                     }
                 }
-                let s = &mut en.spawners[i];
+                let Enemies { spawners, fighting: fight_set, .. } = &mut *en;
+                let s = &mut spawners[i];
                 if !left.is_empty() && ground_wait_over(now - since, streamed(wc.as_deref(), &s.world).map(|wc| wc.ground_ready(s.center))) {
                     warn!("spawner {} ({}): no ground in the volume after {:.0} s; {} not spawned", s.name, s.level, now - since, left.len());
                     left.clear();
                 }
                 s.pending = left;
                 let fighting = s.bodies.iter().any(|b| brains.get(*b).is_ok_and(|br| matches!(br.phase, Phase::Alert | Phase::Engage | Phase::Flee)));
+                if fighting {
+                    fight_set.insert(i);
+                } else {
+                    fight_set.remove(&i);
+                }
                 if s.bodies.is_empty() && s.pending.is_empty() {
                     if s.defeated > 0 {
                         s.state = SpawnState::Cleared { until: now + respawn };
@@ -5632,6 +5642,7 @@ mod ai_tests {
             spawners: vec![spawner],
             max_enemies: 10,
             next_id: 1,
+            fighting: default(),
             rng: 1,
             stats: Stats::default(),
             summons: vec![],
@@ -5727,8 +5738,10 @@ mod ai_tests {
         assert!(!en.cleared_at("d", spot, 25.0), "its champion still stands");
         en.spawners[2].state = SpawnState::Cleared { until: 100.0 };
         assert!(en.cleared_at("d", spot, 25.0) && !en.cleared_at("e", spot, 25.0));
-        // A group still fighting in the same room keeps the cache shut; one nobody woke does not.
+        // A group still fighting in the same room keeps the cache shut; an awake one that is idle does not.
         en.spawners[0].state = SpawnState::Active { since: 0.0, empty_since: None };
+        assert!(en.cleared_at("d", spot, 60.0), "awake but idle");
+        en.fighting.insert(0);
         assert!(en.cleared_at("d", spot, 25.0) && !en.cleared_at("d", spot, 60.0));
         en.spawners[0].state = SpawnState::Dormant;
         assert!(en.cleared_at("d", spot, 60.0));

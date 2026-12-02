@@ -225,7 +225,8 @@ HL's chests roll HL's single-player tables. Ours (`dungeon_loot.rs`) tie to prog
   out of reach. A dungeon with no boss now has one guardian's cache: the chest nearest its final spawn volume (the
   champion's volume, farthest from the arrival; however far the chest stands, and a boss with no chest in reach guards its nearest
   one the same way), a boss cache sealed until every
-  volume at that spot is cleared this cycle and no group within `dungeon.boss_cache_m` is still fighting
+  volume at that spot is cleared this cycle and no group within `dungeon.boss_cache_m` has a body still fighting (an idle
+  straggler does not hold it shut)
   (`dungeon.guardian_cache`). A boss or guardian cache holds a Felix Felicis
   with `dungeon.boss_felix_chance` (0.05), at most one a day per account (tally `dfelix`). A chest the many-chest
   share (`dungeon.run_chests`) and the purse rules leave empty holds one unit of its band's commonest material
