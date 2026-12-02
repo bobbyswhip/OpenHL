@@ -236,6 +236,59 @@ pub fn rebase_track(clip: &mut AnimationClip, bone: &str, to: Vec3, min_m: f32) 
     Some(shift)
 }
 
+/// Keeps `bone` on its spot: when its translation track wanders more than `min_m` from its first key
+/// across the two axes other than `up` (0 = x, 1 = y, 2 = z), each key loses the track's centred
+/// `window_s` average there (less the start), so the quick in-place sway stays and the travel goes.
+/// Returns the largest wander before. HL's ghost dance carries `Hips` 1.4 m around the floor with
+/// no root motion to strip: played in place, the body danced away from where the player stands.
+pub fn keep_track_in_place(clip: &mut AnimationClip, bone: &str, up: usize, window_s: f32, min_m: f32) -> Option<f32> {
+    let translation = animated_field!(Transform::translation);
+    let tid = translation.evaluator_id();
+    let curve = clip.curves_mut().get_mut(&bone_id(bone))?.iter_mut().find(|c| c.0.evaluator_id() == tid)?;
+    let d = curve.0.domain();
+    let (start, end) = (if d.has_finite_start() { d.start() } else { 0.0 }, if d.has_finite_end() { d.end() } else { 0.0 });
+    let n = (((end - start) * 60.0).ceil() as usize).max(1);
+    let keys: Vec<(f32, Vec3)> = (0..=n)
+        .filter_map(|i| {
+            let t = start + (end - start) * i as f32 / n as f32;
+            curve.0.sample_clamped(t).downcast::<Vec3>().ok().map(|v| (t, *v))
+        })
+        .collect();
+    let first = keys.first()?.1;
+    let flat = |v: Vec3| {
+        let mut v = v;
+        v[up] = 0.0;
+        v
+    };
+    let wander = keys.iter().map(|(_, v)| flat(*v - first).length()).fold(0.0, f32::max);
+    if wander <= min_m {
+        return None;
+    }
+    // Keys are evenly spaced: the window is `r` keys either side, its mean from running sums.
+    let r = ((window_s * 0.5) / ((end - start) / n as f32).max(1e-4)).round() as usize;
+    let mut sums = vec![Vec3::ZERO];
+    for (_, v) in &keys {
+        sums.push(*sums.last().unwrap() + *v);
+    }
+    let kept: Vec<(f32, Vec3)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, &(t, v))| {
+            let (a, b) = (i.saturating_sub(r), (i + r + 1).min(keys.len()));
+            let mean = (sums[b] - sums[a]) / (b - a) as f32;
+            (t, v - flat(mean - first))
+        })
+        .collect();
+    match AnimatableKeyframeCurve::new(kept) {
+        Ok(c) => *curve = VariableCurve::new(AnimatableCurve::new(animated_field!(Transform::translation), c)),
+        Err(e) => {
+            warn!("keep in place failed on {bone}: {e:?}");
+            return None;
+        }
+    }
+    Some(wander)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +314,35 @@ mod tests {
         standing.add_curve_to_target(bone_id("Hips"), AnimatableCurve::new(translation, AnimatableKeyframeCurve::new([(0.0, Vec3::new(0.0, 0.012, -0.983)), (1.0, Vec3::new(0.0, 0.012, -0.983))]).unwrap()));
         assert_eq!(rebase_track(&mut standing, "Hips", stance, 0.25), None);
         assert_eq!(rebase_track(&mut standing, "Spine1", stance, 0.25), None, "no track");
+    }
+
+    /// rc188 window check: the dance (HL's ghost dance) carried the body 1-1.5 m off the player's spot
+    /// on its `Hips` track. Kept in place, the travel goes but the sway and the vertical bob stay; the
+    /// bow, which barely leaves its spot, is left alone.
+    #[test]
+    fn keep_in_place_strips_the_travel_and_keeps_the_sway() {
+        let translation = animated_field!(Transform::translation);
+        let tid = translation.evaluator_id();
+        let pose = |t: f32| Vec3::new(0.12 * t + 0.08 * (std::f32::consts::TAU * t).sin(), 0.05 * t, -0.95 + 0.05 * (std::f32::consts::TAU * t).cos());
+        let mut dance = AnimationClip::default();
+        dance.add_curve_to_target(bone_id("Hips"), AnimatableCurve::new(translation.clone(), AnimatableKeyframeCurve::new((0..=360).map(|i| (i as f32 / 30.0, pose(i as f32 / 30.0)))).unwrap()));
+        let wander = keep_track_in_place(&mut dance, "Hips", 2, 1.0, 0.25).expect("kept in place");
+        assert!(wander > 1.4, "{wander}");
+        let curve = dance.curves_for_target(bone_id("Hips")).unwrap().iter().find(|c| c.0.evaluator_id() == tid).unwrap();
+        let (mut far, mut sway) = (0.0f32, 0.0f32);
+        for i in 0..=120 {
+            let t = i as f32 * 0.1;
+            let v = *curve.0.sample_clamped(t).downcast::<Vec3>().unwrap();
+            far = far.max(Vec2::new(v.x - pose(0.0).x, v.y - pose(0.0).y).length());
+            sway = sway.max((v.x - pose(0.0).x).abs());
+            assert!((v.z - pose(t).z).abs() < 1e-4, "the bob is kept at {t} s");
+        }
+        assert!(far < 0.15, "stays on its spot: {far}");
+        assert!(sway > 0.04, "the sway stays: {sway}");
+        let mut bow = AnimationClip::default();
+        bow.add_curve_to_target(bone_id("Hips"), AnimatableCurve::new(translation, AnimatableKeyframeCurve::new((0..=8).map(|i| (i as f32 / 3.0, Vec3::new(0.1 * (i as f32 / 8.0 * std::f32::consts::PI).sin(), 0.0, -0.95)))).unwrap()));
+        assert_eq!(keep_track_in_place(&mut bow, "Hips", 2, 1.0, 0.25), None);
+        assert_eq!(keep_track_in_place(&mut bow, "Spine1", 2, 1.0, 0.25), None, "no track");
     }
 
     /// Owner report (night duel): HL's `Knockdown_Bwd_Start` root rises 1.25 m, comes back to the

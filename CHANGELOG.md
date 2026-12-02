@@ -28,7 +28,8 @@ topic tags) is described in `site/README.md`.
 
 - [travel] `/tp` to coordinates lands exactly there when the spot is free, and otherwise on the nearest free spot, never inside another player. A teleport that can't land tells the player why.
 - The bow and dance emotes no longer lift the character into the air.
-- [gathering] Harvesting plays HL's pick-up animation, for the gatherer and for everyone nearby.
+- The dance emote stays on the spot instead of drifting a metre or more away from where the character really stands.
+- [gathering] Harvesting plays a pick animation, for the gatherer and for everyone nearby: the character bends down and picks the plant instead of swinging an arm at chest height.
 - Characters no longer turn their heads past what a neck can: a head looks at most 70° away from the body, however many face meshes the character has.
 - [combat] A character hit by a spell reacts the moment the spell reaches it on your screen (your own spells, and spells aimed at you), instead of up to a second later.
 - [combat] Hit reactions follow the side a spell came from, with HL's own hit and stumble animations from behind, left and right.

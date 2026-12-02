@@ -253,6 +253,9 @@ AnimSetDef(
         (name: "interact_chest",  file: "anim_Hu_BM_Loot_OpenChestW2hands_LF_anm.glb"),
         (name: "interact_pickup", file: "anim_Hu_BM_Loot_PickUp_anm.glb"),
         (name: "interact_lever",  file: "anim_Hu_BM_Loot_OpenObject_Open_anm.glb"),
+        // Gathering: HL's hamlet flower-picker bends down and picks with the free hand (the loot
+        // pick-up above is a standing hand flick that never reaches a plant).
+        (name: "interact_harvest", file: "anim_HUM_STN_STND_FS_FlowerPick_Tr_Base2Pick_anm.glb"),
         // A seated player's idle (held once `sit_enter` has played): HL's plain bench idle.
         (name: "sit_player_idle", file: "anim_HU_STN_SIT_Bench_Idle_ANM.glb", looping: true),
     ],
@@ -385,6 +388,8 @@ AnimSetDef(
         (name: "interact_chest",  clip: "interact_chest",  body: Full, blend_in: 0.15, blend_out: 0.3),
         (name: "interact_pickup", clip: "interact_pickup", body: Full, blend_in: 0.12, blend_out: 0.3),
         (name: "interact_lever",  clip: "interact_lever",  body: Full, blend_in: 0.15, blend_out: 0.3),
+        // The pick itself: from standing (0.8 s) down to the plant and back up (3.5 s).
+        (name: "interact_harvest", clip: "interact_harvest", body: Full, speed: 1.2, blend_in: 0.15, blend_out: 0.3, start: 0.8, end: Some(3.5)),
         // Held while a player sits (crate::social::sit_holds), over the SitLoop state.
         (name: "sit_player_idle", clip: "sit_player_idle", body: Full, blend_in: 0.5, blend_out: 0.3),
     ],

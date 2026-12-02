@@ -103,13 +103,14 @@ impl Plugin for SocialClientPlugin {
     }
 }
 
-/// HL's clip for a gathering reply: the loot pick-up for a harvest the server granted (the server
-/// relays the same clip to everyone else, `server::social::relay_gather`).
+/// The clip for a gathering reply: the bend-down pick for a harvest the server granted (the server
+/// relays the same clip to everyone else, `server::social::relay_gather`). Not HL's loot pick-up:
+/// that is a standing hand flick that never reaches the plant.
 fn gather_clip(r: &shared::gathering::GatherResult) -> Option<Interact> {
-    (r.ok && r.action == "harvest").then_some(Interact::Pickup)
+    (r.ok && r.action == "harvest").then_some(Interact::Harvest)
 }
 
-/// Our granted harvests play the pick-up on our body (on foot, not seated, as the server's relay).
+/// Our granted harvests play the pick on our body (on foot, not seated, as the server's relay).
 fn gather_clips(
     mut commands: Commands,
     sw: Res<SocialSwitches>,
@@ -490,12 +491,12 @@ mod tests {
         assert_eq!(clip_for(InteractKind::Door, false), None);
     }
 
-    /// Trailer shoot: gathering played nothing. A granted harvest plays HL's pick-up; a refusal or
-    /// another gathering reply does not.
+    /// Trailer shoot: gathering played nothing. A granted harvest plays the bend-down pick (rc188: not
+    /// the standing loot flick); a refusal or another gathering reply does not.
     #[test]
     fn granted_harvest_plays_the_pick_up() {
         let r = |ok: bool, action: &str| shared::gathering::GatherResult { ok, action: action.into(), ..default() };
-        assert_eq!(gather_clip(&r(true, "harvest")), Some(Interact::Pickup));
+        assert_eq!(gather_clip(&r(true, "harvest")), Some(Interact::Harvest));
         assert_eq!(gather_clip(&r(false, "harvest")), None);
         assert_eq!(gather_clip(&r(true, "brew")), None);
     }

@@ -221,15 +221,14 @@ fn handle_requests(
     }
 }
 
-/// A successful harvest of a resource node plays HL's loot pick-up on the gatherer for everyone else
-/// (`Interact::Pickup`, `Hu_BM_Loot_PickUp`: the clip of HL's own `ABL_Loot_Pickup`, which picks up
-/// collectibles and plants alike); the gatherer's own client plays it from its `GatherResult`. Only on
-/// foot and standing: a pick from a broom or a seat keeps that pose. Returns whether it was relayed.
+/// A successful harvest of a resource node plays the bend-down pick on the gatherer for everyone else
+/// (`Interact::Harvest`); the gatherer's own client plays it from its `GatherResult`. Only on foot and
+/// standing: a pick from a broom or a seat keeps that pose. Returns whether it was relayed.
 pub fn relay_gather(sw: Option<&SocialSwitches>, social: &mut Social, loco: &Locomotion, seated: bool) -> bool {
     if !sw.is_none_or(|s| s.interact) || seated || loco.mode != MoveMode::Ground {
         return false;
     }
-    social.act = shared::social::Interact::Pickup as u8;
+    social.act = shared::social::Interact::Harvest as u8;
     social.act_seq = social.act_seq.wrapping_add(1);
     true
 }
@@ -342,15 +341,15 @@ mod tests {
     }
 
     /// Trailer shoot: gathering played no clip for anyone. A harvest now bumps the gatherer's
-    /// replicated interaction (HL's pick-up), so every other client plays it once; not from a broom
-    /// or a seat, and not with interaction clips off.
+    /// replicated interaction (the bend-down harvest pick), so every other client plays it once; not
+    /// from a broom or a seat, and not with interaction clips off.
     #[test]
     fn a_harvest_is_relayed_as_a_pick_up() {
         let mut s = Social::default();
         let on_foot = Locomotion::default();
         assert_eq!(on_foot.mode, MoveMode::Ground);
         assert!(relay_gather(None, &mut s, &on_foot, false));
-        assert_eq!((s.act, s.act_seq), (shared::social::Interact::Pickup as u8, 1));
+        assert_eq!((s.act, s.act_seq), (shared::social::Interact::Harvest as u8, 1));
         assert!(relay_gather(Some(&SocialSwitches { emotes: true, sit: true, interact: true }), &mut s, &on_foot, false));
         assert_eq!(s.act_seq, 2, "each harvest plays it again");
         let riding = Locomotion { mode: MoveMode::Broom, ..default() };

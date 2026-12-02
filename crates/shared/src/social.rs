@@ -1,5 +1,6 @@
 //! Player social actions (gaps-npc-anim #7, gaps-interact-spells-audio #22): emotes, sitting on
-//! HL's seat stations, and the interaction clips other players see (chest, pick-up, lever, door).
+//! HL's seat stations, and the interaction clips other players see (chest, pick-up, harvest, lever,
+//! door).
 //!
 //! Every clip is one of HL's own, played as a `assets/animsets/biped.ron` overlay (`emote_*`,
 //! `interact_*`) or, for sitting, the existing `SitEnter` / `SitLoop` / `SitExit` states driven by
@@ -57,17 +58,20 @@ pub fn emote(id: u8) -> Option<&'static EmoteDef> {
 pub enum Interact {
     /// `Hu_BM_Loot_OpenChestW2hands_LF`.
     Chest = 1,
-    /// `Hu_BM_Loot_PickUp` (collectibles; gathering, relayed by the server on a granted harvest).
+    /// `Hu_BM_Loot_PickUp` (collectibles: a standing hand flick, no bend).
     Pickup = 2,
     /// `Hu_BM_Loot_OpenObject_Open` (Merlin trial pulleys, levers, switches).
     Lever = 3,
     /// `Hu_Door_Push_Open_Lft` / `_Rht`.
     DoorLeft = 4,
     DoorRight = 5,
+    /// `HUM_STN_STND_FS_FlowerPick_Tr_Base2Pick` (gathering: bend down and pick the plant; relayed
+    /// by the server on a granted harvest).
+    Harvest = 6,
 }
 
 impl Interact {
-    pub const ALL: [Interact; 5] = [Interact::Chest, Interact::Pickup, Interact::Lever, Interact::DoorLeft, Interact::DoorRight];
+    pub const ALL: [Interact; 6] = [Interact::Chest, Interact::Pickup, Interact::Lever, Interact::DoorLeft, Interact::DoorRight, Interact::Harvest];
 
     pub fn from_u8(v: u8) -> Option<Self> {
         Self::ALL.into_iter().find(|i| *i as u8 == v)
@@ -81,6 +85,7 @@ impl Interact {
             Interact::Lever => "interact_lever",
             Interact::DoorLeft => "door_push_l",
             Interact::DoorRight => "door_push_r",
+            Interact::Harvest => "interact_harvest",
         }
     }
 }

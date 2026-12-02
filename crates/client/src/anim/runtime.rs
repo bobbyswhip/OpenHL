@@ -736,26 +736,36 @@ fn strip_set_glbs(mut lib: ResMut<AnimLibrary>, mut gltfs: ResMut<Assets<Gltf>>)
 #[derive(Default)]
 struct Processed(HashMap<AssetId<AnimationClip>, retarget::RootTravel>, std::collections::HashSet<AssetId<AnimationClip>>);
 
-/// An emote clip whose trunk starts further than this from the idle stance's is re-based onto it.
+/// An emote clip whose trunk starts further than this from the idle stance's is re-based onto it;
+/// one whose trunk wanders further than this across the floor is kept in place.
 const EMOTE_TRUNK_REBASE_M: f32 = 0.25;
+/// The window (s) an emote's trunk travel is averaged over when it is kept in place: sway quicker
+/// than this stays (HL's ghost dance keeps ~0.1 m of it).
+const EMOTE_SWAY_WINDOW_S: f32 = 1.0;
 
 /// Every emote (`emote_*` overlay) starts from the set's standing trunk: its pelvis track is shifted
 /// onto the `idle` clip's first pose when it starts more than [`EMOTE_TRUNK_REBASE_M`] away
 /// ([`retarget::rebase_track`]). An emote is played standing on the ground, so a trunk far from the
 /// stance is the source rig's, not the motion: HL's ghost bow and dance hover 0.94 m up, which lifted
-/// the player off the ground (trailer shoot). Each clip asset is re-based once (`done`).
+/// the player off the ground (trailer shoot). An emote also stays on the player's spot: a pelvis that
+/// travels across the floor loses the travel and keeps its sway ([`retarget::keep_track_in_place`];
+/// the ghost dance wandered 1.4 m, rc188). Each clip asset is processed once (`done`).
 fn rebase_emote_trunks(set: &str, d: &super::def::AnimSetDef, handles: &[Handle<AnimationClip>], clips: &mut Assets<AnimationClip>, done: &mut std::collections::HashSet<AssetId<AnimationClip>>) {
     let Some(idle) = d.clips.iter().position(|c| c.name == "idle") else { return };
     let Some((bone, stance)) = clips.get(&handles[idle]).and_then(|c| retarget::PELVIS_BONES.iter().find_map(|b| retarget::track_start(c, b).map(|v| (*b, v)))) else { return };
+    // The standing pelvis sits straight above the root: its largest axis is up.
+    let up = (0..3).max_by(|a, b| stance[*a].abs().total_cmp(&stance[*b].abs())).unwrap_or(1);
     for o in d.overlays.iter().filter(|o| o.name.starts_with("emote_")) {
         let Some(h) = d.clips.iter().position(|c| c.name == o.clip).map(|i| &handles[i]) else { continue };
         if !done.insert(h.id()) {
             continue;
         }
-        if let Some(mut clip) = clips.get_mut(h)
-            && let Some(shift) = retarget::rebase_track(&mut clip, bone, stance, EMOTE_TRUNK_REBASE_M)
-        {
+        let Some(mut clip) = clips.get_mut(h) else { continue };
+        if let Some(shift) = retarget::rebase_track(&mut clip, bone, stance, EMOTE_TRUNK_REBASE_M) {
             info!("animset {set}: emote clip {} re-based onto the idle stance ({bone} shifted {shift:.2?} m)", o.clip);
+        }
+        if let Some(wander) = retarget::keep_track_in_place(&mut clip, bone, up, EMOTE_SWAY_WINDOW_S, EMOTE_TRUNK_REBASE_M) {
+            info!("animset {set}: emote clip {} kept in place ({bone} wandered {wander:.2} m)", o.clip);
         }
     }
 }
