@@ -1,7 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/ttslab", "crates/plugin-host", "crates/installer", "crates/packs"]
-exclude = ["plugins"]
+members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/plugin-host", "crates/installer", "crates/packs"]
+# crates/ttslab is a dev-only prototype with its own lockfile: its ML dependencies stay out of the game's lockfile.
+exclude = ["plugins", "crates/ttslab"]
 
 [workspace.package]
 version = "1.0.0"
@@ -91,6 +92,13 @@ gpu-allocator = { path = "vendor/gpu-allocator" }
 # - lightyear_netcode: a packet prefix with sequence length 9..15 sliced past an 8-byte array (a
 #   panic from one unauthenticated 32-byte packet); kinds 8..15 overflowed a shift (packet.rs).
 # Remove when upgrading lightyear to a release that fixes all three (0.31.0 does not).
+# bevy_image 0.19.1 with ruzstd 0.8 -> 0.9.1 (RUSTSEC-2026-0344: a tiny zstd input could exhaust memory when a
+# zstd-compressed KTX2 texture is decoded). Only vendor/bevy_image/Cargo.toml differs. Remove when upgrading Bevy.
+bevy_image = { path = "vendor/bevy_image" }
+# aeronet_steam 0.21.0 with steamworks 0.12.2 -> 0.13.1 (RUSTSEC-2026-0121). lightyear lists it as an optional
+# dependency; OpenHL never enables its steam feature, so this crate is not compiled and was NOT built against
+# 0.13.1. Only vendor/aeronet_steam/Cargo.toml differs. Remove when upgrading lightyear.
+aeronet_steam = { path = "vendor/aeronet_steam" }
 lightyear_transport = { path = "vendor/lightyear_transport" }
 lightyear_serde = { path = "vendor/lightyear_serde" }
 lightyear_netcode = { path = "vendor/lightyear_netcode" }

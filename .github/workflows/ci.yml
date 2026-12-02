@@ -62,20 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: taiki-e/install-action@cargo-audit
-      # Accepted advisories, reviewed for 1.0:
-      #   RUSTSEC-2026-0121           steamworks: in the lockfile, never compiled (no steam feature)
-      #   RUSTSEC-2026-0344           ruzstd via bevy_image: decodes only local KTX2 files, no fix within bevy 0.19
-      #   RUSTSEC-2026-0367..0548     zip 2.x/8.x: only in crates/ttslab (dev prototype, not shipped)
       - name: cargo audit
-        run: >
-          cargo audit
-          --ignore RUSTSEC-2026-0121
-          --ignore RUSTSEC-2026-0344
-          --ignore RUSTSEC-2026-0367
-          --ignore RUSTSEC-2026-0368
-          --ignore RUSTSEC-2026-0369
-          --ignore RUSTSEC-2026-0429
-          --ignore RUSTSEC-2026-0545
-          --ignore RUSTSEC-2026-0546
-          --ignore RUSTSEC-2026-0547
-          --ignore RUSTSEC-2026-0548
+        run: cargo audit
+      - name: cargo audit (crates/ttslab, its own lockfile)
+        run: cargo audit --file crates/ttslab/Cargo.lock
