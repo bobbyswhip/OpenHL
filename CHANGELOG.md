@@ -14,6 +14,7 @@ topic tags) is described in `site/README.md`.
 
 - [installer] Update available: when a newer OpenHL is out, the main menu says so with one Update button that closes the launcher, updates and starts OpenHL again (Later hides it until the next start). The launcher checks at most every 6 hours, never offers an older version, and a copy without OpenHL-Setup.exe beside it downloads the release's setup and checks it against the release's SHA-256 first.
 - [fixes] Error reports: when the game, the launcher or the installer runs into a bug, OpenHL asks whether to send the error log to the OpenHL team (Send or Don't send, with Don't ask again). Nothing is sent without a yes; the log is scrubbed like `make-report.cmd`; one problem is sent at most once a day. Settings > Account > Error reports: Ask, Always send or Never.
+- [servers] Restart countdown: `/restart` and `/quit` on the server console count down 60 seconds while players are online. Everyone sees the time left in chat and as a notice, and is saved when the server stops. `/restart 300` picks the time, `/restart now` skips it, `/cancel` calls it off (`server.restart_countdown_s`).
 
 ### Fixed
 

@@ -243,7 +243,7 @@ const USAGE: &str = "usage: openhl-server [options]
   --radius     world collision radius around players, m (default 60)
   --nav-probe <x,y,z>x,y,z>  log a navigation probe between two points
 console: /status | /cheats [reset] | /list | /tp <name> <x> <y> <z> | /tp <name> <other|start> | /kick <name> [reason] | /say <text>
-         /quit [message] | /restart [message]   (players are told first, then disconnected)
+         /quit [seconds|now] [message] | /restart [seconds|now] [message] | /cancel   (a 60 s countdown while players are online)
          /time [<day>] [HH:MM] | /timescale <x> | /npcs | /enemies | /spawn <EnemyID> [n] [player]
          /save | /backup | /give <name> <item> [qty] | /gold <name> <+-amount>
          /resetpassword <account>   (a temporary password for a locked-out player; ends their sessions)
@@ -1662,6 +1662,12 @@ pub mod server_tuning {
         /// shutdown backup) and exits with code 75 so its host can stop the machine. 0: never.
         #[prop(unit = "s", min = 0.0)]
         pub static IDLE_EXIT_S: f32 = 0.0;
+        /// `/restart` and `/quit` from the console count down this long while players are online:
+        /// everyone is told how long is left (chat and a toast), then saved and disconnected.
+        /// `/restart <seconds>` picks another time, `/restart now` skips it, `/cancel` calls it off.
+        /// 0: no countdown.
+        #[prop(unit = "s", min = 0.0, max = 3600.0)]
+        pub static RESTART_COUNTDOWN_S: f32 = 60.0;
         /// Where this server is: an ISO 3166-1 alpha-2 country code in capitals (`GB`, `US`, `DE`).
         /// `/v1/health` reports it as `country` and the launcher's server list shows its flag.
         /// Empty (or anything but two capital letters): not reported.
@@ -2662,7 +2668,17 @@ fn console(
             }
             // Every client is told first (shutdown.rs), then unlinked, then the server exits.
             // `/restart` only changes what players read ("restarting"): relaunching is up to the host.
-            "/quit" | "/restart" => shutdown.request(shutdown::console_request(cmd == "/restart", &rest), AppExit::Success),
+            // With players online it counts down first (`server.restart_countdown_s`, `/cancel`).
+            "/quit" | "/restart" => {
+                let (secs, notice) = shutdown::console_schedule(cmd == "/restart", &rest, !links.is_empty());
+                if shutdown.counting() {
+                    println!("a countdown is already running (/cancel calls it off)");
+                } else if secs > 0.0 {
+                    println!("{} in {}: /cancel calls it off", if cmd == "/restart" { "restarting" } else { "shutting down" }, shutdown::span(secs as u32));
+                }
+                shutdown.schedule(notice, AppExit::Success, secs);
+            }
+            "/cancel" => println!("{}", if shutdown.cancel() { "countdown called off" } else { "no countdown is running" }),
             // The game clock (clock.rs: NPC schedules + everyone's day/night).
             "/time" | "/timescale" => clock_cmds.0.push(line.trim_start_matches('\u{feff}').to_owned()),
             // M02: the season calendar (seasons.rs).
@@ -2736,7 +2752,7 @@ fn console(
                     c.0.push(line.trim_start_matches('\u{feff}').to_owned());
                 }
             }
-            _ => println!("commands: /list | /tp <name> <x> <y> <z> | /tp <name> <other|start> | /kick <name> [reason] | /say <text> | /quit [message] | /restart [message] | /event ... | /prop ..."),
+            _ => println!("commands: /list | /tp <name> <x> <y> <z> | /tp <name> <other|start> | /kick <name> [reason] | /say <text> | /quit [seconds|now] [message] | /cancel | /restart [seconds|now] [message] | /event ... | /prop ..."),
         }
     }
 }

@@ -6,6 +6,12 @@
 //! once instead of a timeout), then exits. Saving (`persist::flush_on_exit`) and the plugins'
 //! `server-stopping` (`plugins::stopping`) still run on the `AppExit`, as before.
 //!
+//! **Countdown** (`server.restart_countdown_s`, 60 s): `/restart` and `/quit` from the console first
+//! count down while players are online, like an MMO's update timer. Everyone reads how long is left
+//! in chat and as a toast (at the start, then at 5 min, 2 min, 60, 30, 10 and 5..1 s), can finish what
+//! they are doing, and is saved when the server stops. `/restart 300 patch` picks the time,
+//! `/restart now` skips it, `/cancel` calls it off. Ctrl+C, SIGTERM and the idle exit never wait.
+//!
 //! Ctrl+C replaces Bevy's `TerminalCtrlCHandlerPlugin`: the first press starts this sequence, a
 //! second press exits immediately (exit 130, as Bevy's handler did).
 
@@ -14,6 +20,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use bevy::prelude::*;
 use lightyear::prelude::{server::ClientOf, *};
 use shared::net::{ReliableChannel, ServerNotice, ServerShutdown};
+use shared::plugin_ui::{ChatChannel, ChatLine};
+use shared::quests::{NoticeKind, QuestNotice, Txt};
 
 /// Time the notice gets to reach the clients before their links are closed.
 pub const NOTICE_GRACE_S: f32 = 0.5;
@@ -35,6 +43,44 @@ static CTRL_C: AtomicU8 = AtomicU8::new(0);
 #[derive(Resource, Default)]
 pub struct Shutdown {
     pending: Option<Pending>,
+    countdown: Option<Countdown>,
+    /// A countdown was called off and the players have not been told yet (true: it was a restart).
+    cancelled: Option<bool>,
+}
+
+/// A `/restart` or `/quit` that is still counting down.
+struct Countdown {
+    notice: ServerShutdown,
+    exit: AppExit,
+    secs: f32,
+    /// Real seconds when it ends (None: not started yet).
+    ends_at: Option<f32>,
+    /// Seconds left at the last look (the announcements fire as it crosses [`MARKS`]).
+    last_left: f32,
+}
+
+/// Seconds left at which everyone is told again.
+const MARKS: [u32; 10] = [300, 120, 60, 30, 10, 5, 4, 3, 2, 1];
+
+/// The mark crossed between two looks (`before` s left, now `left` s left), if any: the smallest one.
+pub fn mark_crossed(before: f32, left: f32) -> Option<u32> {
+    MARKS.iter().rev().copied().find(|m| (*m as f32) < before && left <= *m as f32)
+}
+
+/// "60 seconds", "1 second", "5 minutes".
+pub fn span(secs: u32) -> String {
+    match secs {
+        1 => "1 second".into(),
+        s if s >= 120 && s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
+    }
+}
+
+/// What players read while it counts down.
+pub fn countdown_text(notice: &ServerShutdown, left: u32) -> String {
+    let head = format!("The server {} in {}.", if notice.restarting { "restarts" } else { "shuts down" }, span(left));
+    let msg = notice.message.trim();
+    if msg.is_empty() { head } else { format!("{head} {msg}") }
 }
 
 struct Pending {
@@ -49,6 +95,7 @@ struct Pending {
 impl Shutdown {
     /// Starts a shutdown (a second request while one runs is ignored).
     pub fn request(&mut self, notice: ServerShutdown, exit: AppExit) {
+        self.countdown = None;
         if self.pending.is_none() {
             self.pending = Some(Pending { notice, exit, sent_at: None, unlinked_at: None, done: false });
         }
@@ -56,6 +103,25 @@ impl Shutdown {
 
     pub fn in_progress(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Starts a shutdown after `secs` of countdown (0: at once). A second one while one counts or runs is ignored.
+    pub fn schedule(&mut self, notice: ServerShutdown, exit: AppExit, secs: f32) {
+        if secs <= 0.0 {
+            self.request(notice, exit);
+        } else if self.pending.is_none() && self.countdown.is_none() {
+            self.countdown = Some(Countdown { notice, exit, secs, ends_at: None, last_left: f32::INFINITY });
+        }
+    }
+
+    pub fn counting(&self) -> bool {
+        self.countdown.is_some()
+    }
+
+    /// `/cancel`: calls a countdown off (false: none was running, or the shutdown has already begun).
+    pub fn cancel(&mut self) -> bool {
+        self.cancelled = self.countdown.take().map(|c| c.notice.restarting);
+        self.cancelled.is_some()
     }
 }
 
@@ -67,7 +133,7 @@ impl Plugin for ShutdownPlugin {
             Ok(()) => info!("shutdown: Ctrl+C{} start the graceful shutdown", if cfg!(unix) { " / SIGTERM / SIGHUP" } else { "" }),
             Err(e) => warn!("shutdown: no Ctrl+C handler ({e}); use /quit"),
         }
-        app.init_resource::<Shutdown>().init_resource::<IdleTimer>().add_systems(Update, (watch_ctrl_c, watch_idle, run_shutdown).chain());
+        app.init_resource::<Shutdown>().init_resource::<IdleTimer>().add_systems(Update, (watch_ctrl_c, watch_idle, run_countdown, run_shutdown).chain());
     }
 }
 
@@ -131,6 +197,50 @@ fn watch_idle(
     }
 }
 
+type Tell<'w, 's> = Query<'w, 's, (&'static mut MessageSender<ChatLine>, &'static mut MessageSender<QuestNotice>), With<ClientOf>>;
+
+/// Chat line and toast to everyone connected.
+fn tell_all(links: &mut Tell, header: &str, text: &str) -> usize {
+    let mut n = 0;
+    for (mut chat, mut toast) in links.iter_mut() {
+        chat.send::<ReliableChannel>(ChatLine { channel: ChatChannel::System, from: None, text: text.to_owned(), system: true });
+        toast.send::<ReliableChannel>(QuestNotice { kind: NoticeKind::Happening, header: Txt::en(header.to_owned()), text: Txt::en(text.to_owned()), have: 0, need: 0, quest: None });
+        n += 1;
+    }
+    n
+}
+
+fn header(restarting: bool) -> &'static str {
+    if restarting { "Server restart" } else { "Server shutdown" }
+}
+
+fn run_countdown(time: Res<Time<Real>>, mut shutdown: ResMut<Shutdown>, mut links: Tell) {
+    if let Some(restarting) = shutdown.cancelled.take() {
+        let text = if restarting { "The restart was called off." } else { "The shutdown was called off." };
+        let n = tell_all(&mut links, header(restarting), text);
+        println!("countdown called off: told {n} connected client(s)");
+        info!("shutdown: countdown called off, {n} client(s) told");
+    }
+    let now = time.elapsed_secs();
+    let Some(c) = shutdown.countdown.as_mut() else { return };
+    let ends = *c.ends_at.get_or_insert(now + c.secs);
+    let left = (ends - now).max(0.0);
+    if left <= 0.0 {
+        let c = shutdown.countdown.take().expect("checked above");
+        shutdown.request(c.notice, c.exit);
+        return;
+    }
+    // The first look announces the whole time; later ones each mark as it is crossed.
+    let say = if c.last_left.is_infinite() { Some(c.secs.ceil() as u32) } else { mark_crossed(c.last_left, left) };
+    c.last_left = left;
+    if let Some(s) = say {
+        let text = countdown_text(&c.notice, s);
+        let n = tell_all(&mut links, header(c.notice.restarting), &text);
+        println!("countdown: told {n} connected client(s) \"{text}\"");
+        info!("shutdown: countdown {s} s, {n} client(s) told");
+    }
+}
+
 fn run_shutdown(
     time: Res<Time<Real>>,
     mut shutdown: ResMut<Shutdown>,
@@ -177,6 +287,18 @@ fn run_shutdown(
 /// `/quit [message]` and `/restart [message]` (the console's words after the command).
 pub fn console_request(restarting: bool, words: &[&str]) -> ServerShutdown {
     ServerShutdown { restarting, message: words.join(" ") }
+}
+
+/// `/quit [seconds|now] [message]`: the countdown and the notice. No number: `server.restart_countdown_s`
+/// while anyone is connected, else none.
+pub fn console_schedule(restarting: bool, words: &[&str], anyone_online: bool) -> (f32, ServerShutdown) {
+    let (secs, rest) = match words.first().map(|w| w.to_ascii_lowercase()) {
+        Some(w) if w == "now" => (Some(0.0), &words[1..]),
+        Some(w) if w.parse::<u32>().is_ok() => (w.parse::<u32>().ok().map(|s| s.min(3600) as f32), &words[1..]),
+        _ => (None, words),
+    };
+    let secs = secs.unwrap_or_else(|| if anyone_online { crate::server_tuning::RESTART_COUNTDOWN_S.get() } else { 0.0 });
+    (secs, console_request(restarting, rest))
 }
 
 #[cfg(test)]
@@ -244,6 +366,51 @@ mod tests {
             app.update();
         }
         assert!(!app.world().resource::<Shutdown>().in_progress());
+    }
+
+    #[test]
+    fn countdown_marks_and_words() {
+        assert_eq!(mark_crossed(61.0, 60.0), Some(60));
+        assert_eq!(mark_crossed(60.0, 59.9), None, "each mark once");
+        assert_eq!(mark_crossed(45.0, 44.0), None);
+        assert_eq!(mark_crossed(12.0, 4.5), Some(5), "a long frame says the nearest mark");
+        assert_eq!(mark_crossed(1.2, 0.9), Some(1));
+        assert_eq!((span(1).as_str(), span(60).as_str(), span(90).as_str(), span(300).as_str()), ("1 second", "60 seconds", "90 seconds", "5 minutes"));
+        assert_eq!(countdown_text(&console_request(true, &["Back", "in", "a", "minute."]), 60), "The server restarts in 60 seconds. Back in a minute.");
+        assert_eq!(countdown_text(&console_request(false, &[]), 5), "The server shuts down in 5 seconds.");
+    }
+
+    #[test]
+    fn console_picks_the_countdown() {
+        let d = crate::server_tuning::RESTART_COUNTDOWN_S.get();
+        assert_eq!(console_schedule(true, &[], true), (d, console_request(true, &[])));
+        assert_eq!(console_schedule(true, &[], false).0, 0.0, "nobody online: no wait");
+        assert_eq!(console_schedule(true, &["now", "hotfix"], true), (0.0, console_request(true, &["hotfix"])));
+        assert_eq!(console_schedule(false, &["300", "new", "build"], false), (300.0, console_request(false, &["new", "build"])));
+        assert_eq!(console_schedule(false, &["maintenance"], false), (0.0, console_request(false, &["maintenance"])));
+    }
+
+    /// A countdown waits, can be called off, and otherwise ends in the ordinary shutdown.
+    #[test]
+    fn countdown_then_shutdown_and_cancel() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).init_resource::<Shutdown>().add_systems(Update, (run_countdown, run_shutdown).chain());
+        app.world_mut().resource_mut::<Shutdown>().schedule(console_request(true, &[]), AppExit::Success, 30.0);
+        app.update();
+        assert!(app.world().resource::<Shutdown>().counting() && !app.world().resource::<Shutdown>().in_progress());
+        assert!(app.should_exit().is_none());
+        assert!(app.world_mut().resource_mut::<Shutdown>().cancel());
+        app.update();
+        assert!(!app.world().resource::<Shutdown>().counting());
+        assert!(!app.world_mut().resource_mut::<Shutdown>().cancel(), "nothing left to call off");
+        app.world_mut().resource_mut::<Shutdown>().schedule(console_request(true, &[]), AppExit::Success, 0.2);
+        let t0 = std::time::Instant::now();
+        while app.should_exit().is_none() {
+            app.update();
+            assert!(t0.elapsed().as_secs_f32() < 5.0, "no AppExit");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(t0.elapsed().as_secs_f32() >= 0.2);
     }
 
     #[test]

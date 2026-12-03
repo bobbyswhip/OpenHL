@@ -91,7 +91,8 @@ committed, are lost.
 | `/cheats` | the validation ledger (below); `/cheats reset` clears it |
 | `/kick <name> [reason]` | remove someone (a parked body goes too) |
 | `/save`, `/backup` | save everyone now; back up now |
-| `/quit [message]`, `/restart [message]` | tell players, save, stop (`/restart` makes their launchers reconnect by themselves) |
+| `/quit [seconds\|now] [message]`, `/restart [seconds\|now] [message]` | count down 60 s while players are online (they see the time left), then save and stop; `/restart` makes their launchers reconnect by themselves |
+| `/cancel` | call a countdown off |
 
 The log also prints, every `--stats` seconds (default 5):
 
