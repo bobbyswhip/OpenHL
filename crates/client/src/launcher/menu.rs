@@ -487,7 +487,7 @@ pub(super) fn account_actions(st: &LauncherState) -> Vec<(&'static str, Act, boo
     // Browser sign-in (docs/design/login.md): one button; the password form stays for accounts from before
     // wallets and makes no new ones.
     if st.browser_form() {
-        return vec![("Sign in", Act::BrowserSignIn, true), ("Password account", Act::PasswordForm, false)];
+        return vec![("Sign in", Act::BrowserSignIn, true)];
     }
     if st.browser_login && st.openhl_form() {
         return vec![("Sign in", Act::LoginContinue, true), ("Forgot password", Act::ForgotPassword, false), ("Sign in with your browser", Act::PasswordForm, false)];
@@ -719,7 +719,7 @@ mod tests {
         st.sign_in = false;
         assert!(st.browser_form());
         assert_eq!(account_title(&st), "Sign in");
-        assert_eq!(account_actions(&st).iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![("Sign in", true), ("Password account", false)]);
+        assert_eq!(account_actions(&st).iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![("Sign in", true)]);
         assert!(matches!(account_actions(&st)[0].1, Act::BrowserSignIn));
         st.password_form = true;
         st.sign_in = true;

@@ -201,7 +201,7 @@ Everything is off by default; with all three off, OpenHL behaves as before.
 | Service | `OPENHL_LOGIN=1` (with `OPENHL_LOGIN_ORIGINS`, `OPENHL_SITE_URL`) | no `/v1/login/` routes; tickets carry no wallet | wallet sign-in |
 | Service | `OPENHL_PASSWORDS=open \| no_new \| migrate` | `open`: passwords as before | `no_new`: no new password accounts; `migrate`: no password sign-in either |
 | Site | `login.enabled` in `site/config.json` (or `OPENHL_LOGIN=1` for one build) | no account pages, menu link or script; needs no packages | the account pages; the build needs `npm ci --prefix site --ignore-scripts` |
-| Launcher | `OPENHL_BROWSER_LOGIN=1` | the username and password form | **Sign in** opens the browser; **Password account** shows the old form |
+| Launcher | on since 1.0.4 (`OPENHL_BROWSER_LOGIN=0` turns it off) | the username and password form | **Sign in** opens the browser; an account from before adds its wallet on openhl.app |
 | Game server | none | | reads `wallet` from tickets that carry it |
 
 ## Rollout checklist

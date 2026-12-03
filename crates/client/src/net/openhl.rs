@@ -336,10 +336,15 @@ impl CentralAccount {
     }
 }
 
-/// Browser sign-in is on (`OPENHL_BROWSER_LOGIN=1`) until it becomes the default: the account screen then
-/// opens openhl.app instead of asking for a password (docs/design/login.md "Rollout").
+/// Browser sign-in is the default (1.0.4): the account screen opens openhl.app instead of asking for a password
+/// (docs/design/login.md "Rollout"). `OPENHL_BROWSER_LOGIN=0` brings the password form back; unit tests start
+/// with it off unless they set `1`.
 pub fn browser_sign_in() -> bool {
-    std::env::var("OPENHL_BROWSER_LOGIN").is_ok_and(|v| v.trim() == "1")
+    match std::env::var("OPENHL_BROWSER_LOGIN").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !cfg!(test),
+    }
 }
 
 /// The site whose pages sign in and approve.

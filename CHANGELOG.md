@@ -8,8 +8,11 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-03
+
 ### Added
 
+- [security] Sign in with a wallet: on openhl.app with email, Google, X or a wallet you already have, and the game signs in through your browser with one click, with no password to type. An account from before adds a wallet once on openhl.app and keeps its characters. Servers you join are given your wallet address so they can send rewards; plugins read it with the `player.wallet` capability (`docs/design/login.md`).
 - [installer] A version that crashes can fix itself: OpenHL looks for a newer version every time it starts, and after a crash or a forced close it offers the update as the first button on the main menu (or before it loads anything, if it closed before the menu) and in the crash message. **Update OpenHL** in the Start menu updates or repairs OpenHL without starting the game.
 
 ### Changed
