@@ -402,7 +402,7 @@ pub(crate) mod extract_impl {
 
     pub fn run() -> Result<(LookData, std::path::PathBuf)> {
         let install = locate::find_install()?;
-        let p = Provider::for_install(&install)?;
+        let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
         let data = extract(&p, &install.build_id, hl_default_identity(&install))?;
         let f = locate::cache_dir(&install.build_id)?.join("look").join(super::DATA_FILE);
         if let Some(d) = f.parent() {

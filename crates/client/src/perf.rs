@@ -1949,8 +1949,9 @@ struct MeshChurn {
     since: Option<Instant>,
 }
 
-fn mesh_churn(mut ev: MessageReader<AssetEvent<Mesh>>, meshes: Res<Assets<Mesh>>, users: Query<(&Mesh3d, Option<&Name>, Option<&ChildOf>)>, names: Query<&Name>, mut c: Local<MeshChurn>) {
-    let size = |id: AssetId<Mesh>| meshes.get(id).map_or(0.0, |m| (m.get_vertex_size() as usize * m.count_vertices() + m.indices().map_or(0, |i| i.len() * 4)) as f64 / 1048576.0);
+fn mesh_churn(mut ev: MessageReader<AssetEvent<Mesh>>, meshes: Res<Assets<Mesh>>, mesh_mem: Option<Res<crate::meshmem::MeshMem>>, users: Query<(&Mesh3d, Option<&Name>, Option<&ChildOf>)>, names: Query<&Name>, mut c: Local<MeshChurn>) {
+    // (`gpu_bytes`: a mesh may be render-world-only by now; the plain accessors panic on those.)
+    let size = |id: AssetId<Mesh>| crate::meshmem::gpu_bytes(&meshes, mesh_mem.as_deref(), id) as f64 / 1048576.0;
     let mut ids: std::collections::HashMap<AssetId<Mesh>, f64> = std::collections::HashMap::new();
     for e in ev.read() {
         if let AssetEvent::Added { id } | AssetEvent::Modified { id } = e {

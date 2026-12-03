@@ -1,7 +1,15 @@
 //! "Update available": the launcher checks the release the installer would install
 //! (`<source>/latest/download/OpenHL-windows-x64.json`, the same manifest `OpenHL-Setup.exe` reads)
-//! on a background thread, at most once every [`CHECK_EVERY_S`] (`<home>/update-check.json`), and
-//! the main menu offers a NEWER version with one button (docs/design/release-layout.md).
+//! on a background thread at every start, then every [`CHECK_EVERY_S`] while OpenHL stays open,
+//! and the main menu offers a NEWER version with one button (docs/design/release-layout.md). The
+//! last answer (`<home>/update-check.json`) stands in when the host can't be reached, and answers
+//! relaunches within [`FRESH_S`].
+//!
+//! A version that crashes must be able to replace itself (`release::session`): after a session
+//! that ended badly the check runs even within [`FRESH_S`] and the menu offers the update first
+//! (Play still works); when the last start died before its menu, the host is asked before the
+//! launcher loads anything ([`before_menu`]) and a plain Yes / No box offers the update. A crash's
+//! own message box offers a newer version this PC already heard of ([`known_newer`]).
 //!
 //! One click is the approval: [`route`] picks how. `OpenHL-Setup.exe` beside the game runs with
 //! `--update` (it waits for the launcher to close, updates, starts the game again), exactly as the
@@ -25,8 +33,15 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_SOURCE: &str = "https://github.com/bobbyswhip/OpenHL/releases";
 /// The manifest's asset name (`crates/installer/src/release.rs` `MANIFEST_NAME`).
 pub const MANIFEST_NAME: &str = "OpenHL-windows-x64.json";
-/// A successful check is reused this long (s).
+/// While OpenHL stays open, the host is asked again this often (s).
 pub const CHECK_EVERY_S: u64 = 6 * 3600;
+/// A start within this long of the last answer reuses it (s), unless the last session ended badly.
+pub const FRESH_S: u64 = 60;
+/// How long the check waits for the host: to connect, and per step (s).
+const CHECK_CONNECT_S: u64 = 4;
+const CHECK_STEP_S: u64 = 8;
+/// [`before_menu`] waits this long for an answer, then starts the launcher as usual.
+const BEFORE_MENU_WAIT: Duration = Duration::from_secs(6);
 /// The check-state file in the OpenHL home folder.
 const STATE_FILE: &str = "update-check.json";
 /// Largest setup download accepted (the real one is about 1 MB).
@@ -174,18 +189,19 @@ impl CheckState {
         }
     }
 
-    /// The host may be asked again (never more than once every [`CHECK_EVERY_S`]; a clock that
-    /// went backwards asks again).
-    pub fn due(&self, now: u64) -> bool {
-        self.checked_at == 0 || now < self.checked_at || now - self.checked_at >= CHECK_EVERY_S
+    /// The last answer is recent enough for a relaunch ([`FRESH_S`]; a clock that went backwards
+    /// asks again).
+    pub fn fresh(&self, now: u64) -> bool {
+        self.checked_at != 0 && now >= self.checked_at && now - self.checked_at < FRESH_S
     }
 }
 
-/// The newer release to offer, if any: from the cache while it is fresh, else asked with `fetch`
-/// (the manifest's bytes; `None` = offline or any failure, which is not cached, so the next launch asks again).
-pub fn check(home: &Path, running: &str, now: u64, fetch: &dyn Fn() -> Option<Vec<u8>>) -> Option<Release> {
+/// The newer release to offer, if any: asked with `fetch` (the manifest's bytes; `None` = offline
+/// or any failure) unless the last answer is [`CheckState::fresh`] and not `force`d; the last
+/// answer stands in when the host can't be reached.
+pub fn check(home: &Path, running: &str, now: u64, force: bool, fetch: &dyn Fn() -> Option<Vec<u8>>) -> Option<Release> {
     let mut st = CheckState::load(home);
-    if st.due(now)
+    if (force || !st.fresh(now))
         && let Some(r) = fetch().and_then(|b| Release::from_manifest(&b))
     {
         st = CheckState { checked_at: now, latest: Some(r) };
@@ -194,34 +210,123 @@ pub fn check(home: &Path, running: &str, now: u64, fetch: &dyn Fn() -> Option<Ve
     st.latest.filter(|r| is_newer(&r.version, running))
 }
 
-/// GET with redirects (GitHub's `latest/download` redirects to its file host), 5 s to connect, 10 s per step.
-fn get(url: &str, max: usize) -> Option<Vec<u8>> {
+/// GET with redirects (GitHub's `latest/download` redirects to its file host).
+fn get(url: &str, max: usize, connect_s: u64, step_s: u64) -> Option<Vec<u8>> {
     let t = Duration::from_secs;
-    match shared::account::public_get(url, t(5), t(10), max) {
+    match shared::account::public_get(url, t(connect_s), t(step_s), max) {
         Ok((200, body)) => Some(body),
         _ => None,
     }
 }
 
-/// The background check of this launch (`None` when unattended or turned off).
+/// The manifest, asked of `src` (a short wait: nothing waits on it but [`before_menu`]).
+fn fetch_manifest(src: &str) -> Option<Vec<u8>> {
+    get(&format!("{src}/latest/download/{MANIFEST_NAME}"), 4 << 20, CHECK_CONNECT_S, CHECK_STEP_S)
+}
+
+/// The check may run: never in unit tests, unattended runs or with `OPENHL_UPDATE_CHECK=0`.
+fn enabled() -> bool {
+    !(cfg!(test) || crate::release::unattended() || std::env::var("OPENHL_UPDATE_CHECK").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// [`before_menu`] already asked the host in this launch.
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This launch's background check, then one every [`CHECK_EVERY_S`] while the result is held
+/// (`None` when unattended or turned off). After a session that ended badly it asks even within
+/// [`FRESH_S`].
 pub fn start() -> Option<std::sync::Arc<Mutex<Option<Release>>>> {
-    // Unit tests build launcher states too: they never reach the network.
-    if cfg!(test) || crate::release::unattended() || std::env::var("OPENHL_UPDATE_CHECK").is_ok_and(|v| v.trim() == "0") {
+    if !enabled() {
         return None;
     }
     let (home, src) = (shared::paths::openhl_home()?, source()?);
+    let mut force = crate::release::session::verdict().bad > 0 && !ASKED.load(std::sync::atomic::Ordering::Relaxed);
     let out = std::sync::Arc::new(Mutex::new(None));
     let o = out.clone();
     let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
-        let url = format!("{src}/latest/download/{MANIFEST_NAME}");
-        if let Some(r) = check(&home, shared::version::VERSION, bugreport::unix_now(), &|| get(&url, 4 << 20)) {
-            bevy::log::info!("launcher: OpenHL {} is available (this is {})", r.version, shared::version::VERSION);
-            if let Ok(mut g) = o.lock() {
-                *g = Some(r);
+        loop {
+            if let Some(r) = check(&home, shared::version::VERSION, bugreport::unix_now(), force, &|| fetch_manifest(&src)) {
+                bevy::log::info!("launcher: OpenHL {} is available (this is {})", r.version, shared::version::VERSION);
+                if let Ok(mut g) = o.lock() {
+                    *g = Some(r);
+                }
+            }
+            force = false;
+            std::thread::sleep(Duration::from_secs(CHECK_EVERY_S));
+            if std::sync::Arc::strong_count(&o) == 1 {
+                return;
             }
         }
     });
     Some(out)
+}
+
+/// The launcher's last start died before its menu (`release::session`): before anything heavy
+/// loads, asks the host (at most [`BEFORE_MENU_WAIT`]) and offers a newer version in a Yes / No
+/// box. True: the update is running and the launcher should exit; false: start as usual.
+pub fn before_menu() -> bool {
+    if !enabled() {
+        return false;
+    }
+    let (Some(home), Some(src)) = (shared::paths::openhl_home(), source()) else { return false };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().name("update-check".into()).spawn(move || {
+        let _ = tx.send(check(&home, shared::version::VERSION, bugreport::unix_now(), true, &|| fetch_manifest(&src)));
+    });
+    let Ok(found) = rx.recv_timeout(BEFORE_MENU_WAIT) else { return false };
+    ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+    let Some(r) = found else { return false };
+    let yes = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("OpenHL")
+        .set_description(format!("OpenHL closed before it started last time. Update to OpenHL {}?", r.version))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes;
+    yes && apply(&r)
+}
+
+/// The newer release this PC last heard of (the cache only: never the network), for a crash's
+/// message box (`release::exit_notice`).
+pub fn known_newer() -> Option<Release> {
+    let st = CheckState::load(&shared::paths::openhl_home()?);
+    st.latest.filter(|r| is_newer(&r.version, shared::version::VERSION))
+}
+
+/// This copy was installed by `OpenHL-Setup.exe` (its copy is beside the game, and the Start
+/// menu has **Update OpenHL**).
+pub fn installed() -> bool {
+    super::flow::setup_exe().is_some()
+}
+
+/// A crash notice's Yes (`release::notice_main`, a helper process): updates to [`known_newer`].
+pub fn update_known() {
+    if let Some(r) = known_newer() {
+        apply(&r);
+    }
+}
+
+/// Updates to `release` now, blocking ([`route`]): the setup beside the game, else the release's
+/// setup downloaded and checked, else (or when that fails) the release page. True: a setup is running.
+pub fn apply(release: &Release) -> bool {
+    let Some(src) = source() else { return false };
+    let page = format!("{src}/tag/{}", release.tag);
+    let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    let r = match route(super::flow::setup_exe(), release, &src) {
+        Route::Run(p) => run_setup(&p, None).map_err(|e| format!("{}: {e}", p.display())),
+        Route::Download { url, size, sha256 } => dir
+            .ok_or_else(|| "no install folder".to_owned())
+            .and_then(|d| download_setup(&url, size, &sha256, &d).and_then(|exe| run_setup(&exe, Some(&d)).map_err(|e| format!("{}: {e}", exe.display())))),
+        Route::Page(u) => Err(format!("no setup to verify; opening {u}")),
+    };
+    match r {
+        Ok(()) => true,
+        Err(why) => {
+            bevy::log::warn!("launcher: update: {why}; opening the release page");
+            super::ui::open_url(&page);
+            false
+        }
+    }
 }
 
 // ---- The notice ---------------------------------------------------------------------------------------
@@ -232,9 +337,16 @@ pub struct Notice {
     pub release: Option<Release>,
     pub dismissed: bool,
     pub updating: bool,
+    /// The last session ended badly (`release::session`): the update is the menu's first button.
+    pub after_crash: bool,
 }
 
 impl Notice {
+    /// The update comes before Play: a newer version after a session that ended badly.
+    pub fn first(&self) -> bool {
+        self.after_crash && !self.updating && self.line().is_some()
+    }
+
     /// What the main menu shows, if anything: the Update button's label, or "Updating…" once pressed.
     pub fn line(&self) -> Option<String> {
         self.release.as_ref().filter(|_| !self.dismissed).map(|r| if self.updating { "Updating…".to_owned() } else { format!("Update to {}", r.version) })
@@ -267,9 +379,11 @@ pub fn route(beside: Option<PathBuf>, release: &Release, source: &str) -> Route 
 }
 
 /// Starts `setup --update` (a setup outside the install folder is pointed at it with `--dir`).
+/// The game it starts afterwards is a player's run, also when a crash notice's helper (which
+/// never shows a second dialog) started it.
 pub fn run_setup(setup: &Path, dir: Option<&Path>) -> std::io::Result<()> {
     let mut c = std::process::Command::new(setup);
-    c.arg("--update");
+    c.arg("--update").env_remove("OPENHL_NO_DIALOG");
     if let Some(d) = dir {
         c.arg("--dir").arg(d);
     }
@@ -279,7 +393,7 @@ pub fn run_setup(setup: &Path, dir: Option<&Path>) -> std::io::Result<()> {
 /// Downloads the release's setup into `<this folder>/.openhl-setup/` and checks size and SHA-256.
 pub fn download_setup(url: &str, size: u64, sha256: &str, dir: &Path) -> Result<PathBuf, String> {
     use sha2::{Digest, Sha256};
-    let body = get(url, MAX_SETUP).ok_or_else(|| format!("couldn't download {url}"))?;
+    let body = get(url, MAX_SETUP, 5, 10).ok_or_else(|| format!("couldn't download {url}"))?;
     let hash: String = Sha256::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
     if body.len() as u64 != size || hash != sha256 {
         return Err(format!("{url}: {} bytes, sha256 {hash}; the release says {size} bytes, {sha256}", body.len()));
@@ -334,11 +448,18 @@ mod tests {
         assert!(Release::from_manifest(&serde_json::to_vec(&bad).unwrap()).is_none(), "a tag goes into a URL");
     }
 
-    #[test]
-    fn checks_at_most_once_per_interval() {
-        let home = std::env::temp_dir().join(format!("openhl-update-check-{}", std::process::id()));
+    fn scratch_home(tag: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("openhl-update-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let _ = std::fs::remove_file(home.join(STATE_FILE));
+        home
+    }
+
+    /// Every start asks the host; only a relaunch within FRESH_S reuses the answer; offline, the
+    /// last answer stands in.
+    #[test]
+    fn checks_at_every_start() {
+        let home = scratch_home("every");
         let calls = std::cell::Cell::new(0);
         let body = std::cell::RefCell::new(Some(manifest("1.1.0", true)));
         let fetch = || {
@@ -346,24 +467,46 @@ mod tests {
             body.borrow().clone()
         };
         let t0 = 1_000_000;
-        assert_eq!(check(&home, "1.0.0", t0, &fetch).map(|r| r.version), Some("1.1.0".into()));
-        assert_eq!(check(&home, "1.0.0", t0 + 60, &fetch).map(|r| r.version), Some("1.1.0".into()), "from the cache");
+        assert_eq!(check(&home, "1.0.0", t0, false, &fetch).map(|r| r.version), Some("1.1.0".into()));
+        assert_eq!(check(&home, "1.0.0", t0 + 10, false, &fetch).map(|r| r.version), Some("1.1.0".into()), "a quick relaunch: the last answer");
         assert_eq!(calls.get(), 1);
-        assert_eq!(check(&home, "1.1.0", t0 + 120, &fetch), None, "already on it");
+        assert_eq!(check(&home, "1.1.0", t0 + 20, false, &fetch), None, "already on it");
         *body.borrow_mut() = Some(manifest("1.2.0", true));
-        assert_eq!(check(&home, "1.0.0", t0 + CHECK_EVERY_S, &fetch).map(|r| r.version), Some("1.2.0".into()), "asked again after the interval");
+        assert_eq!(check(&home, "1.0.0", t0 + FRESH_S, false, &fetch).map(|r| r.version), Some("1.2.0".into()), "the next start asks again");
         assert_eq!(calls.get(), 2);
-        // Offline: nothing new cached, the old answer stands, the next launch asks again.
+        // Offline: nothing new cached, the last answer stands, the next start asks again.
         *body.borrow_mut() = None;
-        assert_eq!(check(&home, "1.0.0", t0 + 2 * CHECK_EVERY_S, &fetch).map(|r| r.version), Some("1.2.0".into()));
-        assert_eq!(check(&home, "1.0.0", t0 + 2 * CHECK_EVERY_S + 1, &fetch).map(|r| r.version), Some("1.2.0".into()));
+        assert_eq!(check(&home, "1.0.0", t0 + 2 * FRESH_S, false, &fetch).map(|r| r.version), Some("1.2.0".into()));
+        assert_eq!(check(&home, "1.0.0", t0 + 2 * FRESH_S + 1, false, &fetch).map(|r| r.version), Some("1.2.0".into()));
         assert_eq!(calls.get(), 4, "failures are not cached");
         // An older release on the host is never offered.
         *body.borrow_mut() = Some(manifest("0.9.0", false));
-        assert_eq!(check(&home, "1.0.0", t0 + 3 * CHECK_EVERY_S, &fetch), None);
+        assert_eq!(check(&home, "1.0.0", t0 + 3 * FRESH_S, false, &fetch), None);
         let _ = std::fs::remove_file(home.join(STATE_FILE));
         let _ = std::fs::remove_dir(&home);
-        assert!(CheckState { checked_at: 500, latest: None }.due(100), "a clock that went back");
+        assert!(!CheckState { checked_at: 500, latest: None }.fresh(100), "a clock that went back");
+    }
+
+    /// After a session that ended badly the host is asked at once, even right after the last
+    /// answer (a crash loop relaunches within seconds).
+    #[test]
+    fn a_bad_exit_forces_the_check() {
+        let home = scratch_home("force");
+        let calls = std::cell::Cell::new(0);
+        let body = std::cell::RefCell::new(Some(manifest("1.0.2", true)));
+        let fetch = || {
+            calls.set(calls.get() + 1);
+            body.borrow().clone()
+        };
+        let t0 = 2_000_000;
+        assert_eq!(check(&home, "1.0.2", t0, false, &fetch), None);
+        // 1.0.3 is published; the game crashes and is started again 20 s later.
+        *body.borrow_mut() = Some(manifest("1.0.3", true));
+        assert_eq!(check(&home, "1.0.2", t0 + 20, false, &fetch), None, "a clean relaunch reuses the answer");
+        assert_eq!(check(&home, "1.0.2", t0 + 20, true, &fetch).map(|r| r.version), Some("1.0.3".into()), "after a crash: asked");
+        assert_eq!(calls.get(), 2);
+        let _ = std::fs::remove_file(home.join(STATE_FILE));
+        let _ = std::fs::remove_dir(&home);
     }
 
     #[test]
@@ -375,8 +518,16 @@ mod tests {
         n.updating = true;
         assert_eq!(n.line().as_deref(), Some("Updating…"));
         n.updating = false;
+        assert!(!n.first(), "a newer version after a clean exit: the notice row");
+        n.after_crash = true;
+        assert!(n.first(), "after a crash: the update before Play");
+        n.updating = true;
+        assert!(!n.first(), "Updating…: Play is first again");
+        n.updating = false;
         n.dismiss();
         assert_eq!(n.line(), None, "dismissed for this session");
+        assert!(!n.first());
+        assert!(!Notice { after_crash: true, ..Default::default() }.first(), "nothing newer: nothing new");
     }
 
     #[test]
@@ -392,5 +543,73 @@ mod tests {
             Route::Download { url: format!("{src}/download/v1.3.0/OpenHL-Setup.exe"), size: 5, sha256: "ab".repeat(32) }
         );
         assert_eq!(route(None, &without, src), Route::Page(format!("{src}/tag/v1.3.0")), "nothing to verify: the page");
+    }
+
+    /// End to end against a local mock release host on 127.0.0.1 (never GitHub): a player on
+    /// 1.0.2 whose last session crashed asks at once (the manifest behind a redirect, as GitHub's
+    /// `latest/download` is), is offered 1.0.3, and its setup is downloaded and checked against the
+    /// manifest's SHA-256; a tampered setup is refused.
+    #[test]
+    fn rescues_a_crashed_version_from_a_local_mock_host() {
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Write};
+        let setup = b"MZ OpenHL-Setup 1.0.3".to_vec();
+        let sha: String = Sha256::digest(&setup).iter().map(|b| format!("{b:02x}")).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let src = format!("{base}/releases");
+        let mut m: serde_json::Value = serde_json::from_slice(&manifest("1.0.3", true)).unwrap();
+        m["setup"] = serde_json::json!({"name": "OpenHL-Setup.exe", "size": setup.len(), "sha256": sha});
+        let m = serde_json::to_vec(&m).unwrap();
+        let host = base.clone();
+        let served = setup.clone();
+        let server = std::thread::spawn(move || {
+            let mut paths = vec![];
+            let mut setups = 0;
+            for _ in 0..4 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut head = vec![];
+                let mut b = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = s.read(&mut b).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    head.extend_from_slice(&b[..n]);
+                }
+                let path = String::from_utf8_lossy(&head).split_whitespace().nth(1).unwrap_or_default().to_owned();
+                let ok = |body: &[u8]| [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes(), body.to_vec()].concat();
+                let answer = match path.as_str() {
+                    "/releases/latest/download/OpenHL-windows-x64.json" => format!("HTTP/1.1 302 Found\r\nLocation: {host}/assets/manifest.json\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+                    "/assets/manifest.json" => ok(&m),
+                    "/releases/download/v1.0.3/OpenHL-Setup.exe" => {
+                        setups += 1;
+                        // The second download is tampered with on the way.
+                        ok(if setups == 1 { &served[..] } else { &b"MZ evil setup 1.0.3!!"[..] })
+                    }
+                    _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                };
+                s.write_all(&answer).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        let home = scratch_home("mock");
+        // The last answer (1.0.2, seconds ago) would stand for a clean relaunch; the crash asks.
+        CheckState { checked_at: 3_000_000, latest: Release::from_manifest(&manifest("1.0.2", true)) }.save(&home);
+        assert_eq!(check(&home, "1.0.2", 3_000_010, false, &|| panic!("a clean relaunch asks nothing")), None);
+        let r = check(&home, "1.0.2", 3_000_010, true, &|| fetch_manifest(&src)).expect("1.0.3 offered");
+        assert_eq!(r.version, "1.0.3");
+        assert_eq!(CheckState::load(&home).latest.map(|l| l.version).as_deref(), Some("1.0.3"), "kept for the crash notice");
+        let Route::Download { url, size, sha256 } = route(None, &r, &src) else { panic!("a zip copy downloads the setup") };
+        let exe = download_setup(&url, size, &sha256, &home).expect("verified");
+        assert_eq!(std::fs::read(&exe).unwrap(), setup);
+        let e = download_setup(&url, size, &sha256, &home).unwrap_err();
+        assert!(e.contains("sha256"), "{e}");
+        assert_eq!(server.join().unwrap(), ["/releases/latest/download/OpenHL-windows-x64.json", "/assets/manifest.json", "/releases/download/v1.0.3/OpenHL-Setup.exe", "/releases/download/v1.0.3/OpenHL-Setup.exe"]);
+        let _ = std::fs::remove_file(&exe);
+        let _ = std::fs::remove_dir(exe.parent().unwrap());
+        let _ = std::fs::remove_file(home.join(STATE_FILE));
+        let _ = std::fs::remove_dir(&home);
     }
 }

@@ -75,7 +75,9 @@ duplicate, or names the installer's own files (`.openhl-setup/`, `openhl-install
    are removed; files the installer never wrote are never touched.
 4. Writes `openhl-install.json` (the manifest it installed), puts the release's installer at
    `<install>/OpenHL-Setup.exe`, creates the Start-menu shortcut (and the desktop one on first
-   install; deleting it keeps it deleted), registers the per-user uninstall entry, and registers
+   install; deleting it keeps it deleted) and a Start-menu **Update OpenHL** that opens that copy
+   of the installer (an update or repair that never starts the game, for a version that crashes
+   at start), registers the per-user uninstall entry, and registers
    the `openhl://` URL protocol for the current user (website links open the game):
    `HKCU\Software\Classes\openhl` with the default value `URL:OpenHL`, an empty `URL Protocol`
    value, and `shell\open\command` = `"<install>\openhl.exe" "%1"` (exactly one quoted exe and one

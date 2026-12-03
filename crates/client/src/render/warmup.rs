@@ -616,7 +616,12 @@ fn probe_tier_parts(
     layer_mats: Option<Res<Assets<LayersMaterial>>>,
     mut probes: Query<ProbeQuery>,
     (time, feed): (Res<Time<Real>>, Option<Res<TierPartFeed>>),
+    mesh_mem: Option<Res<crate::meshmem::MeshMem>>,
 ) {
+    // A world mesh released after its upload (`meshmem`) is keyed by the layout kept of it; the
+    // proxy draws the mesh itself, scaled by its bounds (which a released mesh keeps).
+    let layout = |h: &Handle<Mesh>| crate::meshmem::layout(&meshes, mesh_mem.as_deref(), h.id()).filter(|me| proxyable(me));
+    let scale = |h: &Handle<Mesh>| meshes.get(h).map_or(PROXY_SIZE_M, proxy_scale);
     let w = &mut *w;
     let now = time.elapsed_secs();
     // Settled probes: their final material's key joins the proxy queue; then they go.
@@ -636,7 +641,7 @@ fn probe_tier_parts(
         }
         commands.entity(e).try_despawn();
         let Some(mesh) = mesh else { continue };
-        let Some(me) = meshes.get(&mesh.0).filter(|me| proxyable(me)) else { continue };
+        let Some(me) = layout(&mesh.0) else { continue };
         let shadow = !no_shadow;
         let found = if let Some(m) = lm.and_then(|m| layer_mats.as_ref()?.get(&m.0).map(|x| (ext_base(x), MaterialRef::Layers(m.0.clone())))) {
             Some((Kind::Layers, m))
@@ -658,7 +663,7 @@ fn probe_tier_parts(
         }
         if w.seen.insert(key.clone()) {
             w.record(&key);
-            enqueue(w, Pending { key, mesh: mesh.0.clone(), material, scale: proxy_scale(me) });
+            enqueue(w, Pending { key, mesh: mesh.0.clone(), material, scale: scale(&mesh.0) });
             w.from_probes += 1;
         }
     }
@@ -672,14 +677,15 @@ fn probe_tier_parts(
             break;
         }
         let Some((f, since)) = w.feed.pop_front() else { break };
-        let Some(me) = meshes.get(&f.mesh) else {
+        if meshes.get(&f.mesh).is_none() {
             // Still loading: back of the line (dropped once it has waited too long).
             if now - since < FEED_WAIT_S {
                 w.feed.push_back((f, since));
             }
             continue;
-        };
-        if !proxyable(me) || !w.probed.insert(probe_key(&f.material, me, f.range.is_some(), f.shadow)) {
+        }
+        let Some(me) = layout(&f.mesh) else { continue };
+        if !w.probed.insert(probe_key(&f.material, me, f.range.is_some(), f.shadow)) {
             continue;
         }
         let mut e = commands.spawn((
@@ -1128,6 +1134,7 @@ fn collect(
     layers_q: Query<LayersQuery, NewFilter<LayersMaterial>>,
     avatar_q: Query<AvatarQuery, AvatarFilter>,
     ghost_q: Query<GhostQuery, GhostFilter>,
+    mesh_mem: Option<Res<crate::meshmem::MeshMem>>,
 ) {
     let w = &mut *w;
     // Keys from the last sessions: queued once, ahead of anything the world shows (the loading
@@ -1173,11 +1180,13 @@ fn collect(
     // so a bare proxy of such a mesh is a wgpu validation error (skinned_mesh_layout vs
     // model_only_mesh_bind_group), which quits the app.
     let all_meshes = &meshes;
-    let meshes = |h: &Handle<Mesh>| all_meshes.get(h).filter(|me| proxyable(me));
-    let push = |w: &mut Warmup, key: WarmKey, mesh: &Handle<Mesh>, me: &Mesh, material: MaterialRef| {
+    // (`meshmem::layout`: a world mesh released after its upload is keyed by the layout kept of it;
+    // the proxy draws the mesh itself, scaled by its bounds, which a released mesh keeps.)
+    let meshes = |h: &Handle<Mesh>| crate::meshmem::layout(all_meshes, mesh_mem.as_deref(), h.id()).filter(|me| proxyable(me));
+    let push = |w: &mut Warmup, key: WarmKey, mesh: &Handle<Mesh>, _: &Mesh, material: MaterialRef| {
         if w.seen.insert(key.clone()) {
             w.record(&key);
-            enqueue(w, Pending { key, mesh: mesh.clone(), material, scale: proxy_scale(me) });
+            enqueue(w, Pending { key, mesh: mesh.clone(), material, scale: all_meshes.get(mesh).map_or(PROXY_SIZE_M, proxy_scale) });
         }
     };
     let ext = |bits: u32| if warmup2_enabled() { bits } else { 0 };

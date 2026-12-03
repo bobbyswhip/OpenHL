@@ -539,6 +539,9 @@ pub struct WorldStream {
     scale_at: Option<Instant>,
     /// Flight spawn cap (entities a frame) under [`flight_pace`]; 0 = not flying.
     flight_cap: f32,
+    /// Far proxies whose tier was not converted yet when the initial set first asked (by region key;
+    /// see [`WorldStream::initial_wait`]).
+    cold_far: std::sync::Mutex<std::collections::HashMap<String, bool>>,
 }
 
 /// Frame-time history (real time), for the overlay and test summaries.
@@ -786,6 +789,7 @@ fn start_world(
         mount_scale: 1.0,
         flight_cap: 0.0,
         scale_at: None,
+        cold_far: Default::default(),
     });
 }
 
@@ -795,6 +799,58 @@ impl WorldStream {
     pub fn survey_pending(&self) -> bool {
         self.survey_task.is_some() && survey_gates()
     }
+
+    /// Whether `r` holds the initial set (`None`: it streams in after it) and, if so, whether its
+    /// wanted tier is in. HL lifts the curtain when the near set is in (`IsStreamingCompleteAtLocation`,
+    /// high-priority levels); the rest streams in behind it. Detail tiers beyond [`initial_near_m`] with
+    /// a proxy don't hold it; proxies, shells and always-loaded levels do, so there is never a hole —
+    /// except a far proxy not converted from the install yet (a first run: see [`cold_far_waits`]).
+    pub fn initial_wait(&self, r: &RegionState, tiers: &Tiers) -> Option<bool> {
+        let near_m = initial_near_m();
+        let w = r.want?;
+        let key = TierKey { region: r.key.clone(), tier: w };
+        let tier = tiers.get(&key);
+        let far = near_m > 0.0 && !r.always && r.dist > near_m;
+        // Decided once per region (one file check), so the set the bar counts stays the same.
+        let cold = || {
+            let dir = tier.map(|t| t.dir.clone()).or_else(|| r.proxy.clone());
+            let mut memo = self.cold_far.lock().unwrap_or_else(|e| e.into_inner());
+            *memo.entry(r.key.clone()).or_insert_with(|| dir.is_some_and(|d| !d.join("tier_report.json").is_file()))
+        };
+        if !holds_initial(far, w, r.proxy.is_some(), cold_far_waits(), cold) {
+            return None;
+        }
+        Some(tier.is_some_and(|t| t.phase == TierPhase::Failed || (t.is_ready() && (!r.collide || t.is_settled()))))
+    }
+
+    /// The initial set's tiers: (in, waited on) — the loading screens' bar while the world loads.
+    pub fn initial_progress(&self, tiers: &Tiers) -> (usize, usize) {
+        self.regions.iter().filter_map(|r| self.initial_wait(r, tiers)).fold((0, 0), |(done, all), ready| (done + ready as usize, all + 1))
+    }
+
+    /// Far proxies left to convert after the reveal (a first run), for the log.
+    fn cold_far_count(&self) -> usize {
+        self.cold_far.lock().map_or(0, |m| m.values().filter(|c| **c).count())
+    }
+}
+
+/// Whether a wanted tier holds the initial set ([`WorldStream::initial_wait`]): near ones and the
+/// always-loaded do; a far detail tier with a proxy doesn't; a far proxy does unless it was not
+/// converted yet (`cold`, asked only for far proxies) and [`cold_far_waits`] is off.
+fn holds_initial(far: bool, want: TierKind, has_proxy: bool, cold_far_wait: bool, cold: impl FnOnce() -> bool) -> bool {
+    match want {
+        TierKind::Detail => !(far && has_proxy),
+        TierKind::Proxy => !far || cold_far_wait || !cold(),
+    }
+}
+
+/// `OPENHL_INITIAL_COLD_FAR=1`: far proxies not converted yet hold the initial set too (the 1.0.3
+/// rule). By default a fresh install converts them after the reveal: the initial set of the castle
+/// start is ~520 far proxies and ~130 near tiers, and converting all of them from the install held a
+/// 6-core laptop on the loading screen for minutes (the 12-thread profile here: 145 s).
+fn cold_far_waits() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OPENHL_INITIAL_COLD_FAR").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// Whether the texture survey holds the world's wants (and so the initial load) until it is done.
@@ -1652,6 +1708,23 @@ fn choose_tiers(
                     _ => None,
                 };
                 let dir = lod2.or(seasonal).or_else(|| r.dir(w).cloned()).expect("wanted tier has a dir");
+                // A first run: a far proxy not converted yet does not hold the initial set
+                // (`WorldStream::initial_wait`), and is not even started before it is in, nor while a
+                // loading screen is still up: converting it beside the near set (594 of 681 tiers
+                // converted before the reveal on the 12-thread profile) took the CPU, disk and memory
+                // the near set waited on, and its pipelines joined the shader wait (258 compiling at
+                // the 180 s cap). Behind the launcher's menus it loads once the near set is in.
+                if (!ws.initial_ready || crate::loadscreen::screen_up()) && w == TierKind::Proxy && tiers.get(&key).is_none() {
+                    let near_m = initial_near_m();
+                    let far = near_m > 0.0 && !r.always && r.dist > near_m;
+                    let cold = || {
+                        let mut memo = ws.cold_far.lock().unwrap_or_else(|e| e.into_inner());
+                        *memo.entry(r.key.clone()).or_insert_with(|| !dir.join("tier_report.json").is_file())
+                    };
+                    if !holds_initial(far, w, true, cold_far_waits(), cold) {
+                        continue;
+                    }
+                }
                 // rc176: a tier arriving while the world is on screen dithers in (`world::fade`);
                 // never behind a curtain, under the VRAM shed, or for rooms (their doors gate them).
                 let fade_in = fades && !r.always && !super::areas::is_interior_kind(&r.kind);
@@ -1773,17 +1846,8 @@ fn update_level_state(
     let Some(mut stream) = stream else { return };
     let now = time.elapsed_secs();
     if !stream.initial_ready {
-        // HL lifts the curtain when the near set is in (`IsStreamingCompleteAtLocation`, high-priority
-        // levels); the rest streams in behind it. Detail tiers beyond `initial_near_m()` don't hold the
-        // initial load (proxies, shells and always-loaded levels still do, so there is never a hole).
-        let near_m = initial_near_m();
-        let all = !stream.survey_pending() && stream.regions.iter().all(|r| match r.want {
-            None => true,
-            Some(TierKind::Detail) if near_m > 0.0 && !r.always && r.dist > near_m && r.proxy.is_some() => true,
-            Some(w) => tiers.get(&TierKey { region: r.key.clone(), tier: w }).is_some_and(|t| {
-                t.phase == TierPhase::Failed || (t.is_ready() && (!r.collide || t.is_settled()))
-            }),
-        });
+        // What holds it: `WorldStream::initial_wait`.
+        let all = !stream.survey_pending() && stream.regions.iter().all(|r| stream.initial_wait(r, &tiers) != Some(false));
         let timeout = stream.started.elapsed().as_secs_f32() > settings.initial_timeout_s;
         if all || timeout {
             if timeout && !all {
@@ -1802,6 +1866,10 @@ fn update_level_state(
                 .iter()
                 .filter_map(|r| r.want.map(|w| format!("{}/{}", r.key, w.name())))
                 .collect();
+            let cold = stream.cold_far_count();
+            if cold > 0 {
+                info!("world: {cold} far proxies not converted yet stream in after the initial set (first run; OPENHL_INITIAL_COLD_FAR=1 = they hold it)");
+            }
             info!("world: initial set ready in {s:.2} s ({} tiers: {})", wanted.len(), wanted.join(", "));
             *last = f32::MIN;
         }
@@ -2310,6 +2378,26 @@ mod covered_budget_tests {
         s.dark_budget_ms = 5.0;
         s.dark_max_entities = 100;
         assert_eq!(covered_budgets(&s, true), (14.0, 2500));
+    }
+}
+
+#[cfg(test)]
+mod initial_set_tests {
+    use super::*;
+
+    /// A fresh install's far proxies (not converted yet) stream in after the initial set; converted
+    /// ones, near ones and near detail hold it as before; far detail with a proxy never did. The disk
+    /// is asked only about far proxies.
+    #[test]
+    fn cold_far_proxies_do_not_hold_the_first_load() {
+        let never = || -> bool { panic!("only a far proxy asks the disk") };
+        assert!(holds_initial(false, TierKind::Detail, true, false, never));
+        assert!(!holds_initial(true, TierKind::Detail, true, false, never));
+        assert!(holds_initial(true, TierKind::Detail, false, false, never), "no proxy to stand in");
+        assert!(holds_initial(false, TierKind::Proxy, true, false, never));
+        assert!(!holds_initial(true, TierKind::Proxy, true, false, || true), "far and not converted");
+        assert!(holds_initial(true, TierKind::Proxy, true, false, || false), "far and converted: no pop-in");
+        assert!(holds_initial(true, TierKind::Proxy, true, true, never), "OPENHL_INITIAL_COLD_FAR=1");
     }
 }
 

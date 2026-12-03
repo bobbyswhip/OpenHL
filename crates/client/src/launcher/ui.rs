@@ -435,7 +435,7 @@ impl LauncherState {
             retry_prep: false,
             settings_dirty: false,
             error_reports: shared::paths::openhl_home().map(|h| bugreport::consent(&h)).unwrap_or_default(),
-            update: Default::default(),
+            update: super::update::Notice { after_crash: crate::release::session::verdict().bad > 0, ..Default::default() },
             update_check: super::update::start(),
             pack_gate: Default::default(),
             pack_prompt: None,
@@ -567,6 +567,8 @@ impl LauncherState {
 
 /// Applies a finished account call.
 pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Option<u32>>) {
+    // The menus are up (`release::session`: a crash from here on did not stop the launcher starting).
+    crate::release::session::reached(crate::release::session::Stage::Menu);
     if state.v3 {
         flow_tick(&mut state);
     }
@@ -877,9 +879,9 @@ fn trust_in_one_step() -> bool {
 /// v3, once a frame: PLAY's flow (worker answers and timers), its sign-in step, and a redraw when
 /// its phase changes.
 fn flow_tick(state: &mut LauncherState) {
+    // (The check stays held: it asks again every few hours while OpenHL is open.)
     if let Some(found) = state.update_check.as_ref().and_then(|c| c.lock().ok().and_then(|mut g| g.take())) {
         state.update.release = Some(found);
-        state.update_check = None;
         state.dirty = true;
     }
     let now = state.now();
@@ -2153,7 +2155,10 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         Act::CaptureBind(a) => state.capture = Some(super::shell::Capture::Bind(*a)),
         Act::CapturePtt => state.capture = Some(super::shell::Capture::Ptt),
         Act::Shell(op) => state.ops.push(op.clone()),
-        Act::Play => state.start_flow(Goal::Play, None),
+        Act::Play => {
+            crate::release::session::reached(crate::release::session::Stage::Play);
+            state.start_flow(Goal::Play, None);
+        }
 
         Act::CancelPlay => {
             state.flow.cancel();
@@ -2527,7 +2532,7 @@ pub(super) fn render_quality(q: super::QualityChoice) -> crate::render::Quality 
 }
 
 /// Opens `url` in the player's browser.
-fn open_url(url: &str) {
+pub(super) fn open_url(url: &str) {
     #[cfg(windows)]
     let r = std::process::Command::new("explorer").arg(url).spawn();
     #[cfg(not(windows))]

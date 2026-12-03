@@ -896,6 +896,15 @@ pub fn build_lod(g: &CompGeom, s: usize) -> (Mesh, usize) {
     build_lod_morph(g, s, None)
 }
 
+/// A terrain LOD mesh lives on the GPU only: nothing reads its vertices back (collision, grass and
+/// the path overlay read [`CompGeom`]; culling uses the chunk's own `Aabb`), and every LOD of every
+/// loaded component kept a second copy in main memory (~120 MiB at the castle).
+/// `OPENHL_TERRAIN_MESH_MAIN=1` keeps that copy (A/B).
+fn lod_mesh_usage() -> RenderAssetUsages {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *V.get_or_init(|| std::env::var("OPENHL_TERRAIN_MESH_MAIN").is_ok_and(|v| v.trim() == "1")) { RenderAssetUsages::default() } else { RenderAssetUsages::RENDER_WORLD }
+}
+
 /// [`build_lod`] with the geomorph attributes toward `next` = (coarser stride, the distance it
 /// takes over at); `None` = the last LOD (zero offsets).
 pub fn build_lod_morph(g: &CompGeom, s: usize, next: Option<(usize, f32)>) -> (Mesh, usize) {
@@ -985,7 +994,7 @@ pub fn build_lod_morph(g: &CompGeom, s: usize, next: Option<(usize, f32)>) -> (M
     } else {
         Indices::U32(idx)
     };
-    let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+    let mesh = Mesh::new(PrimitiveTopology::TriangleList, lod_mesh_usage())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
         .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)

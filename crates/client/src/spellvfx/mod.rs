@@ -646,7 +646,7 @@ impl Plugin for SpellVfxPlugin {
         revelio::build(app);
         transform::build(app);
         app.init_resource::<SimStats>()
-            .add_systems(Update, (load_library, demo_world_fx, end_freezes, trace_effects))
+            .add_systems(Update, (load_library, demo_world_fx, end_freezes, trace_effects, log_lazy_gpu))
             .add_systems(PostUpdate, (lifetime::stage_runs, ground_effects, step_effects).chain().after(TransformSystems::Propagate).before(render::draw_effects));
     }
 }
@@ -908,6 +908,55 @@ fn split_bound_key(key: &str) -> Option<(&str, Vec<(String, f32)>)> {
     (!binds.is_empty()).then_some((path, binds))
 }
 
+/// `OPENHL_SPELLVFX_GPU_EAGER=1`: every GPU emitter's compute shader is parsed at load, as before
+/// 1.0.4 (A/B). Default: parsed when its effect first plays (`hlassets::niagara::gpu::LazyProgram`):
+/// the library's 783 parsed programs were ~200 MiB of heap, most of them for effects a session
+/// never shows. The parse runs on the simulation thread that ticks the effect, never in a frame.
+fn gpu_eager() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OPENHL_SPELLVFX_GPU_EAGER").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// A GPU emitter's program as [`build_gpu`] made it.
+enum BuiltGpu {
+    Parsed(Arc<hlassets::niagara::gpu::GpuProgram>),
+    Lazy(Arc<hlassets::niagara::gpu::LazyProgram>),
+}
+
+impl BuiltGpu {
+    fn attach(self, cs: &mut sim::CompiledSystem, emitter: usize) {
+        match self {
+            BuiltGpu::Parsed(p) => cs.attach_gpu([(emitter, p)]),
+            BuiltGpu::Lazy(p) => cs.attach_gpu_lazy([(emitter, p)]),
+        }
+    }
+}
+
+/// HL's compute shaders for `scripts` (found in the shader archives or the cache), parsed now or
+/// on first use ([`gpu_eager`]).
+fn build_gpu(p: &hlassets::provider::Provider, scripts: &[asset::Script], cache: Option<&std::path::Path>) -> Vec<anyhow::Result<BuiltGpu>> {
+    use hlassets::niagara::gpu;
+    if gpu_eager() {
+        gpu::build_programs(p, scripts, cache).into_iter().map(|r| r.map(BuiltGpu::Parsed)).collect()
+    } else {
+        gpu::build_programs_lazy(p, scripts, cache).into_iter().map(|r| r.map(BuiltGpu::Lazy)).collect()
+    }
+}
+
+/// Every 30 s while it changes: how many GPU emitter programs were compiled on first use.
+fn log_lazy_gpu(time: Res<Time<Real>>, mut last: Local<(f32, u64)>) {
+    let now = time.elapsed_secs();
+    if now - last.0 < 30.0 {
+        return;
+    }
+    last.0 = now;
+    let (n, total_ms, max_ms) = hlassets::niagara::gpu::lazy_stats();
+    if n != last.1 {
+        last.1 = n;
+        info!("spellvfx: {n} GPU emitter program(s) compiled on first use so far ({total_ms:.0} ms on simulation threads, longest {max_ms:.1} ms)");
+    }
+}
+
 /// Background load of everything our spells' HL tools use.
 fn load_all() -> LoadResult {
     let t0 = std::time::Instant::now();
@@ -972,13 +1021,13 @@ fn load_all() -> LoadResult {
         }
     }
     let cache = hlassets::locate::find_install().ok().and_then(|i| hlassets::locate::cache_dir(&i.build_id).ok()).map(|d| d.join("spellvfx_gpu_v1"));
-    let built = hlassets::niagara::gpu::build_programs(&p, &gpu_jobs.iter().map(|j| j.2.clone()).collect::<Vec<_>>(), cache.as_deref());
+    let built = build_gpu(&p, &gpu_jobs.iter().map(|j| j.2.clone()).collect::<Vec<_>>(), cache.as_deref());
     let (mut gpu_ok, mut gpu_err) = (0usize, 0usize);
     for ((path, i, _), b) in gpu_jobs.iter().zip(built) {
         match b {
             Ok(prog) => {
                 if let Some(Some((cs, _))) = pending.get_mut(path) {
-                    cs.attach_gpu([(*i, prog)]);
+                    prog.attach(cs, *i);
                     gpu_ok += 1;
                 }
             }
@@ -990,7 +1039,11 @@ fn load_all() -> LoadResult {
             }
         }
     }
-    out.report.push(format!("GPU emitters: {gpu_ok} running on HL's compute shaders, {gpu_err} without ({:.0} ms)", t_gpu.elapsed().as_secs_f32() * 1000.0));
+    out.report.push(format!(
+        "GPU emitters: {gpu_ok} running on HL's compute shaders{}, {gpu_err} without ({:.0} ms)",
+        if gpu_eager() { "" } else { " (each compiled when its effect first plays)" },
+        t_gpu.elapsed().as_secs_f32() * 1000.0
+    ));
     let (mut n_cpu, mut n_gpu, mut n_sys) = (0usize, 0usize, 0usize);
     let mut systems: HashMap<String, Option<Arc<LoadedSystem>>> = HashMap::new();
     // HL's scalability: each system's effect type (shared, loaded once) + its overrides.

@@ -519,7 +519,9 @@ fn census(
             .unwrap_or_else(|| format!("terrain {} #{}", c.terrain, c.index));
         probe.chunks.push((e, name.clone()));
         let m = meshes.get(&mesh.0);
-        let mesh_s = m.map_or("MISSING".to_owned(), |m| format!("{} verts, lod {}/{} stride {}", m.count_vertices(), c.current, c.lods.len(), c.lods[c.current].0));
+        // (The LOD meshes are render-world-only, `data::lod_mesh_usage`: the vertex count shows only with the A/B copy.)
+        let verts = |m: &Mesh| if crate::meshmem::readable(m) { format!("{} verts, ", m.count_vertices()) } else { String::new() };
+        let mesh_s = m.map_or("MISSING".to_owned(), |m| format!("{}lod {}/{} stride {}", verts(m), c.current, c.lods.len(), c.lods[c.current].0));
         let mat = materials.get(&c.material);
         let imgs = mat.map_or("material MISSING".to_owned(), |m| {
             let x = &m.extension;

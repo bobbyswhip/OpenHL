@@ -1160,7 +1160,7 @@ fn readable(mesh: &Mesh) -> bool {
 }
 
 /// Metres per UV unit of a mesh (area-weighted over UV_0); 0 when it has no usable UVs.
-fn mesh_density(mesh: &Mesh) -> f32 {
+pub(crate) fn mesh_density(mesh: &Mesh) -> f32 {
     let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
         return 0.0;
     };
@@ -1379,6 +1379,7 @@ fn plan(
     over: Option<Res<crate::world::stream::StreamOverride>>,
     orbits: Query<(&Camera, &GlobalTransform, &crate::camera::OrbitCam)>,
     mut par: Local<bevy::utils::Parallel<PassLocal>>,
+    mesh_mem: Option<Res<crate::meshmem::MeshMem>>,
 ) {
     let t0 = Instant::now();
     let view = DemandView {
@@ -1387,7 +1388,7 @@ fn plan(
         // The camera looks at its pivot from `arm` metres back.
         orbit: orbits.iter().find(|(c, ..)| c.is_active).map(|(_, gt, o)| (gt.translation() + gt.forward() * o.arm, o.arm)),
     };
-    plan_step(&mut ts, &settings, &meshes, &materials, &all, &drawn, &cams, view, &mut par, t0);
+    plan_step(&mut ts, &settings, (&meshes, mesh_mem.as_deref()), &materials, &all, &drawn, &cams, view, &mut par, t0);
     ts.plan_frame_ms = t0.elapsed().as_secs_f32() * 1000.0;
 }
 
@@ -1514,7 +1515,7 @@ fn idle_backoff() -> bool {
 fn plan_step(
     ts: &mut TexStream,
     settings: &TexStreamSettings,
-    meshes: &Assets<Mesh>,
+    (meshes, mesh_mem): (&Assets<Mesh>, Option<&crate::meshmem::MeshMem>),
     materials: &Assets<StandardMaterial>,
     all: &Query<Entity, (With<Mesh3d>, With<MeshMaterial3d<StandardMaterial>>)>,
     drawn: &Query<Drawn>,
@@ -1525,9 +1526,14 @@ fn plan_step(
 ) {
     // Mesh texel densities (budgeted).
     while let Some(id) = ts.density_queue.pop() {
-        // A mesh kept only for the render world (content pack props) has no vertex data to read here;
-        // reading it panics. Such meshes carry no streamed textures: density 0.
-        let d = meshes.get(id).filter(|m| readable(m)).map_or(0.0, mesh_density);
+        // A mesh kept only for the render world has no vertex data to read here (reading it
+        // panics). A world mesh released after its upload (`meshmem`) left its density behind;
+        // the others (content pack props) carry no streamed textures: density 0.
+        let d = match meshes.get(id) {
+            Some(m) if readable(m) => mesh_density(m),
+            Some(_) => mesh_mem.and_then(|x| x.facts(id)).map_or(0.0, |f| f.density),
+            None => 0.0,
+        };
         ts.density.insert(id, d);
         if t0.elapsed().as_secs_f32() * 1000.0 > settings.density_ms {
             break;

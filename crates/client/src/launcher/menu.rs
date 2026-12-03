@@ -133,6 +133,13 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
             let label = if f.action() == super::flow::FailAction::Update && !super::flow::can_update() { "Try again" } else { f.action_label() };
             btn(commands, col, theme, label, Act::FailAction, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
         }
+        // A newer OpenHL after a session that ended badly (`launcher::update`): the update first,
+        // Play still one click away.
+        _ if st.update.first() => {
+            let line = st.update.line().unwrap_or_default();
+            btn(commands, col, theme, &line, Act::UpdateNow, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
+            btn(commands, col, theme, "Play", Act::Play, Btn::Normal, MENU_W * s, MENU_H * s, s);
+        }
         _ => {
             btn(commands, col, theme, "Play", Act::Play, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
         }
@@ -147,7 +154,7 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
     }
     // A newer OpenHL (`launcher::update`): one row as wide as the menu, "Update to X" and Later
     // ("Updating…" once pressed).
-    if let Some(line) = st.update.line() {
+    if let Some(line) = st.update.line().filter(|_| !st.update.first()) {
         if st.update.updating {
             commands.spawn((theme.text(line, 16.0 * s, theme.gold, FontRole::Body), ChildOf(col)));
         } else {

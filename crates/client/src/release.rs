@@ -24,6 +24,7 @@ use hlassets::cachecheck::utc_stamp;
 pub mod autoreport;
 pub mod scrub;
 pub mod sendreport;
+pub mod session;
 
 /// Log files kept (oldest deleted first).
 pub const KEEP_LOGS: usize = 10;
@@ -103,18 +104,27 @@ pub fn log_hint() -> String {
         .unwrap_or_else(|| "(no log folder)".into())
 }
 
+/// The notice's last argument when it offers the update (Yes / No).
+const OFFER_UPDATE: &str = "update";
+
 /// Shows `text` in a native message box from a detached helper process, without waiting for it.
 /// No-op for console subcommands and unattended runs (the caller has logged the reason already).
+/// A newer OpenHL this PC already heard of (`launcher::update`'s cache; never the network) is
+/// offered in the same box: Yes updates from the helper. Else an installed copy names its
+/// Start-menu **Update OpenHL**, which works even when OpenHL can't start.
 pub fn exit_notice(title: &str, text: &str) {
     if !WINDOWED.load(std::sync::atomic::Ordering::Relaxed) || unattended() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else { return };
+    let newer = crate::launcher::update::known_newer().map(|r| r.version);
+    let text = notice_with_update(text, newer.as_deref(), crate::launcher::update::installed());
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg(NOTICE_ARG)
-        .arg(title)
-        .arg(text)
-        .env(NO_DIALOG_ENV, "1")
+    cmd.arg(NOTICE_ARG).arg(title).arg(text);
+    if newer.is_some() {
+        cmd.arg(OFFER_UPDATE);
+    }
+    cmd.env(NO_DIALOG_ENV, "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -129,16 +139,30 @@ pub fn exit_notice(title: &str, text: &str) {
     }
 }
 
-/// The notice process: one message box, then exit.
+/// An exit notice's text with the way to a newer version: the offer (`newer`), else the
+/// Start-menu shortcut (`installed`: the installer's layout, which has it).
+fn notice_with_update(text: &str, newer: Option<&str>, installed: bool) -> String {
+    match newer {
+        Some(v) => format!("{text}\n\nUpdate to OpenHL {v} now?"),
+        None if installed => format!("{text}\n\nTo update or repair OpenHL: Start menu > Update OpenHL."),
+        None => text.to_owned(),
+    }
+}
+
+/// The notice process: one message box, then exit (Yes on an update offer updates).
 pub fn notice_main(mut args: impl Iterator<Item = String>) {
     let title = args.next().unwrap_or_else(|| "OpenHL".into());
     let text = args.next().unwrap_or_default();
-    let _ = rfd::MessageDialog::new()
+    let offer = args.next().as_deref() == Some(OFFER_UPDATE);
+    let answer = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title(&title)
         .set_description(&text)
-        .set_buttons(rfd::MessageButtons::Ok)
+        .set_buttons(if offer { rfd::MessageButtons::YesNo } else { rfd::MessageButtons::Ok })
         .show();
+    if offer && answer == rfd::MessageDialogResult::Yes {
+        crate::launcher::update::update_known();
+    }
 }
 
 /// The text of a crash notice.
@@ -151,6 +175,7 @@ fn crash_text(crash: Option<&Path>, log: &str) -> String {
 
 /// The process is about to exit after a panic: say so (see [`exit_notice`]) and offer the report.
 pub fn crash_notice() {
+    session::end(session::End::Panic);
     autoreport::session_end();
     let crash = LAST_CRASH.lock().ok().and_then(|c| c.clone());
     exit_notice("OpenHL crashed", &crash_text(crash.as_deref(), &log_hint()));
@@ -665,6 +690,16 @@ mod tests {
         for f in [&["openhl", "play", "--exit-after", "30"][..], &["openhl", "play", "--autotest"], &["openhl", "play", "--bot", "square"], &["openhl", "--launcher-test", "x"], &["openhl", "create", "--exit-after=5"]] {
             assert!(unattended_in(none, &args(f)), "{f:?}");
         }
+    }
+
+    /// A crash's box offers a newer version this PC already knows of, else names the Start-menu
+    /// shortcut (installed copies only), else stays as it was.
+    #[test]
+    fn exit_notice_names_the_way_to_update() {
+        let t = notice_with_update("OpenHL crashed.", Some("1.0.4"), true);
+        assert!(t.ends_with("\n\nUpdate to OpenHL 1.0.4 now?"), "{t}");
+        assert!(notice_with_update("OpenHL crashed.", None, true).ends_with("Start menu > Update OpenHL."));
+        assert_eq!(notice_with_update("OpenHL crashed.", None, false), "OpenHL crashed.");
     }
 
     #[test]

@@ -1454,6 +1454,7 @@ fn fix_mirrored_parts(
     mut commands: Commands,
     mut parts: Query<(Entity, &GlobalTransform, &mut Mesh3d), (With<ObjectOwned>, Without<MirrorChecked>)>,
     mut meshes: ResMut<Assets<Mesh>>,
+    (server, mesh_mem): (Option<Res<AssetServer>>, Option<Res<crate::meshmem::MeshMem>>),
     mut cache: Local<HashMap<AssetId<Mesh>, Handle<Mesh>>>,
     mut frames: Local<u32>,
 ) {
@@ -1474,7 +1475,20 @@ fn fix_mirrored_parts(
             let flipped = match cache.get(&mesh.0.id()) {
                 Some(h) => h.clone(),
                 None => {
-                    let Some(m) = meshes.get(&mesh.0).map(crate::world::tier::flipped_mesh) else { continue }; // not loaded yet: retry
+                    // (`meshmem::read`: a pool mesh a tier shares, or a tier's mirrored copy under a
+                    // wind proxy, may have been released to the render world.)
+                    let src = match server.as_deref() {
+                        Some(s) => crate::meshmem::read(&meshes, mesh_mem.as_deref(), s, mesh.0.id()),
+                        None => meshes.get(&mesh.0).filter(|m| crate::meshmem::readable(m)).map(std::borrow::Cow::Borrowed),
+                    };
+                    let Some(m) = src.map(|m| crate::world::tier::flipped_mesh(&m)) else {
+                        // Not loaded yet: retry. A render-world-only mesh with nothing behind it
+                        // cannot be mirrored: it keeps its winding, and is not asked again.
+                        if meshes.get(&mesh.0).is_some() {
+                            commands.entity(e).insert(MirrorChecked);
+                        }
+                        continue;
+                    };
                     let h = meshes.add(m);
                     cache.insert(mesh.0.id(), h.clone());
                     h

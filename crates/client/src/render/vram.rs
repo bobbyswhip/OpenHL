@@ -1542,6 +1542,7 @@ fn breakdown(
     tiers: Option<Res<crate::world::tier::Tiers>>,
     parts: TierParts,
     cams: Query<&GlobalTransform, With<Camera3d>>,
+    mesh_mem: Option<Res<crate::meshmem::MeshMem>>,
     mut last: Local<f32>,
     mut step: Local<u8>,
 ) {
@@ -1596,10 +1597,10 @@ fn breakdown(
         breakdown_images(&images, stream.as_deref(), &server);
     }
     if on[2] {
-        breakdown_meshes(&meshes);
+        breakdown_meshes(&meshes, mesh_mem.as_deref());
     }
     if on[3] {
-        breakdown_tiers(&meshes, tiers.as_deref(), &parts, &cams);
+        breakdown_tiers(&meshes, mesh_mem.as_deref(), tiers.as_deref(), &parts, &cams);
     }
     // rc93 perf (diagnostic, `OPENHL_PERF_HITCH`): what each part costs the main thread.
     if crate::perf::hitch_threshold().is_some() {
@@ -1653,16 +1654,24 @@ fn breakdown_images(images: &Assets<Image>, stream: Option<&crate::texstream::Te
     );
 }
 
-fn breakdown_meshes(meshes: &Assets<Mesh>) {
+fn breakdown_meshes(meshes: &Assets<Mesh>, mem: Option<&crate::meshmem::MeshMem>) {
     // Meshes still holding CPU data (main+render usage): vertex bytes by kind. Render-only meshes
-    // have dropped their data and only count.
+    // have dropped their data and only count, except world meshes released after their upload
+    // (`meshmem`), whose sizes were kept: they count as static.
     let (mut skinned, mut morph, mut statics, mut gone) = ((0u64, 0u32), (0u64, 0u32), (0u64, 0u32), 0u32);
     let mut stride: std::collections::BTreeMap<u64, u32> = std::collections::BTreeMap::new();
-    for (_, m) in meshes.iter() {
+    for (id, m) in meshes.iter() {
         // Render-only meshes have handed their data to the render world: every plain accessor
         // panics on them (the `npc_cost_log` crash in render-3), so test with a `try_` one first.
         if m.try_contains_attribute(Mesh::ATTRIBUTE_POSITION).is_err() {
-            gone += 1;
+            match mem.and_then(|x| x.facts(id)) {
+                Some(f) => {
+                    statics.0 += f.gpu_bytes();
+                    statics.1 += 1;
+                    *stride.entry(f.vertex_size as u64).or_default() += 1;
+                }
+                None => gone += 1,
+            }
             continue;
         }
         let n = m.count_vertices() as u64;
@@ -1698,7 +1707,7 @@ fn breakdown_meshes(meshes: &Assets<Mesh>) {
 
 type TierParts<'w, 's> = Query<'w, 's, (&'static crate::world::tier::TierMember, &'static Mesh3d), bevy::ecs::query::Allow<bevy::ecs::entity_disabling::Disabled>>;
 
-fn breakdown_tiers(meshes: &Assets<Mesh>, tiers: Option<&crate::world::tier::Tiers>, parts: &TierParts, cams: &Query<&GlobalTransform, With<Camera3d>>) {
+fn breakdown_tiers(meshes: &Assets<Mesh>, mem: Option<&crate::meshmem::MeshMem>, tiers: Option<&crate::world::tier::Tiers>, parts: &TierParts, cams: &Query<&GlobalTransform, With<Camera3d>>) {
     // RC5 hall census: which tiers hold the mesh memory (unique meshes, CPU-side bytes; render-only
     // meshes count as 0). Detail/proxy tiers far from the camera are what an interior could drop.
     if let Some(tiers) = tiers {
@@ -1716,12 +1725,7 @@ fn breakdown_tiers(meshes: &Assets<Mesh>, tiers: Option<&crate::world::tier::Tie
         let mut rows: Vec<(u64, String)> = vec![];
         let (mut total, mut far) = (0u64, 0u64);
         for (id, (set, n)) in &per {
-            let bytes: u64 = set
-                .iter()
-                .filter_map(|i| meshes.get(*i))
-                .filter(|m| m.try_contains_attribute(Mesh::ATTRIBUTE_POSITION).is_ok())
-                .map(|m| m.count_vertices() as u64 * m.get_vertex_size() + m.indices().map_or(0, |i| i.len() as u64 * 4))
-                .sum();
+            let bytes: u64 = set.iter().map(|i| crate::meshmem::gpu_bytes(meshes, mem, *i)).sum();
             let (name, dist) = info.get(id).cloned().unwrap_or(("(unloading)".into(), None));
             total += bytes;
             if dist.is_some_and(|d| d > 150.0) {

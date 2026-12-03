@@ -1233,7 +1233,7 @@ mod extract_impl {
     pub fn upgrade_meta(file: &std::path::Path) -> Result<()> {
         let mut d = super::read_file(file)?;
         let install = locate::find_install()?;
-        let p = Provider::for_install(&install)?;
+        let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
         if d.meta < 2 {
             let inside_path = file.with_file_name(INSIDE_FILE);
             let tmp_in = hlassets::cache::unique_tmp(&inside_path);
@@ -1297,7 +1297,7 @@ mod extract_impl {
 
     pub fn run() -> Result<std::path::PathBuf> {
         let install = locate::find_install()?;
-        let p = Provider::for_install(&install)?;
+        let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
         let dir = locate::cache_dir(&install.build_id)?.join("look");
         let mut data = extract(&p, &install.build_id, &dir)?;
         data.key_sky_ratio = super::key_sky_ratios(&data, &dir.join(BIN_FILE));

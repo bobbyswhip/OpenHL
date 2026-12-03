@@ -267,6 +267,8 @@ mod decals;
 #[cfg(not(target_arch = "wasm32"))]
 mod video_convert;
 mod hlmaterial;
+// Main-world copies of uploaded world meshes released (docs/design/hardware-scaling.md §6).
+mod meshmem;
 // The player launcher (docs/design/launcher.md): `openhl` with no arguments, or
 // the hidden `--launcher-test <step>` used to screenshot it. Never runs for any
 // other subcommand.

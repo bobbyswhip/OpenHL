@@ -47,7 +47,7 @@ pub fn find_cached() -> Option<PathBuf> {
 /// Opens the install and writes everything into [`out_dir`]. Returns the directory.
 pub fn run() -> Result<PathBuf> {
     let install = locate::find_install()?;
-    let p = Provider::for_install(&install)?;
+    let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
     let dir = locate::cache_dir(&install.build_id)?.join("daynight");
     std::fs::create_dir_all(&dir)?;
     let mut data = read_data(&p)?;

@@ -1445,40 +1445,70 @@ impl RtWorld {
                             tex_files.insert(tp.to_ascii_lowercase(), tn.clone());
                         }
                         let need = !mat_dir.join(format!("{tn}.ktx2")).is_file() || !mat_dir.join(format!("{tn}.json")).is_file();
-                        if !need && !bake_needs {
+                        // Claimed before anything is decoded: a texture another tier is writing is not
+                        // decoded again here unless this material bakes from it.
+                        let claimed = need && self.try_claim(&format!("tex:{tn}"), &mat_dir.join(format!("{tn}.json")), pending);
+                        if !claimed && !bake_needs {
                             continue;
                         }
-                        let t = match Object::load_ref(p, *tr).and_then(|o| texture::decode_object(p, &o)) {
-                            Ok(t) => t,
-                            Err(e) => {
-                                errors.push(format!("texture {tn}: {e:#}"));
-                                continue;
-                            }
+                        let keyed = |mut t: texture::Texture| {
+                            t.name.clone_from(&tn);
+                            t
+                        };
+                        let opts = tex_export::cache_opts_for(p, *tr);
+                        // First run (cold cache): the cache keeps only levels up to `max_dim` of a world
+                        // texture, so a plain chain is read from those levels alone (`export_tail`).
+                        let tail = match (claimed && !bake_needs, opts.max_dim) {
+                            (true, Some(max)) => Object::load_ref(p, *tr).and_then(|o| texture::decode_object_tail(p, &o, max)).ok().and_then(|t| tex_export::export_tail(&keyed(t), &opts).ok().flatten()),
+                            _ => None,
+                        };
+                        let mut t = match tail {
+                            Some(_) => None,
+                            None => match Object::load_ref(p, *tr).and_then(|o| texture::decode_object(p, &o)) {
+                                Ok(t) => Some(t),
+                                Err(e) => {
+                                    if claimed {
+                                        self.release(&format!("tex:{tn}"));
+                                    }
+                                    errors.push(format!("texture {tn}: {e:#}"));
+                                    continue;
+                                }
+                            },
                         };
                         // The texture sidecar is written last and marks the texture (and its variants) done.
-                        if need && self.try_claim(&format!("tex:{tn}"), &mat_dir.join(format!("{tn}.json")), pending) {
-                            let opts = tex_export::cache_opts_for(p, *tr);
-                            let out = if tn == t.name {
-                                tex_export::export_with(&t, &opts)
-                            } else {
-                                let mut keyed = t.clone();
-                                keyed.name = tn.clone();
-                                tex_export::export_with(&keyed, &opts)
+                        if claimed {
+                            let out = match tail {
+                                Some(out) => Ok(out),
+                                // (Kept for the bake only when it bakes; else moved, not copied.)
+                                None => {
+                                    let full = if bake_needs { t.clone() } else { t.take() };
+                                    tex_export::export_with(&keyed(full.expect("decoded above")), &opts)
+                                }
                             };
+                            let written = out.map(|out| -> Result<u64> {
+                                let mut n = 0;
+                                for (f, b) in &out.files {
+                                    n += write_atomic(&mat_dir.join(f), b)?;
+                                }
+                                n += write_atomic(&mat_dir.join(format!("{tn}.json")), &serde_json::to_vec_pretty(&out.sidecar)?)?;
+                                errors.extend(out.variant_errors.into_iter().map(|e| format!("texture {tn}: {e}")));
+                                Ok(n)
+                            });
                             self.release(&format!("tex:{tn}"));
-                            match out {
-                                Ok(out) => {
-                                    for (f, b) in &out.files {
-                                        bytes += write_atomic(&mat_dir.join(f), b)?;
-                                    }
-                                    bytes += write_atomic(&mat_dir.join(format!("{tn}.json")), &serde_json::to_vec_pretty(&out.sidecar)?)?;
-                                    errors.extend(out.variant_errors.into_iter().map(|e| format!("texture {tn}: {e}")));
+                            match written {
+                                Ok(n) => {
+                                    // A failed write fails the material (no material JSON: redone next time).
+                                    bytes += n?;
                                     texw += 1;
                                 }
                                 Err(e) => errors.push(format!("texture {tn}: {e:#}")),
                             }
                         }
-                        decoded.insert(tn, t);
+                        // Only a bake reads decoded textures back: no other material holds its textures'
+                        // full chains until it finishes.
+                        if bake_needs && let Some(t) = t {
+                            decoded.insert(tn, t);
+                        }
                     }
                     // File names follow the keys: the material's own and its textures' leaves.
                     let rekey = |path: &str| -> Option<String> {

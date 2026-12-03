@@ -98,7 +98,8 @@ fn log_river_vertex_colors(
             continue;
         }
         *logged += 1;
-        let Some(m) = meshes.get(&mesh.0) else { continue };
+        // (A mesh already released to the render world, `meshmem`, has no vertices to report on.)
+        let Some(m) = meshes.get(&mesh.0).filter(|m| crate::meshmem::readable(m)) else { continue };
         let ranges = match m.attribute(crate::hlmaterial::layers::ATTRIBUTE_HL_VC) {
             Some(bevy::mesh::VertexAttributeValues::Unorm8x4(v)) if !v.is_empty() => {
                 let (mut b, mut a) = ((u8::MAX, 0u8), (u8::MAX, 0u8));

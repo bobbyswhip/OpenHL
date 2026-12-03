@@ -101,6 +101,23 @@ pub fn export_with(t: &Texture, opts: &ExportOpts) -> Result<TextureFiles> {
     Ok(out)
 }
 
+/// [`export_with`] for a texture read by `decode::texture::decode_object_tail` at `opts.max_dim`:
+/// `Some` only when no level it left unread reaches a file, i.e. the files are byte for byte what
+/// the full decode gives. That is a plain pass-through 2D chain without variants (`__orm`,
+/// `__height`, `__alpha` may re-encode from the top level), whose unread levels are exactly the
+/// ones `export_with` leaves to the install. `None`: decode it whole and use [`export_with`].
+pub fn export_tail(t: &Texture, opts: &ExportOpts) -> Result<Option<TextureFiles>> {
+    let Some(max) = opts.max_dim else { return Ok(None) };
+    if t.is_virtual || t.is_cube || t.slices > 1 || cube_strip(t).is_some() || packed_letters(&t.name).is_some() || t.name.to_ascii_uppercase().ends_with("_A") {
+        return Ok(None);
+    }
+    let unread = t.mips.iter().filter(|m| !m.data.is_empty() && crate::decode::texture::skipped_by_tail(m.width, m.height, max)).count() as u64;
+    let out = export_with(t, opts)?;
+    let left_out = out.sidecar.get("external_top").and_then(Value::as_u64).unwrap_or(0);
+    let plain = out.passthrough && out.files.len() == 1 && out.derived.is_empty();
+    Ok((plain && left_out == unread).then_some(out))
+}
+
 /// Levels `from..count` (largest first, level 0 = `width` x `height`) of a texture package's
 /// pass-through chain, read straight from the install: the levels a cache v14 file leaves out.
 /// Only those levels are read (`decode::texture::{locate, read_mip}`: the package header, then each
@@ -804,6 +821,85 @@ mod stream_tests {
         let full = export(&t).unwrap();
         let (_, full_orm) = ktx2::read_levels(&full.files.iter().find(|(f, _)| f == "T_Test_ORM__orm.ktx2").unwrap().1).unwrap();
         assert_eq!(full_orm[0], d.apply(&t.mips[0].data));
+    }
+
+    /// What `decode_object_tail` gives: the levels above `max` zero-filled at their stored size.
+    fn tail_of(t: &Texture, max: u32) -> Texture {
+        let mut t = t.clone();
+        for m in t.mips.iter_mut().filter(|m| crate::decode::texture::skipped_by_tail(m.width, m.height, max)) {
+            m.data = vec![0; m.data.len()];
+        }
+        t
+    }
+
+    /// A tail-decoded plain texture writes exactly the full decode's files and sidecar (cold
+    /// first-run conversion reads only the levels the cache keeps); one with variants, or whose
+    /// unread levels would reach a file, is refused.
+    #[test]
+    fn tail_export_is_byte_identical_or_refused() {
+        let opts = ExportOpts { zstd: Some(3), max_dim: Some(32) };
+        let mut plain = orm_texture();
+        plain.name = "T_Test_D".into();
+        plain.path = "/Game/T/T_Test_D".into();
+        let full = export_with(&plain, &opts).unwrap();
+        let tail = export_tail(&tail_of(&plain, 32), &opts).unwrap().expect("a plain chain exports from its tail");
+        assert_eq!(full.files, tail.files);
+        assert_eq!(full.sidecar, tail.sidecar);
+        assert_eq!(full.sidecar["external_top"], json!(2));
+        // Variants may re-encode from the top level: never from a tail.
+        assert!(export_tail(&tail_of(&orm_texture(), 32), &opts).unwrap().is_none());
+        // Nothing left to the install (no max_dim): the zeroed levels would be written.
+        assert!(export_tail(&tail_of(&plain, 32), &ExportOpts { zstd: Some(3), max_dim: None }).unwrap().is_none());
+        // A chain that does not start at the top mip (its first level is short): the unread level is
+        // not one export_with drops, so refused.
+        let mut odd = tail_of(&plain, 32);
+        odd.mips[0].data.truncate(8);
+        assert!(export_tail(&odd, &opts).unwrap().is_none());
+    }
+
+    /// The install's world textures: every one `export_tail` takes from `decode_object_tail` is
+    /// byte for byte the full decode's export. Needs a local install:
+    /// `OPENHL_TAIL_SAMPLE=<n> cargo test -p hlassets --lib --release -- --ignored tail_export_matches_the_install --nocapture`.
+    #[test]
+    #[ignore]
+    fn tail_export_matches_the_install() {
+        use crate::{decode::texture, locate, provider::Provider, zen::Object};
+        let install = locate::find_install().expect("no install");
+        let p = Provider::for_install(&install).expect("provider");
+        let n: usize = std::env::var("OPENHL_TAIL_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+        let mut paths: Vec<String> = p.packages().filter(|(_, path, map)| !map && path.starts_with("/Game/Environment") && path.rsplit('/').next().is_some_and(|l| l.starts_with("T_"))).map(|(_, path, _)| path.to_owned()).collect();
+        paths.sort();
+        let step = (paths.len() / n.max(1)).max(1);
+        let opts = cache_opts(true);
+        let (mut same, mut refused, mut read_full, mut read_tail) = (0usize, 0usize, 0u64, 0u64);
+        let mut bad = vec![];
+        for path in paths.iter().step_by(step).take(n) {
+            let Ok(h) = p.header_by_path(path) else { continue };
+            let Some(idx) = h.main_export() else { continue };
+            let Ok(o) = Object::load(&p, h, idx) else { continue };
+            let (Ok(full), Ok(tail)) = (texture::decode_object(&p, &o), texture::decode_object_tail(&p, &o, CACHE_MAX_DIM)) else { continue };
+            let Ok(want) = export_with(&full, &opts) else { continue };
+            match export_tail(&tail, &opts).unwrap() {
+                Some(got) => {
+                    if got.files != want.files || got.sidecar != want.sidecar {
+                        bad.push(path.clone());
+                    }
+                    same += 1;
+                    read_full += full.mips.iter().map(|m| m.data.len() as u64).sum::<u64>();
+                    read_tail += tail.mips.iter().filter(|m| !texture::skipped_by_tail(m.width, m.height, CACHE_MAX_DIM)).map(|m| m.data.len() as u64).sum::<u64>();
+                }
+                None => refused += 1,
+            }
+        }
+        eprintln!(
+            "tail export: {same} from the tail ({} differ), {refused} refused (decoded whole) of {} sampled; payload read {:.1} MiB instead of {:.1} MiB",
+            bad.len(),
+            same + refused,
+            read_tail as f64 / 1048576.0,
+            read_full as f64 / 1048576.0
+        );
+        assert!(bad.is_empty(), "differ: {:?}", &bad[..bad.len().min(20)]);
+        assert!(same > 0);
     }
 }
 

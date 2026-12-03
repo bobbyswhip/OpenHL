@@ -80,7 +80,25 @@ pub struct PackageHeader {
     pub chunk_len: u64,
 }
 
+/// Bytes the provider's parsed-header cache may hold (an estimate, [`PackageHeader::approx_bytes`]):
+/// `OPENHL_HEADER_CACHE_MIB`, default 256 MiB.
+pub fn header_cache_budget() -> usize {
+    static V: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OPENHL_HEADER_CACHE_MIB").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|v| *v > 0).unwrap_or(256) << 20)
+}
+
 impl PackageHeader {
+    /// Heap bytes this header holds, roughly (strings with their allocation overhead).
+    pub fn approx_bytes(&self) -> usize {
+        let s = |x: &String| x.capacity() + 40;
+        std::mem::size_of::<Self>()
+            + s(&self.path)
+            + s(&self.name)
+            + self.names.iter().map(s).sum::<usize>()
+            + self.exports.iter().map(|e| std::mem::size_of::<Export>() + s(&e.name)).sum::<usize>()
+            + (self.imports.len() + self.imported_packages.len()) * 8
+    }
+
     /// First export named like the package (the asset), else the first public one, else 0.
     pub fn main_export(&self) -> Option<usize> {
         let short = self.path.rsplit('/').next().unwrap_or(&self.path);
@@ -106,7 +124,8 @@ pub enum ObjRef {
 
 #[derive(Default)]
 pub struct ZenCache {
-    headers: Mutex<HashMap<u64, Arc<PackageHeader>>>,
+    /// Parsed headers, and an estimate of the bytes they hold (see [`header_cache_budget`]).
+    headers: Mutex<(HashMap<u64, Arc<PackageHeader>>, usize)>,
     /// Global import index (`FPackageObjectIndex`, package-import type) → (package, export).
     global_imports: Mutex<HashMap<u64, (u64, u32)>>,
     /// Packages whose exports are registered in `global_imports`.
@@ -267,11 +286,22 @@ impl Provider {
 
     /// Parsed header of a package (cached).
     pub fn header(&self, id: u64) -> Result<Arc<PackageHeader>> {
-        if let Some(h) = self.zen.headers.lock().unwrap().get(&id) {
+        if let Some(h) = self.zen.headers.lock().unwrap().0.get(&id) {
             return Ok(h.clone());
         }
         let h = Arc::new(self.header_uncached(id)?);
-        self.zen.headers.lock().unwrap().insert(id, h.clone());
+        let mut c = self.zen.headers.lock().unwrap();
+        // Bounded: a first run's conversion touches tens of thousands of packages, and keeping
+        // every header held 2.6 GB of the cold load's 8 GB heap. Past the budget the cache starts
+        // over (any header is parsed again on demand; holders keep their `Arc`s).
+        let size = h.approx_bytes();
+        if c.1 + size > header_cache_budget() {
+            c.0.clear();
+            c.1 = 0;
+        }
+        if c.0.insert(id, h.clone()).is_none() {
+            c.1 += size;
+        }
         Ok(h)
     }
 
@@ -297,7 +327,7 @@ impl Provider {
 
     /// Drops cached headers (memory bound for long runs).
     pub fn clear_header_cache(&self) {
-        self.zen.headers.lock().unwrap().clear();
+        *self.zen.headers.lock().unwrap() = Default::default();
     }
 
     /// Serialized bytes of one export.
@@ -533,5 +563,28 @@ mod tests {
         assert_eq!(p.class_name(&h, main), "StaticMesh");
         let o = Object::load(&p, h.clone(), main).unwrap();
         println!("{:#?}", o.props);
+    }
+
+    /// The header size estimate grows with what a header holds (the cache's budget counts it).
+    #[test]
+    fn header_size_estimate_counts_names_and_exports() {
+        let h = |names: usize, exports: usize| PackageHeader {
+            id: 1,
+            path: "/Game/A".into(),
+            name: "/Game/A".into(),
+            package_flags: 0,
+            cooked_header_size: 0,
+            names: (0..names).map(|i| format!("Name_{i:04}")).collect(),
+            imports: vec![0; 3],
+            exports: (0..exports).map(|i| Export { name: format!("E{i}"), cooked_serial_offset: 0, serial_size: 0, outer: 0, class: 0, super_: 0, template: 0, global_import: 0, flags: 0, filter: 0, data_offset: 0 }).collect(),
+            imported_packages: vec![],
+            bulk_data_start: 0,
+            chunk_len: 0,
+        };
+        let small = h(10, 1).approx_bytes();
+        let big = h(1000, 50).approx_bytes();
+        assert!(big > small * 20, "{small} {big}");
+        assert!(big > 1000 * (9 + 40), "every name string counted: {big}");
+        assert!(header_cache_budget() >= 1 << 20);
     }
 }

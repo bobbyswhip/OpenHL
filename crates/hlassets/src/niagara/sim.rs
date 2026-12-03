@@ -89,6 +89,8 @@ pub struct CompiledEmitter {
     pub layout: DataSetLayout,
     /// GPU emitters: HL's compute shader on the CPU (`super::gpu`), once attached.
     pub gpu: Option<Arc<super::gpu::GpuProgram>>,
+    /// ...or attached unparsed ([`CompiledSystem::attach_gpu_lazy`]): parsed when it first runs.
+    pub gpu_lazy: Option<Arc<super::gpu::LazyProgram>>,
     /// Event handlers resolved to their source emitter and event data set.
     pub events: Vec<CompiledEvent>,
     /// A Cascade emitter (`crate::cascade`): runs on the Cascade simulation, not on scripts.
@@ -115,7 +117,17 @@ impl CompiledEmitter {
     /// GPU emitters that sample a skeletal mesh run on a synthetic mesh built from the
     /// instance's body points ([`super::gpu::SkelMesh`]), CPU ones on the points themselves.
     pub fn runnable(&self) -> bool {
-        self.emitter.enabled && (self.cascade || self.gpu.is_some() || (!self.emitter.gpu && self.update.is_some() && self.spawn.is_some()))
+        self.emitter.enabled && (self.cascade || self.has_gpu() || (!self.emitter.gpu && self.update.is_some() && self.spawn.is_some()))
+    }
+
+    /// A compute shader is attached (parsed or not).
+    pub fn has_gpu(&self) -> bool {
+        self.gpu.is_some() || self.gpu_lazy.is_some()
+    }
+
+    /// The attached program, parsed now if it was attached lazily and this is its first use.
+    pub fn gpu_program(&self) -> Option<Arc<super::gpu::GpuProgram>> {
+        self.gpu.clone().or_else(|| self.gpu_lazy.as_ref().and_then(|l| l.get()))
     }
 
     pub fn needs_skeletal_mesh(&self) -> bool {
@@ -171,6 +183,7 @@ impl CompiledSystem {
                 exec_state,
                 layout: e.layout.clone(),
                 gpu: None,
+                gpu_lazy: None,
                 events: vec![],
                 cascade: system.cascade.is_some(),
                 cascade_collision: cascade_plan.is_some_and(|c| c.collides()),
@@ -199,6 +212,15 @@ impl CompiledSystem {
         for (i, p) in programs {
             if let Some(e) = self.emitters.get_mut(i) {
                 e.gpu = Some(p);
+            }
+        }
+    }
+
+    /// [`Self::attach_gpu`] with programs parsed on first use (`super::gpu::build_programs_lazy`).
+    pub fn attach_gpu_lazy(&mut self, programs: impl IntoIterator<Item = (usize, Arc<super::gpu::LazyProgram>)>) {
+        for (i, p) in programs {
+            if let Some(e) = self.emitters.get_mut(i) {
+                e.gpu_lazy = Some(p);
             }
         }
     }
@@ -1402,7 +1424,7 @@ impl Instance {
             let mut attr_index: Vec<u32> = rp.attrs.iter().map(|a| if a.is_empty() || a == "None" { u32::MAX } else { comp(a) }).collect();
             let acquire_reg = ce.layout.find("ID").and_then(|v| v.ints.get(1).copied()).unwrap_or(u32::MAX);
             attr_index.resize(attr_index.len().div_ceil(4).max(1) * 4, u32::MAX);
-            let r = if ce.gpu.is_some() {
+            let r = if ce.has_gpu() {
                 let g = &st.gpu;
                 super::gpu::ReadSource { di: k, id_to_index: g.id_to_index.clone(), spawned: g.spawned_ids.clone(), spawn_tag: g.tick.saturating_sub(1), acquire_reg, floats: Arc::new(g.floats.clone()), ints: Arc::new(g.ints.clone()), stride: g.capacity.max(1), count: g.count, attr_index }
             } else {
@@ -2023,7 +2045,10 @@ impl Instance {
             } else {
                 vec![]
             };
-            if let Some(prog) = ce.gpu.clone() {
+            if ce.has_gpu() {
+                // (A lazily attached program is parsed here, on the simulation thread, the first
+                // time any instance of the system ticks; one that does not parse never runs.)
+                let Some(prog) = ce.gpu_program() else { continue };
                 if self.emitters[em].gpu_failed {
                     continue;
                 }

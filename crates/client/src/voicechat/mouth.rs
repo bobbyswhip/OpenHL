@@ -71,7 +71,7 @@ pub fn drive_mouths(
                 let names = std::iter::once(e)
                     .chain(children.iter_descendants(e))
                     .filter_map(|c| meshes.get(c).ok())
-                    .find_map(|m| mesh_assets.get(&m.0).and_then(|m| m.morph_target_names().map(<[String]>::to_vec)))
+                    .find_map(|m| mesh_assets.get(&m.0).and_then(|m| m.try_morph_target_names().ok().flatten().map(<[String]>::to_vec)))
                     .unwrap_or_default();
                 if names.is_empty() {
                     continue; // mesh not loaded yet (or no morphs): try again next frame

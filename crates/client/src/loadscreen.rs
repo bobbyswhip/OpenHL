@@ -188,6 +188,25 @@ impl Gate {
     }
 }
 
+/// A loading screen is up (tracking, not yet playable; not the launcher's menus).
+static SCREEN_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a loading screen is up now: work that can wait for the reveal (a first run's far
+/// scenery, `world::stream`) waits, so the screen's own work (the near set, its shaders) has the
+/// machine.
+pub fn screen_up() -> bool {
+    SCREEN_UP.load(Ordering::Relaxed)
+}
+
+/// The stage line while the world waits on game files converted from the install.
+pub const FIRST_RUN_STAGE: &str = "Preparing game files, first time only";
+/// The shader stage on a cold driver cache (the driver keeps what it compiled for later launches).
+pub const FIRST_RUN_SHADERS: &str = "Preparing shaders, first time only";
+/// Slow (driver) compiles this session that make the shader wait a cold one: a warm cache still
+/// has a couple (the laptop's warm launch: 2), a cold one dozens (46 there, 115 on the 12-thread
+/// profile with an empty driver cache).
+const SHADERS_COLD_SLOW: u64 = 8;
+
 /// rc161: `OPENHL_LOAD_BAR_PARTIAL=0` = the bar moves only when a whole gate holds (rc160).
 fn partial_bar() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -212,6 +231,18 @@ pub struct Readiness {
     /// the pending gate's share by how much of that work is done ([`Readiness::fraction`]).
     textures_peak: usize,
     pipelines_peak: usize,
+    /// The world's initial set: (tiers in, tiers it waits on) (`WorldStream::initial_progress`), and
+    /// whether game files are being converted from the install (`world::direct::converting`).
+    world_progress: (usize, usize),
+    /// The most of the initial set seen in (0..1): the set grows as the start's wants settle, and
+    /// the bar never moves back.
+    world_done: f32,
+    converting: bool,
+    /// This session's driver compiles are cold ([`SHADERS_COLD_SLOW`] slow ones or more): the
+    /// shader gate gets a real share of the bar and says it is a one-time wait.
+    shaders_cold: bool,
+    /// The bar as last shown ([`Readiness::fraction`] never goes below it).
+    shown: f32,
     grounded_since: Option<f32>,
     pipelines_quiet: u32,
     /// Stall tracking for the pipelines gate: last frame's waiting count, slow-compile total and
@@ -242,6 +273,11 @@ impl Readiness {
             pipelines_waiting: 0,
             textures_peak: 0,
             pipelines_peak: 0,
+            world_progress: (0, 0),
+            world_done: 0.0,
+            converting: false,
+            shaders_cold: false,
+            shown: 0.0,
             grounded_since: None,
             pipelines_quiet: 0,
             pipelines_last: (0, 0, 0),
@@ -279,18 +315,30 @@ impl Readiness {
         if self.playable() {
             return 1.0;
         }
-        // The world is most of the wait; the rest share the remainder.
-        let w = [0.53, 0.1, 0.05, 0.05, 0.1, 0.07, 0.05, 0.03, 0.02];
+        // The world is most of the wait; the rest share the remainder. On a cold driver cache the
+        // shaders are a quarter of it (a first launch: 270 pipelines and ~60 s at "97%" otherwise).
+        let w = if self.shaders_cold { [0.45, 0.08, 0.04, 0.04, 0.06, 0.05, 0.23, 0.03, 0.02] } else { [0.53, 0.1, 0.05, 0.05, 0.1, 0.07, 0.05, 0.03, 0.02] };
         let done: f32 = Gate::ALL.iter().zip(w).filter(|(g, _)| self.holds(**g)).map(|(_, w)| w).sum();
         // rc161: a long texture or shader wait (a warm launch spent 106 s on "Preparing shaders" with
         // the bar standing still) moves the bar through that gate's share as its work drains.
         let part = |left: usize, peak: usize| if peak == 0 { 0.0 } else { 1.0 - left.min(peak) as f32 / peak as f32 };
-        let partial = match self.pending() {
+        // The world is most of a cold load (a first run converts it from the install): its share moves
+        // as the initial set's tiers come in, whichever gate is first pending.
+        let world = if self.holds(Gate::World) || !partial_bar() { 0.0 } else { w[Gate::World as usize] * self.world_done };
+        let partial = world + match self.pending() {
             Some(Gate::Textures) if partial_bar() => w[Gate::Textures as usize] * part(self.textures_pending, self.textures_peak),
             Some(Gate::Pipelines) if partial_bar() => w[Gate::Pipelines as usize] * part(self.pipelines_waiting, self.pipelines_peak),
             _ => 0.0,
         };
-        (done + partial).min(0.99)
+        (done + partial).min(0.99).max(self.shown)
+    }
+
+    /// Records the world's initial set: (tiers in, tiers it waits on).
+    fn note_world(&mut self, (done, all): (usize, usize)) {
+        self.world_progress = (done, all);
+        if all > 0 {
+            self.world_done = self.world_done.max(done.min(all) as f32 / all as f32);
+        }
     }
 
     /// Records this frame's waiting work (and its peak, for [`Readiness::fraction`]).
@@ -308,9 +356,15 @@ impl Readiness {
         if let Some(l) = crate::packs::stage_line(self.pending().is_none()) {
             return l;
         }
+        let world_pending = !self.holds(Gate::World) && self.pending().is_some();
         match self.pending() {
             None => "Ready".to_owned(),
-            Some(Gate::Pipelines) if self.pipelines_waiting > 0 => format!("{} ({} left)", Gate::Pipelines.stage(), self.pipelines_waiting),
+            // A first run converts the area from the install: a one-time wait, said once, with its count.
+            _ if world_pending && self.converting => match self.world_progress {
+                (done, all) if all > 0 => format!("{FIRST_RUN_STAGE} ({done}/{all})"),
+                _ => FIRST_RUN_STAGE.to_owned(),
+            },
+            Some(Gate::Pipelines) if self.pipelines_waiting > 0 => format!("{} ({} left)", if self.shaders_cold { FIRST_RUN_SHADERS } else { Gate::Pipelines.stage() }, self.pipelines_waiting),
             Some(g) => g.stage().to_owned(),
         }
     }
@@ -466,7 +520,8 @@ pub(crate) fn load_cap_for(unplayed: bool, concurrency: usize, world_loading: bo
 /// Raises / resets the vendored load cap each frame (see [`load_concurrency`]).
 fn pipeline_load_cap(r: Res<Readiness>, transit: Option<Res<crate::transit::TransitView>>, stream: Option<Res<WorldStream>>, mut last: Local<Option<usize>>) {
     let curtain = transit.is_some_and(|t| matches!(t.phase, crate::transit::Phase::Departing | crate::transit::Phase::Covering | crate::transit::Phase::Held));
-    let world_loading = stream.is_some_and(|s| !s.initial_ready);
+    // (Halved only while tier parses share the async compute pool: `OPENHL_TIER_POOL=0`.)
+    let world_loading = stream.is_some_and(|s| !s.initial_ready) && !crate::world::direct::tier_pool_separate();
     let n = load_cap_for(r.held || !r.playable() || curtain, load_concurrency(), world_loading);
     if *last != Some(n) {
         bevy::render::render_resource::openhl_pipelines::set_load_cap(n);
@@ -533,6 +588,7 @@ fn track(
     visual: Query<(), With<PlayerVisualReady>>,
     metered: Query<&Camera, With<bevy::post_process::auto_exposure::AutoExposure>>,
 ) {
+    SCREEN_UP.store(!r.playable() && !r.held, Ordering::Relaxed);
     if r.playable() || r.held {
         return;
     }
@@ -561,6 +617,15 @@ fn track(
         (Some(ws), Some(tiers)) => near_pending(ws, tiers, NEAR_M, false),
         _ => vec![],
     };
+    // (Until the texture survey is done only the always-loaded regions are wanted: not the set yet.)
+    if !r.holds(Gate::World)
+        && let (Some(ws), Some(tiers)) = (&stream, &tiers)
+        && !ws.survey_pending()
+    {
+        r.note_world(ws.initial_progress(tiers));
+    }
+    r.converting = crate::world::direct::converting();
+    r.shaders_cold = bevy::render::render_resource::openhl_pipelines::SLOW.load(Ordering::Relaxed) >= SHADERS_COLD_SLOW;
     // Gates 4-7 are about the place we stand in, so they count only once placed, and must
     // hold together (they can fall back as streaming goes on); SETTLE_TIMEOUT_S bounds them.
     let settle_out = placed && since_placed > SETTLE_TIMEOUT_S;
@@ -648,6 +713,9 @@ fn track(
     }
     r.near_pending = near_pending;
     r.note_work(textures_pending, waiting);
+    // What the screens show this frame: the bar never moves back (the shader share grows once the
+    // compiles turn out cold).
+    r.shown = r.fraction();
 
     let all = Gate::ALL.iter().all(|g| r.holds(*g));
     // Server content (docs/design/content-packs.md §4.3): a required pack holds the screen until it
@@ -670,6 +738,7 @@ fn track(
     if now >= r.next_log {
         r.next_log = now + 3.0;
         let detail = match r.pending() {
+            Some(Gate::World) if r.world_progress.1 > 0 => format!(" ({}/{} initial tiers{})", r.world_progress.0, r.world_progress.1, if r.converting { ", converting from the install" } else { "" }),
             Some(Gate::Near) => format!(" ({} tier(s): {})", r.near_pending.len(), r.near_pending.iter().take(6).cloned().collect::<Vec<_>>().join(", ")),
             Some(Gate::Textures) => format!(" ({} texture/material job(s) pending)", r.textures_pending),
             Some(Gate::Pipelines) => format!(" ({} pipeline(s) compiling, last progress {stalled_s:.0} s ago)", r.pipelines_waiting),
@@ -976,6 +1045,51 @@ mod tests {
     }
 
     use super::*;
+
+    /// A cold first run: the bar moves through the world's share as the initial set's tiers come in
+    /// (it stood at 10-20% for minutes), never back when the set grows, and the line says what the
+    /// one-time wait is, with its count.
+    #[test]
+    fn first_run_world_share_moves_and_says_so() {
+        let mut r = Readiness::new(false);
+        r.note_world((0, 100));
+        assert_eq!(r.fraction(), 0.0);
+        assert_eq!(r.stage_line(), Gate::World.stage(), "a warm load keeps its line");
+        r.converting = true;
+        assert_eq!(r.stage_line(), format!("{FIRST_RUN_STAGE} (0/100)"));
+        r.note_world((50, 100));
+        let half = r.fraction();
+        assert!((half - 0.53 * 0.5).abs() < 1e-4, "{half}");
+        r.note_world((50, 200));
+        assert!(r.fraction() >= half, "a growing set never moves the bar back");
+        r.ok[Gate::World as usize] = true;
+        assert!((r.fraction() - 0.53).abs() < 1e-4, "the gate holding gives its whole share once");
+        assert_eq!(r.stage_line(), Gate::Server.stage(), "the first-run line is the world's only");
+    }
+
+    /// A cold driver cache: the shader wait gets a quarter of the bar and says it is one-time; the
+    /// re-weighting never moves the bar back.
+    #[test]
+    fn cold_shaders_get_their_share_and_say_so() {
+        let mut r = Readiness::new(false);
+        for g in [Gate::World, Gate::Server, Gate::Placed, Gate::Grounded, Gate::Near, Gate::Textures] {
+            r.ok[g as usize] = true;
+        }
+        r.note_work(0, 270);
+        assert_eq!(r.stage_line(), "Preparing shaders (270 left)");
+        // Cold from the first slow compiles (seconds into the load).
+        r.shaders_cold = true;
+        assert_eq!(r.stage_line(), format!("{FIRST_RUN_SHADERS} (270 left)"));
+        let start = r.fraction();
+        assert!((start - 0.72).abs() < 1e-4, "{start}");
+        r.note_work(0, 135);
+        assert!((r.fraction() - (0.72 + 0.23 * 0.5)).abs() < 1e-4, "half the cold share: {}", r.fraction());
+        // Shown once, the bar never goes back (here: the warm weights' 90%).
+        r.shaders_cold = false;
+        r.shown = r.fraction();
+        r.shaders_cold = true;
+        assert!(r.fraction() >= r.shown);
+    }
 
     fn app(online: bool) -> App {
         let mut app = App::new();

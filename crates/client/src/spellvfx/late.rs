@@ -180,10 +180,10 @@ fn load_batch(paths: Vec<String>, known_mats: HashSet<String>, known_meshes: Has
     }
     if !gpu_jobs.is_empty() {
         let cache = hlassets::locate::find_install().ok().and_then(|i| hlassets::locate::cache_dir(&i.build_id).ok()).map(|d| d.join("spellvfx_gpu_v1"));
-        let built = hlassets::niagara::gpu::build_programs(&p, &gpu_jobs.iter().map(|j| j.2.clone()).collect::<Vec<_>>(), cache.as_deref());
+        let built = build_gpu(&p, &gpu_jobs.iter().map(|j| j.2.clone()).collect::<Vec<_>>(), cache.as_deref());
         for ((k, i, _), b) in gpu_jobs.iter().zip(built) {
             match b {
-                Ok(prog) => pending[*k].1.attach_gpu([(*i, prog)]),
+                Ok(prog) => prog.attach(&mut pending[*k].1, *i),
                 Err(e) => out.report.push(format!("GPU emitter {}#{i}: {e:#}", pending[*k].0)),
             }
         }

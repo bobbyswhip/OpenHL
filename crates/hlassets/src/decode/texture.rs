@@ -68,7 +68,20 @@ pub fn srgb_of(p: &Provider, path: &str) -> Result<bool> {
 }
 
 pub fn decode_object(p: &Provider, o: &Object) -> Result<Texture> {
-    decode_inner(p, o, None)
+    decode_inner(p, o, None, None)
+}
+
+/// [`decode_object`] for a cache writer that keeps only the levels up to `max_dim`
+/// (`export::texture::export_tail`): a mip larger than that on either side is not read (no
+/// install read, no Oodle decompression; a 4K chain's top level is ~3/4 of its bytes). Its payload
+/// is that many zero bytes, or empty where [`decode_object`] would find none.
+pub fn decode_object_tail(p: &Provider, o: &Object, max_dim: u32) -> Result<Texture> {
+    decode_inner(p, o, None, Some(max_dim))
+}
+
+/// A mip [`decode_object_tail`] leaves unread.
+pub fn skipped_by_tail(width: u32, height: u32, max_dim: u32) -> bool {
+    width.max(height) > max_dim
 }
 
 /// Where one mip's payload lives in the install (cache v14: textures stream from the install,
@@ -114,7 +127,7 @@ pub fn locate(p: &Provider, path: &str) -> Result<TexLocation> {
     let idx = h.main_export().context("no exports")?;
     let o = Object::load(p, h, idx)?;
     let mut locs = vec![];
-    let t = decode_inner(p, &o, Some(&mut locs))?;
+    let t = decode_inner(p, &o, Some(&mut locs), None)?;
     Ok(TexLocation {
         package: t.path,
         class: t.class,
@@ -151,7 +164,7 @@ pub fn read_mip(p: &Provider, package: &str, m: &MipLoc) -> Result<Vec<u8>> {
     }
 }
 
-fn decode_inner(p: &Provider, o: &Object, mut locs: Option<&mut Vec<MipLoc>>) -> Result<Texture> {
+fn decode_inner(p: &Provider, o: &Object, mut locs: Option<&mut Vec<MipLoc>>, tail: Option<u32>) -> Result<Texture> {
     let h = &o.header;
     let class = p.class_name(h, o.index);
     let bytes = &o.bytes[..];
@@ -210,7 +223,7 @@ fn decode_inner(p: &Provider, o: &Object, mut locs: Option<&mut Vec<MipLoc>>) ->
         let skip_local = usize::try_from(skip_abs as i128 - serial as i128).unwrap_or(usize::MAX);
         if first {
             first = false;
-            read_platform_data(p, o, &mut r, &mut t, locs.as_deref_mut()).with_context(|| format!("platform data {fmt}"))?;
+            read_platform_data(p, o, &mut r, &mut t, locs.as_deref_mut(), tail).with_context(|| format!("platform data {fmt}"))?;
             if !t.is_virtual {
                 ensure!(r.pos == skip_local, "platform data size mismatch (at {}, skip to {skip_local})", r.pos);
             } else {
@@ -226,7 +239,7 @@ fn decode_inner(p: &Provider, o: &Object, mut locs: Option<&mut Vec<MipLoc>>) ->
     Ok(t)
 }
 
-fn read_platform_data(p: &Provider, o: &Object, r: &mut Reader, t: &mut Texture, mut locs: Option<&mut Vec<MipLoc>>) -> Result<()> {
+fn read_platform_data(p: &Provider, o: &Object, r: &mut Reader, t: &mut Texture, mut locs: Option<&mut Vec<MipLoc>>, tail: Option<u32>) -> Result<()> {
     let h = &o.header;
     let _sx = r.i32()?;
     let _sy = r.i32()?;
@@ -252,6 +265,11 @@ fn read_platform_data(p: &Provider, o: &Object, r: &mut Reader, t: &mut Texture,
                 l.push(MipLoc { w: width, h: height, src: bulk::locate_payload(p, h, &b, &o.bytes).unwrap_or(MipSrc::Empty) });
                 vec![]
             }
+            // Same outcome as reading it, without the read: empty where there is no payload.
+            None if tail.is_some_and(|m| skipped_by_tail(width, height, m)) => match bulk::locate_payload(p, h, &b, &o.bytes) {
+                Ok(MipSrc::Empty) | Err(_) => vec![],
+                Ok(_) => vec![0; usize::try_from(b.size_on_disk)?],
+            },
             None => bulk::read_payload(p, h, &b, &o.bytes).unwrap_or_default(),
         };
         t.mips.push(Mip { width, height, depth, data, source: b.where_() });

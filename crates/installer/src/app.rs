@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 
 use crate::install::{self, Progress, read_state, write_state};
-use crate::platform::{self, Entry, LINK};
+use crate::platform::{self, Entry, LINK, UPDATE_LINK};
 use crate::release::{DEFAULT_SOURCE, Manifest, sha256_file};
 use crate::source::{Fetch, Source};
 
@@ -89,6 +89,7 @@ pub fn install(o: &Options, fetch: &dyn Fetch, m: &Manifest, progress: Progress)
     let target = install::join(&o.dir, &m.launch);
     if let Some(sm) = &o.start_menu {
         platform::make_shortcut(&sm.join(LINK), &target)?;
+        platform::make_shortcut(&sm.join(UPDATE_LINK), &o.dir.join(install::SELF_NAME))?;
     }
     if let (Some(desk), Some(mut state)) = (&o.desktop, read_state(&o.dir)) {
         let link = desk.join(LINK);
@@ -146,8 +147,7 @@ fn place_setup(dir: &Path, fetch: &dyn Fetch, source: &Source, m: &Manifest) -> 
 /// (`%LOCALAPPDATA%\OpenHL`) and the Hogwarts Legacy install are never touched.
 pub fn uninstall(o: &Options) -> Result<()> {
     install::uninstall(&o.dir, o.wait)?;
-    for d in [&o.start_menu, &o.desktop].into_iter().flatten() {
-        let link = d.join(LINK);
+    for link in [o.start_menu.as_ref().map(|d| d.join(UPDATE_LINK)), o.start_menu.as_ref().map(|d| d.join(LINK)), o.desktop.as_ref().map(|d| d.join(LINK))].into_iter().flatten() {
         if link.is_file() {
             std::fs::remove_file(&link)?;
         }
@@ -271,12 +271,13 @@ mod tests {
         install(&o, &mem, &m, &mut |_, _, _| {}).unwrap();
         if cfg!(windows) {
             assert!(desk.join(LINK).is_file() && menu.join(LINK).is_file());
+            assert!(menu.join(UPDATE_LINK).is_file() && !desk.join(UPDATE_LINK).exists(), "Update OpenHL: the Start menu only");
             std::fs::remove_file(desk.join(LINK)).unwrap();
             install(&o, &mem, &m, &mut |_, _, _| {}).unwrap();
             assert!(!desk.join(LINK).exists(), "deleted stays deleted");
             assert!(!read_state(&dir).unwrap().desktop);
             uninstall(&o).unwrap();
-            assert!(!menu.join(LINK).exists());
+            assert!(!menu.join(LINK).exists() && !menu.join(UPDATE_LINK).exists());
         }
     }
 }

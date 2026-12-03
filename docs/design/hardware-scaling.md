@@ -727,3 +727,141 @@ the paging lever; the hardware governor still steps tiers last.
 `scratch\meshevict\verify.sh` (the flightlag broom route at defaults, then the same route with a
 forced low `OPENHL_VRAM_BUDGET_MIB`: expect `far mesh eviction ON`, `pool cuts held` and no
 `texture pool A → B` cut while candidates remain).
+
+## 6. What stays in main memory after an upload (1.0.4, 2026-12-03)
+
+A 16 GB laptop's settings (`OPENHL_QUALITY=medium OPENHL_TEXTURE_POOL_MIB=2250
+OPENHL_HW_RAM_MIB=15667 OPENHL_HW_RAM_FREE_MIB=6350 OPENHL_HW_THREADS=12`) reached 5.6 GB of
+working set at "ready" and 7.5 GB two teleports later. Three holders of the Rust heap were data
+nothing read any more: the main-world copies of world meshes already on the GPU, the terrain's
+LOD meshes, and the parsed compute shaders of every effect in the spell library. Code:
+`crates/client/src/meshmem.rs`, `world/tier.rs`, `terrain/data.rs`, `spellvfx/mod.rs`,
+`hlassets::niagara::gpu::LazyProgram`.
+
+### 6.1 Who reads a mesh after its upload, and what it keeps now
+
+| reader | what it needs | now |
+|---|---|---|
+| tier prepare (`prepare_mesh`: UV1 copy, 16-bit indices; `prepare_glb`: bounds) | the mesh, at load | runs before the release; a released mesh shared by a later tier is skipped (already prepared), its bounds come from Bevy's `final_aabb` |
+| trimesh colliders (`collider_step`; `deferred_step` when a far instance comes within reach) | positions + indices of the collision LOD, at load or much later | from the mesh while the tier loads; later the build task reads them from the glb again (`ThawRef::geometry`, never in a frame) |
+| mirrored instances (`spawn_step`, the LOD0 / LOD1 reloads, `objects::fix_mirrored_parts`) | a copy with reversed winding | one copy per mesh shared by every tier (`MeshMem::flip`; was one per tier), made from the glb when the source is released; the copy is released too and reads back as its source, mirrored |
+| translucent merge (`merge_meshes`, rebuilt whenever a tier of the cell loads or unloads) | the whole mesh, again and again | merge sources keep their data (`MeshMem::keep`) |
+| path ribbons (`terrain::paths::Ribbon::from_mesh`), grass templates (`grass::poll_meshes`) | the mesh, at spawn | `meshmem::read`: from the glb if a tier released it first |
+| `hlmaterial::apply_materials` (tangent fix, vertex-colour drop, `MM_MaskedProxies` index) | the mesh at its first material; for a parked part that is whenever it unparks | a mesh with HL vertex colours or a pending fix is not released before its first material; the layout and the first vertex colour of a released mesh are kept (`Facts`) |
+| pipeline warm-up (`render/warmup.rs`) | attributes, topology, index width, bounds | the kept layout; bounds from `final_aabb` |
+| texture streaming (`texstream::mesh_density`) | metres per UV unit | computed at release, kept |
+| LOD residency and VRAM accounting (`parts_bytes`, the `vram` breakdowns, `perf::mesh_churn`) | vertex / index sizes | kept (`meshmem::gpu_bytes`) |
+| culling | bounds | Bevy's `final_aabb` (set when the data leaves) |
+| characters: cloth, body surfaces, joint compaction, face / mouth morph names, creature bounds and triangle counts | the skinned mesh, at any time | never released (skinned and morphed meshes are excluded) |
+| glitch tagger (rays against triangles) | the triangles | `OPENHL_GLITCH_TAGGER=1` turns the release off |
+| terrain census | a vertex count for a log line | dropped from the line |
+
+A released mesh is an ordinary render-world-only mesh (`RenderAssetUsages::RENDER_WORLD`, data
+extracted). The release is untracked: no asset event, nothing uploaded again. It happens only
+after the render world has reported its copy of the mesh's latest version
+(`meshmem::note_extracted`) and three frames after the last known change, 2 ms a frame. What
+comes back from a glb goes through the loader's own `rebuild_primitive` and the tier's
+`prepare_pool_mesh`, then loses the attributes `hlmaterial` dropped since (it must have the GPU
+copy's layout, or it would draw with pipelines of its own). `OPENHL_MESH_THAW_CHECK=1` compared
+all 30,638 meshes of a castle + Hogsmeade session with their glb copy before releasing them: no
+difference (`scratch\meshmem\runs\t-check-low`).
+
+### 6.2 The three changes
+
+1. **Pool meshes** (tier glbs): released once their tier is spawned and its colliders are built.
+2. **Terrain LOD meshes**: created render-world-only (`terrain::data::lod_mesh_usage`). Collision,
+   grass and the path overlay read `CompGeom`; culling uses the chunk's own `Aabb`.
+3. **GPU emitter programs**: a Niagara GPU emitter's compute shader is parsed when its effect
+   first plays, on the simulation thread that ticks it (`LazyProgram`), not at startup for all 783.
+   A parsed program is ~15× its 17 KiB of DXBC. The CPU scripts, materials and textures of the
+   library still load at startup: an effect's first frame needs them at once.
+
+All tiers get the three: none changes what is drawn, and the only work added to a frame is the
+glb re-reads counted in §6.5 (0.4 s spread over a 7-minute session).
+
+### 6.3 Measurements
+
+**Forced low-memory profile** (`runs/v-off-low` and `runs/v-all-low`): working set / private bytes / Rust heap / mesh data kept, MiB
+
+| milestone | before (the three switches off) | after | difference |
+|---|---|---|---|
+| ready | 5549 / 10709 / 4470 / 774 | 4805 / 9845 / 3717 / 154 | −744 / −864 / −753 / −620 |
+| ready + 90 s | 5606 / 10667 / 4496 / 777 | 4830 / 9790 / 3704 / 157 | −776 / −877 / −792 / −620 |
+| Hogsmeade (teleport) + 70 s | 6314 / 11857 / 4959 / 732 | 5533 / 11103 / 4212 / 120 | −781 / −754 / −747 / −612 |
+| seventh-floor corridor (teleport) + 50 s | 7157 / 12413 / 5233 / 801 | 6113 / 11763 / 4523 / 150 | −1044 / −650 / −710 / −651 |
+| the same corridor 70 s later | 7564 / 12624 / 5343 / 793 | 6526 / 11976 / 4627 / 151 | −1038 / −648 / −716 / −642 |
+
+**Default profile on this PC (`OPENHL_QUALITY=high`)** (`runs/v-off-high` and `runs/v-all-high`): working set / private bytes / Rust heap / mesh data kept, MiB
+
+| milestone | before (the three switches off) | after | difference |
+|---|---|---|---|
+| ready | 5667 / 11415 / 4604 / 794 | 4858 / 10510 / 3776 / 155 | −809 / −905 / −828 / −639 |
+| ready + 90 s | 5810 / 11813 / 4611 / 796 | 4995 / 10823 / 3809 / 158 | −815 / −990 / −802 / −638 |
+| Hogsmeade (teleport) + 70 s | 7077 / 13223 / 5413 / 820 | 6109 / 12266 / 4585 / 122 | −968 / −957 / −828 / −698 |
+| seventh-floor corridor (teleport) + 50 s | 7663 / 13025 / 5547 / 824 | 6869 / 12624 / 4677 / 142 | −794 / −401 / −870 / −682 |
+| the same corridor 70 s later | 7566 / 13612 / 5575 / 808 | 7154 / 12756 / 4752 / 144 | −412 / −856 / −823 / −664 |
+
+Method: `scratch\meshmem\game2.sh` (the `lowmem` harness plus a fixed drive): castle spawn, a
+walk, first casts of seven spells, teleport to Hogsmeade, a walk, teleport to the seventh-floor
+corridor, two walks; a loopback server, one window, working set and private bytes sampled every
+2 s, the ledger (`OPENHL_MEM_LEDGER=5`) for the heap. "Before" and "after" are the same executable
+with the three switches of §6.4 set or not, run back to back (the working tree held other agents'
+unfinished work that day, so numbers of different builds do not compare).
+
+By change, at ready + 90 s on the low-memory profile: pool meshes −503 MiB of working set and
+−503 MiB of heap (`runs/a-off-low` and `runs/b-pool-low`, an earlier build with the other two off);
+terrain LOD meshes −124 MiB of mesh data (the ledger's "mesh data kept": 281 to 157 MiB); GPU
+emitter programs the rest of the −792 MiB of heap, ~−170 MiB (the startup trace had 201 MiB of
+parsed programs; a 7-minute session parses 143-150 of the 783).
+
+Load time (to "ready"), back to back on a quiet machine: 25.4 s after, 25.3 s before on the
+low-memory profile (`runs/f-all-low`, `runs/g-off-low`); 25.8 s after, 26.7 s before on the default
+profile. Other pairs that day ran beside other agents' builds and spread from 30 to 90 s both ways.
+
+First casts (seven spells in 20 s, none cast before): frames over the hitch line 7 after, 16 before
+(low-memory profile), 36 and 23 (default profile); over 100 ms: none in any run; worst 56 / 68 ms and
+58 / 64 ms. A program parses in 0.2 ms on average (longest 0.7-1.3 ms) on its simulation thread.
+
+Checks, each "after" run against its "before": the nine screenshots differ as much as two
+"before" runs differ from each other (`imgdiff.py`, mean absolute difference of 255: 0.1-4.8 at the
+standing spots where nothing moves, up to 18 where the walk, the casts or passers-by differ), and
+show the same geometry by eye; the bot's four walks end on the same spots to 0.2 m; colliders at
+the same milestones 12,098 / 12,100 (castle) and 6,536 / 6,536 (Hogsmeade); no fall-guard or rescue
+line on the server, no error line, no failed glb read on the client.
+
+### 6.4 Knobs
+
+| knob | effect |
+|---|---|
+| `OPENHL_MESH_RELEASE=0` | every mesh keeps its main-world copy; mirrored copies are per tier again |
+| `OPENHL_TERRAIN_MESH_MAIN=1` | terrain LOD meshes keep theirs |
+| `OPENHL_SPELLVFX_GPU_EAGER=1` | every GPU emitter program is parsed at startup |
+| `OPENHL_MESH_THAW_CHECK=1` | dev: each mesh is read back from its glb and compared before its release |
+
+### 6.5 Left
+
+- **The 1 GB goal at "ready" is not met**: 0.74-0.78 GB of working set there, about 1.0 GB from the
+  second teleport on.
+- **The biggest holder left is not mesh data.** The heap trace (`runs\t-trace-all`, 3.77 GB live
+  at ready) still shows ~0.7 GB allocated inside the glTF loader. It was there 11 s into the load,
+  before the world's meshes existed, and did not move when 0.62 GB of mesh copies went: most likely
+  the keyframes of the 292 animation clips loaded at startup (biped 159, npc 79, ...). Inferred
+  from the trace, not measured directly. The earlier attribution "1.3 GB of meshes and glTF
+  structures" was these two together.
+- Then: ECS tables 0.18 GB, shader modules (naga, naga_oil) 0.24 GB, the spell library's CPU side
+  0.25 GB (decoded systems, VectorVM scripts; the existing on-demand path, `spellvfx::late`, takes
+  1.1-1.6 s per batch, too long for a first cast), HL container indexes and Wwise banks 0.25 GB.
+- Meshes with HL vertex colours wait for their first material (the vertex-colour drop needs the
+  data): ~80 MiB at ready, ~30 MiB later.
+- Image data in main memory: 174 MiB in 73 images (font atlases, the GI volume that is rewritten in
+  place, UI images). Not examined.
+- A translucent merge source that another tier released before a tier first merged it is read from
+  its glb at every rebuild of its cell (`MeshMem::keep` cannot bring data back).
+- Re-reads in a frame: ~3,200 in a 7-minute session (mirrored copies for tiers that load after
+  their source was released, wind proxies), 0.12-0.14 ms each, ~920 of them during the first load
+  (~0.2 s in all), inside the tier spawn budget.
+- **Smaller saving when the load itself is starved of CPU.** Two runs that loaded beside a test
+  build (`runs\h-all-low`, `runs\v-mesh-low`) ended ~240 MiB of heap above what the same switches
+  gave on a quiet machine, with the same mesh data released (620 MiB). Runs with the switches off
+  were not affected by the same load. Cause not found; a slow laptop may see 0.5 GB instead of
+  0.75 GB at ready.

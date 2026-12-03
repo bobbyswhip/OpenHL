@@ -1186,11 +1186,81 @@ pub fn cache_path(cache_root: &std::path::Path, native: &[u8], archive: &crate::
     cache_root.join(format!("{h}.dxbc"))
 }
 
+/// A GPU emitter's program, parsed when the emitter first runs. A parsed program is ~15x its
+/// shader's bytes (the spell library's 783 were ~200 MiB of the client's heap at startup, most of
+/// them for effects a session never plays); the bytes wait here instead, and the first tick of the
+/// first instance pays the parse on its simulation thread (never the frame's).
+pub struct LazyProgram {
+    dxbc: Vec<u8>,
+    script: Script,
+    cell: std::sync::OnceLock<Option<Arc<GpuProgram>>>,
+}
+
+impl std::fmt::Debug for LazyProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LazyProgram({}, {} B, parsed {})", self.script.name, self.dxbc.len(), self.parsed())
+    }
+}
+
+impl LazyProgram {
+    pub fn new(dxbc: Vec<u8>, script: Script) -> LazyProgram {
+        LazyProgram { dxbc, script, cell: std::sync::OnceLock::new() }
+    }
+
+    /// The program (parsed now if this is its first use). `None`: its shader does not parse; the
+    /// emitter then never runs, as one whose program failed to build.
+    pub fn get(&self) -> Option<Arc<GpuProgram>> {
+        self.cell
+            .get_or_init(|| {
+                let t = std::time::Instant::now();
+                let r = GpuProgram::new(&self.dxbc, &self.script.native, self.script.clone());
+                PARSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                PARSE_US.fetch_add(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+                PARSE_MAX_US.fetch_max(t.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+                match r {
+                    Ok(p) => Some(Arc::new(p)),
+                    Err(e) => {
+                        eprintln!("GPU emitter {}: {e:#}", self.script.name);
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+
+    pub fn parsed(&self) -> bool {
+        self.cell.get().is_some()
+    }
+}
+
+static PARSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PARSE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PARSE_MAX_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// [`LazyProgram`]s parsed so far, the time that took in total and the longest one (ms).
+pub fn lazy_stats() -> (u64, f32, f32) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (PARSED.load(Relaxed), PARSE_US.load(Relaxed) as f32 / 1000.0, PARSE_MAX_US.load(Relaxed) as f32 / 1000.0)
+}
+
 /// Builds GPU programs for many GPU scripts at once: shader maps found in the archives (or the
 /// cache), every needed compute shader extracted in one streaming pass per archive.
 pub fn build_programs(p: &crate::provider::Provider, scripts: &[Script], cache_root: Option<&std::path::Path>) -> Vec<Result<Arc<GpuProgram>>> {
+    build_programs_with(p, scripts, cache_root, |dxbc, s| GpuProgram::new(dxbc, &s.native, s.clone()).map(Arc::new))
+}
+
+/// [`build_programs`] without parsing: each shader is found (and cached) as there, and parsed
+/// when its emitter first runs ([`LazyProgram`]).
+pub fn build_programs_lazy(p: &crate::provider::Provider, scripts: &[Script], cache_root: Option<&std::path::Path>) -> Vec<Result<Arc<LazyProgram>>> {
+    build_programs_with(p, scripts, cache_root, |dxbc, s| {
+        ensure!(dxbc.len() >= 32 && &dxbc[..4] == b"DXBC", "not a DXBC container");
+        Ok(Arc::new(LazyProgram::new(dxbc.to_vec(), s.clone())))
+    })
+}
+
+fn build_programs_with<T>(p: &crate::provider::Provider, scripts: &[Script], cache_root: Option<&std::path::Path>, make: impl Fn(&[u8], &Script) -> Result<T>) -> Vec<Result<T>> {
     use crate::shaderlib;
-    let mut out: Vec<Option<Result<Arc<GpuProgram>>>> = (0..scripts.len()).map(|_| None).collect();
+    let mut out: Vec<Option<Result<T>>> = (0..scripts.len()).map(|_| None).collect();
     // Cached shaders: keyed by the shader-map hash found in the native data. The hash index
     // itself needs the archive headers (small, streamed).
     let archives: Vec<shaderlib::Archive> = match shaderlib::archive_files(p) {
@@ -1209,7 +1279,7 @@ pub fn build_programs(p: &crate::provider::Provider, scripts: &[Script], cache_r
         if let Some(root) = cache_root {
             let path = cache_path(root, &s.native, &archives[ai], m);
             if let Ok(bytes) = std::fs::read(&path) {
-                out[k] = Some(GpuProgram::new(&bytes, &s.native, s.clone()).map(Arc::new));
+                out[k] = Some(make(&bytes, s));
                 continue;
             }
         }
@@ -1229,7 +1299,7 @@ pub fn build_programs(p: &crate::provider::Provider, scripts: &[Script], cache_r
                             let _ = std::fs::create_dir_all(root);
                             let _ = std::fs::write(cache_path(root, &scripts[k].native, &archives[ai], m), d);
                         }
-                        GpuProgram::new(d, &scripts[k].native, scripts[k].clone()).map(Arc::new)
+                        make(d, &scripts[k])
                     });
                     out[k] = Some(r);
                 }
@@ -1243,6 +1313,42 @@ pub fn build_programs(p: &crate::provider::Provider, scripts: &[Script], cache_r
         }
     }
     out.into_iter().map(|o| o.unwrap_or_else(|| bail!("not built"))).collect()
+}
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::*;
+
+    /// A lazily attached program is parsed once, on first use, and one that does not parse is
+    /// remembered as such (its emitter never runs; it is not parsed again on every tick).
+    #[test]
+    fn a_lazy_program_is_parsed_once_on_first_use() {
+        let script = Script {
+            name: "test".into(),
+            usage: String::new(),
+            bytecode: vec![],
+            num_temp_registers: 0,
+            literals: vec![],
+            num_user_ptrs: 0,
+            attributes: vec![],
+            params: Default::default(),
+            functions: vec![],
+            di_names: vec![],
+            compile_tags: vec![],
+            native: vec![],
+            names: Arc::new(vec![]),
+        };
+        let mut junk = b"DXBC".to_vec();
+        junk.resize(64, 0);
+        let lazy = LazyProgram::new(junk, script);
+        assert!(!lazy.parsed(), "nothing is parsed when it is built");
+        let before = lazy_stats().0;
+        assert!(lazy.get().is_none(), "an empty container is no program");
+        assert!(lazy.parsed());
+        assert!(lazy.get().is_none());
+        // (Other tests may parse programs of their own meanwhile: at least ours was counted.)
+        assert!(lazy_stats().0 > before);
+    }
 }
 
 #[cfg(test)]

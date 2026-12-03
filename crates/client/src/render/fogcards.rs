@@ -290,7 +290,7 @@ pub fn run() -> Result<PathBuf> {
 fn run_data() -> Result<(PathBuf, CardData)> {
     use anyhow::Context;
     let install = hlassets::locate::find_install()?;
-    let p = hlassets::provider::Provider::for_install(&install)?;
+    let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
     let data = extract(&p, &install.build_id)?;
     let dir = hlassets::locate::cache_dir(&install.build_id)?.join("look");
     std::fs::create_dir_all(&dir).context("look cache dir")?;

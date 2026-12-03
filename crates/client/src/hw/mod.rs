@@ -223,7 +223,9 @@ pub fn preflight(settings: &mut Settings, writable: bool) -> Option<&'static Pre
             pre_log(bevy::log::Level::WARN, format!("hw: saving settings: {e:#}"));
         }
         applied = Some(recommendation.tier);
-        if decision != AutoDecision::Nothing {
+        // (Also when the same hardware is judged differently now, e.g. less free RAM: the record's
+        // tier and reasons are what a bug report shows, and went stale until the hardware changed.)
+        if decision != AutoDecision::Nothing || record.as_ref().is_some_and(|r| r.recommended != recommendation.tier.name() || r.reasons != recommendation.reasons) {
             let rec = detect::HardwareRecord {
                 fingerprint,
                 recommended: recommendation.tier.name().to_owned(),

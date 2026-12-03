@@ -323,6 +323,8 @@ fn env_num(name: &str, default: f64) -> f64 {
 fn bail(code: i32, why: &str, advice: &str) -> ! {
     error!("safety watchdog: {why}; closing the game to protect the machine (exit {code})");
     eprintln!("safety watchdog: {why}; closing the game to protect the machine (exit {code})");
+    // The next start reads it (`release::session`): it looks for a newer version first.
+    crate::release::session::end(crate::release::session::End::Watchdog(code));
     // A message box from a detached helper process: the exit below never waits for it.
     crate::release::exit_notice("OpenHL closed to protect your PC", &notice_text(why, advice, &crate::release::log_hint()));
     std::process::exit(code);

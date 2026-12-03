@@ -2475,7 +2475,7 @@ fn tour_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, f
 }
 
 /// The `--launcher-test sheet` stops: (shot name, settle s).
-const SHEET: [(&str, f32); 28] = [
+const SHEET: [(&str, f32); 29] = [
     ("account-create", 3.0),
     ("account-create-typed", 1.5),
     ("account-waking", 1.5),
@@ -2484,6 +2484,8 @@ const SHEET: [(&str, f32); 28] = [
     ("main", 2.0),
     // 1.0.1: the "Update available" notice (a release set directly; the check never runs in a test).
     ("main-update", 1.5),
+    // 1.0.4: the same after a session that ended badly: the update before Play.
+    ("main-update-after-crash", 1.5),
     ("main-finding", 1.0),
     ("main-waking", 1.5),
     ("main-connecting", 1.0),
@@ -2558,6 +2560,11 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
         "main-update" => {
             ls.screen = Screen::Main;
             ls.update.release = Some(super::update::Release { version: "1.0.2".into(), tag: "v1.0.2".into(), setup: None });
+        }
+        "main-update-after-crash" => {
+            ls.screen = Screen::Main;
+            ls.update.release = Some(super::update::Release { version: "1.0.4".into(), tag: "v1.0.4".into(), setup: None });
+            ls.update.after_crash = true;
         }
         "main-finding" => ls.flow.machine.force(now, Phase::Finding, None),
         "main-waking" => ls.flow.machine.force(now, Phase::Waking { name: realm }, Some(134.0)),
@@ -3052,8 +3059,12 @@ mod tests {
         let at = |n: &str| SHEET.iter().position(|(s, _)| *s == n).unwrap();
         sheet_apply(at("main-update"), &mut ls);
         assert_eq!((ls.screen, ls.update.line().as_deref()), (Screen::Main, Some("Update to 1.0.2")));
+        assert!(!ls.update.first());
+        sheet_apply(at("main-update-after-crash"), &mut ls);
+        assert_eq!((ls.screen, ls.update.line().as_deref(), ls.update.first()), (Screen::Main, Some("Update to 1.0.4"), true));
         sheet_apply(at("main"), &mut ls);
         assert_eq!(ls.update.line(), None, "the next stop starts without it");
+        assert!(!ls.update.after_crash);
     }
 
     /// Startup safety: the systems added or changed for the menus' bar, the post-Play loading

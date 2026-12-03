@@ -9,6 +9,9 @@ use anyhow::{Context, Result};
 pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenHL";
 /// Shortcut file name.
 pub const LINK: &str = "OpenHL.lnk";
+/// The Start menu's way to update (or repair) OpenHL that never starts the game first: the
+/// installer's copy beside the game (a version that crashes at start can still be replaced).
+pub const UPDATE_LINK: &str = "Update OpenHL.lnk";
 
 /// Where the program goes: `%LOCALAPPDATA%\Programs\OpenHL` (the per-user Program Files).
 pub fn default_install_dir() -> Option<PathBuf> {

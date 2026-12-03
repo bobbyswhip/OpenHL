@@ -925,10 +925,13 @@ fn poll_meshes(
             let mut prims = vec![];
             for gm in g.meshes.iter().filter_map(|h| gmeshes.get(h)) {
                 for p in &gm.primitives {
-                    let Some(m) = meshes.get(&p.mesh) else {
+                    if meshes.get(&p.mesh).is_none() {
                         ok = false;
                         continue;
-                    };
+                    }
+                    // (`meshmem::read`: a pool mesh a tier shares may have been released to the render world.)
+                    let Some(m) = crate::meshmem::read(&meshes, None, &server, p.mesh.id()) else { continue };
+                    let m = &*m;
                     let material = p.material.as_ref().and_then(|h| names.get(&h.id())).cloned().unwrap_or_default();
                     let (Some(pos), Some(Indices::U32(_) | Indices::U16(_))) = (values3(m, Mesh::ATTRIBUTE_POSITION), m.indices()) else { continue };
                     let n = pos.len();

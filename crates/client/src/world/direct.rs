@@ -227,9 +227,12 @@ pub fn enable() -> Result<()> {
     }
     let t0 = Instant::now();
     let install = hlassets::locate::find_install()?;
+    let cache = hlassets::locate::cache_dir(&install.build_id)?;
+    if hlassets::export::world::rt_dir(&cache).is_ok_and(|rt| !rt.join("index.json").is_file()) {
+        FIRST_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let provider = shared_provider()?;
     let t1 = t0.elapsed().as_secs_f32() * 1000.0;
-    let cache = hlassets::locate::cache_dir(&install.build_id)?;
     let rt = RtWorld::open(provider, &install.build_id, &cache)?;
     eprintln!(
         "direct: {} ({}); containers opened in {t1:.0} ms, world index {} regions (build {:.0} ms), ready in {:.0} ms",
@@ -269,6 +272,43 @@ pub fn world_dir() -> Option<PathBuf> {
 /// started on for its whole run; the stall watchdog reports this count, render-129).
 pub static EXPORTS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// The pool tier parses run on (`world::tier`: level.json + sidecars, and on a cold cache the tier's
+/// conversion from the install, [`ensure`]): its own threads, not Bevy's async compute pool, where
+/// render pipelines compile (vendored `create_pipeline_task`). At 12 CPUs that pool has 3 threads; on
+/// a cold driver cache two 14-44 s pipeline creates held two of them and every tier parse queued on
+/// the third (a 6-core laptop's first launch sat on the loading screen ~5 min), and while a first run
+/// converted tiers there the compiles waited instead. A quarter of the CPUs, 2..=6.
+/// `OPENHL_TIER_POOL=0`: parses share the async compute pool again (1.0.3).
+pub fn spawn_tier_task<T: Send + 'static>(task: impl std::future::Future<Output = T> + Send + 'static) -> bevy::tasks::Task<T> {
+    static POOL: OnceLock<bevy::tasks::TaskPool> = OnceLock::new();
+    if !tier_pool_separate() {
+        return bevy::tasks::AsyncComputeTaskPool::get().spawn(task);
+    }
+    POOL.get_or_init(|| bevy::tasks::TaskPoolBuilder::new().num_threads(tier_pool_threads(crate::hw::threads::logical_cpus())).thread_name("tier parse".into()).build()).spawn(task)
+}
+
+/// [`tier_pool`]'s threads for `cpus` logical CPUs.
+pub fn tier_pool_threads(cpus: usize) -> usize {
+    (cpus / 4).clamp(2, 6)
+}
+
+/// Whether tier parses have their own pool (pipeline compiles keep the async compute pool).
+pub fn tier_pool_separate() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| !std::env::var("OPENHL_TIER_POOL").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// [`enable`] found no world index: this cache is being built for the first time.
+static FIRST_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tiers converted from the install this session (not found on disk).
+static CONVERTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// This session is converting game files from the install (a first run, or an area never visited
+/// before): the loading screens say so ("Preparing game files, first time only").
+pub fn converting() -> bool {
+    FIRST_RUN.load(std::sync::atomic::Ordering::Relaxed) || CONVERTED.load(std::sync::atomic::Ordering::Relaxed) > 0
+}
+
 /// Materialises the tier in `dir` if it belongs to the effective runtime world (no-op otherwise).
 pub fn ensure(dir: &Path) -> Result<()> {
     let Some(w) = world_of(dir) else { return Ok(()) };
@@ -279,6 +319,7 @@ pub fn ensure(dir: &Path) -> Result<()> {
     EXPORTS_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     let rep = rep.map_err(|p| anyhow::anyhow!("materialising {region}/{tier} panicked: {}", p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()))??;
     if !rep.cached {
+        CONVERTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         info!(
             "direct: {} materialised in {:.0} ms (gather {:.0}, meshes {:.0}, materials {:.0}): {} instances, {} meshes ({} new), {} materials ({} new), {} textures, {} bakes, {:.1} MiB written{}",
             rep.tier,
@@ -442,6 +483,17 @@ mod tests {
 
     /// rc147: a file or tier dir belongs to the world whose root holds it; `rt/world` and
     /// `rt/worlds/<key>` never claim each other's files (component-wise, not by string prefix).
+    /// Tier parses get their own threads (a quarter of the CPUs, 2..=6) and run there.
+    #[test]
+    fn tier_parses_have_their_own_pool() {
+        assert_eq!((tier_pool_threads(4), tier_pool_threads(12), tier_pool_threads(28), tier_pool_threads(64)), (2, 3, 6, 6));
+        let t = spawn_tier_task(async { std::thread::current().name().map(str::to_owned) });
+        let name = bevy::tasks::block_on(t);
+        if tier_pool_separate() {
+            assert!(name.is_some_and(|n| n.contains("tier parse")));
+        }
+    }
+
     #[test]
     fn files_belong_to_the_world_that_holds_them() {
         let overland = Path::new("C:/cache/26175237/rt/world");

@@ -972,18 +972,30 @@ fn u16_indices() -> bool {
     *V.get_or_init(|| std::env::var("OPENHL_U16_INDICES").map_or(true, |v| v != "0"))
 }
 
-/// One pass over a freshly loaded pool mesh: the shared UV1 layout and 16-bit indices.
-fn prepare_mesh(meshes: &mut Assets<Mesh>, h: &Handle<Mesh>) {
-    let Some(m) = meshes.get(h) else { return };
+/// What [`prepare_pool_mesh`] would change: (UV1 copied from UV0, indices narrowed).
+fn pool_mesh_needs(m: &Mesh) -> (bool, bool) {
     let uv1 = unify_uv1() && m.attribute(Mesh::ATTRIBUTE_UV_1).is_none() && m.attribute(Mesh::ATTRIBUTE_UV_0).is_some();
     let narrow = u16_indices() && matches!(m.indices(), Some(Indices::U32(_))) && m.count_vertices() <= u16::MAX as usize;
-    if !uv1 && !narrow {
+    (uv1, narrow)
+}
+
+/// One pass over a freshly loaded pool mesh: the shared UV1 layout and 16-bit indices.
+fn prepare_mesh(meshes: &mut Assets<Mesh>, h: &Handle<Mesh>) {
+    // (A mesh another tier shares and `meshmem` released was prepared long ago.)
+    let Some(m) = meshes.get(h).filter(|m| crate::meshmem::readable(m)) else { return };
+    if pool_mesh_needs(m) == (false, false) {
         return;
     }
     let Some(mut m) = meshes.get_mut(h) else { return };
+    prepare_pool_mesh(&mut m);
+}
+
+/// [`prepare_mesh`] on the mesh itself (also applied to a pool mesh `meshmem` reads from its glb again).
+pub(crate) fn prepare_pool_mesh(m: &mut Mesh) {
+    let (uv1, narrow) = pool_mesh_needs(m);
     // (UV0 may be packed exact halves, `vpack`: the copy keeps its encoding.)
     if uv1 && let Some(uv @ (VertexAttributeValues::Float32x2(_) | VertexAttributeValues::Float16x2(_))) = m.attribute(Mesh::ATTRIBUTE_UV_0).cloned() {
-        crate::vpack::insert_as(&mut m, Mesh::ATTRIBUTE_UV_1, uv);
+        crate::vpack::insert_as(m, Mesh::ATTRIBUTE_UV_1, uv);
     }
     if narrow && let Some(Indices::U32(ix)) = m.indices() {
         let small: Vec<u16> = ix.iter().map(|&i| i as u16).collect();
@@ -1078,21 +1090,93 @@ pub(crate) fn flipped_mesh(mesh: &Mesh) -> Mesh {
     m
 }
 
-/// Vertices + triangles of the collision parts (main thread; the BVH build runs on a task).
-fn trimesh_data(parts: &[(Affine3A, Handle<Mesh>)], meshes: &Assets<Mesh>) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let (mut verts, mut tris) = (Vec::<Vec3>::new(), Vec::<[u32; 3]>::new());
+/// What a trimesh collider is built from: the collision parts' vertices + triangles, and for
+/// parts whose mesh `meshmem` released to the render world, where the task reads them again.
+#[derive(Default)]
+struct TrimeshSrc {
+    verts: Vec<Vec3>,
+    tris: Vec<[u32; 3]>,
+    thaw: Vec<(Affine3A, crate::meshmem::ThawRef)>,
+}
+
+impl TrimeshSrc {
+    /// No part is loaded right now.
+    fn is_empty(&self) -> bool {
+        self.verts.is_empty() && self.thaw.is_empty()
+    }
+
+    fn push(&mut self, tf: &Affine3A, pos: &[[f32; 3]], idx: impl Iterator<Item = u32>) {
+        let base = self.verts.len() as u32;
+        self.verts.extend(pos.iter().map(|p| tf.transform_point3(Vec3::from(*p))));
+        let idx: Vec<u32> = idx.collect();
+        self.tris.extend(idx.as_chunks::<3>().0.iter().map(|t| [base + t[0], base + t[1], base + t[2]]));
+    }
+
+    /// On a task: reads the released parts from their glbs, then builds the BVH.
+    fn build(mut self) -> Option<Collider> {
+        for (tf, r) in std::mem::take(&mut self.thaw) {
+            match r.geometry() {
+                Some((pos, idx)) => self.push(&tf, &pos, idx.into_iter()),
+                None => error!("trimesh collider: a released mesh could not be read from its glb again; that part does not collide"),
+            }
+        }
+        colliders::trimesh(self.verts, self.tris)
+    }
+}
+
+/// The collision parts' data (main thread; glb reads and the BVH build run on a task).
+fn trimesh_data(parts: &[(Affine3A, Handle<Mesh>)], meshes: &Assets<Mesh>, server: &AssetServer) -> TrimeshSrc {
+    let mut src = TrimeshSrc::default();
     for (tf, h) in parts {
         let Some(m) = meshes.get(h) else { continue };
+        if !crate::meshmem::readable(m) {
+            match crate::meshmem::thaw_ref(server, h.id()) {
+                Some(r) => src.thaw.push((*tf, r)),
+                None => error!("trimesh collider: mesh {:?} has no data in the main world and no glb to read", server.get_path(h.id().untyped())),
+            }
+            continue;
+        }
         let Some(VertexAttributeValues::Float32x3(pos)) = m.attribute(Mesh::ATTRIBUTE_POSITION) else { continue };
-        let base = verts.len() as u32;
-        verts.extend(pos.iter().map(|p| tf.transform_point3(Vec3::from(*p))));
-        let idx: Vec<u32> = match m.indices() {
-            Some(i) => i.iter().map(|x| x as u32).collect(),
-            None => (0..pos.len() as u32).collect(),
-        };
-        tris.extend(idx.as_chunks::<3>().0.iter().map(|t| [base + t[0], base + t[1], base + t[2]]));
+        match m.indices() {
+            Some(i) => src.push(tf, pos, i.iter().map(|x| x as u32)),
+            None => src.push(tf, pos, 0..pos.len() as u32),
+        }
     }
-    (verts, tris)
+    src
+}
+
+/// What a tier's mesh readers need beside `Assets<Mesh>`: the table of meshes released to the
+/// render world (`meshmem`) and the asset server (a released mesh is read from its glb again).
+struct MeshCtx<'a> {
+    mem: Option<&'a mut crate::meshmem::MeshMem>,
+    server: &'a AssetServer,
+}
+
+/// The mirrored copy of `src` ([`flipped_mesh`]): one per mesh, shared by every tier that
+/// mirrors it.
+fn flip_of(meshes: &mut Assets<Mesh>, cx: &mut MeshCtx, src: &Handle<Mesh>) -> Option<Handle<Mesh>> {
+    if let Some(h) = cx.mem.as_mut().and_then(|m| m.flip(meshes, src.id())) {
+        return Some(h);
+    }
+    let m = crate::meshmem::read(meshes, cx.mem.as_deref(), cx.server, src.id()).map(|m| flipped_mesh(&m))?;
+    let h = meshes.add(m);
+    if let Some(mem) = cx.mem.as_mut() {
+        mem.note_flip(src.id(), h.id());
+    }
+    Some(h)
+}
+
+/// A spawned tier is done reading its pool meshes (colliders built, if it has any): their
+/// main-world copies may go once nothing can change them (`meshmem`). Mirrored copies too.
+fn offer_meshes(tier: &Tier, mem: &mut crate::meshmem::MeshMem) {
+    for prep in tier.meshes.values() {
+        for part in prep.lods.iter().flat_map(|(parts, _)| parts) {
+            mem.release_when_idle(part.mesh.id());
+        }
+        for h in prep.flipped.values() {
+            mem.release_unread(h.id());
+        }
+    }
 }
 
 fn quant(s: Vec3) -> [i32; 3] {
@@ -1289,6 +1373,8 @@ pub struct Tier {
     pub ribbons: Vec<std::sync::Arc<crate::terrain::paths::Ribbon>>,
     /// rc176: its level dither (`world::fade`).
     pub fade: super::fade::FadeState,
+    /// Its meshes were offered to `meshmem` ([`offer_meshes`]) since it last spawned.
+    meshes_offered: bool,
 }
 
 /// Every mesh asset a tier's prepared data holds.
@@ -1344,6 +1430,7 @@ impl Tier {
             lod0: HashMap::new(),
             ribbons: vec![],
             fade: super::fade::FadeState::Off,
+            meshes_offered: false,
         }
     }
 
@@ -1424,6 +1511,7 @@ impl Tier {
         self.begun = false;
         self.layers_pending.clear();
         self.layers_since = None;
+        self.meshes_offered = false;
     }
 }
 
@@ -2285,7 +2373,7 @@ fn progress(
     gltfs: Res<Assets<Gltf>>,
     nodes: Res<Assets<GltfNode>>,
     gmeshes: Res<Assets<GltfMesh>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut mesh_mem): (ResMut<Assets<Mesh>>, Option<ResMut<crate::meshmem::MeshMem>>),
     cams: Query<&Projection, With<Camera3d>>,
     mut ready_msgs: MessageReader<LayerReady>,
     mut events: MessageWriter<TierEvent>,
@@ -2347,7 +2435,8 @@ fn progress(
         tier.timing.queued_ms = tier.ms();
         let dir = tier.dir.clone();
         let focus = settings.spawn_focus;
-        tier.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+        // Its own pool: pipeline compiles keep the async compute pool (`direct::spawn_tier_task`).
+        tier.task = Some(super::direct::spawn_tier_task(async move {
             let mut p = parse_tier(dir)?;
             if let Some(f) = focus {
                 sort_nearest(&mut p.json, f);
@@ -2443,7 +2532,8 @@ fn progress(
         }
         if tier.phase == TierPhase::Spawning && budget.left(ub) {
             worked = true;
-            if spawn_step(&mut commands, tier, &mut meshes, k, &settings, &mut budget, season, ff_fade, (&park, &mut park_stats, feed.as_deref())) {
+            let mut cx = MeshCtx { mem: mesh_mem.as_deref_mut(), server: &server };
+            if spawn_step(&mut commands, tier, (&mut meshes, &mut cx), k, &settings, &mut budget, season, ff_fade, (&park, &mut park_stats, feed.as_deref())) {
                 tier.timing.spawned_ms = tier.ms();
                 t.world_merge.add(tier.id, std::mem::take(&mut tier.merge));
                 tier.bounds = (tier.lo.x <= tier.hi.x).then_some((tier.lo, tier.hi));
@@ -2502,7 +2592,7 @@ fn progress(
             }
             if tier.collision == CollisionPhase::Building {
                 worked = true;
-                if collider_step(&mut commands, tier, &meshes, &mut budget, season, &park) {
+                if collider_step(&mut commands, tier, (&meshes, &server), &mut budget, season, &park) {
                     tier.collision = CollisionPhase::On;
                     let ms = tier.colliders.started.map_or(0.0, |s| s.elapsed().as_secs_f32() * 1000.0);
                     tier.timing.collision_ms = tier.ms();
@@ -2516,10 +2606,19 @@ fn progress(
                     events.write(TierEvent::CollisionReady { id: tier.id, key: tier.key.clone(), bodies: tier.bodies, ms });
                 }
             } else if tier.collision == CollisionPhase::On && (!tier.colliders.deferred.is_empty() || !tier.colliders.ready.is_empty() || !tier.colliders.waiting.is_empty() || !tier.colliders.waiting_scaled.is_empty()) {
-                deferred_step(&mut commands, tier, &meshes, &mut budget, &park);
+                deferred_step(&mut commands, tier, (&meshes, &server), &mut budget, &park);
                 tier.bodies = tier.colliders.bodies;
                 tier.stats.bodies = tier.colliders.bodies;
             }
+        }
+        // Spawned, and its colliders built if it has any: the load-time readers of its meshes are done.
+        if tier.phase == TierPhase::Ready
+            && !tier.meshes_offered
+            && (!tier.want_collision || tier.collision == CollisionPhase::On)
+            && let Some(mem) = mesh_mem.as_deref_mut()
+        {
+            tier.meshes_offered = true;
+            offer_meshes(tier, mem);
         }
         if worked {
             let step_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -2790,7 +2889,7 @@ fn far_foliage_fade() -> bool {
 fn spawn_step(
     commands: &mut Commands,
     tier: &mut Tier,
-    meshes: &mut Assets<Mesh>,
+    (meshes, cx): (&mut Assets<Mesh>, &mut MeshCtx),
     k: f32,
     settings: &TierSettings,
     budget: &mut Budget,
@@ -2892,8 +2991,8 @@ fn spawn_step(
                     if class == MatClass::VtPath {
                         if li == 0
                             && crate::terrain::paths::mode() == crate::terrain::paths::Mode::Overlay
-                            && let Some(m) = meshes.get(&part.mesh)
-                            && let Some(r) = crate::terrain::paths::Ribbon::from_mesh(&name, p.asset_dir.join("materials"), m, &(inst_aff * part.node_tf))
+                            && let Some(m) = crate::meshmem::read(meshes, cx.mem.as_deref(), cx.server, part.mesh.id())
+                            && let Some(r) = crate::terrain::paths::Ribbon::from_mesh(&name, p.asset_dir.join("materials"), &m, &(inst_aff * part.node_tf))
                         {
                             tier.ribbons.push(std::sync::Arc::new(r));
                         }
@@ -2946,7 +3045,11 @@ fn spawn_step(
                         .then(|| actor_key(&inst.source))
                         .filter(|k| !k.is_empty() && !k.starts_with(MERGED_SOURCE_PREFIX))
                         .map(|k| LampActor { key: k.into(), night_switched: p.night_actors.contains(k) });
-                    if merge && lamp.is_none() && meshes.get(&part.mesh).is_some_and(mergeable) {
+                    if merge && lamp.is_none() && crate::meshmem::layout(meshes, cx.mem.as_deref(), part.mesh.id()).is_some_and(mergeable) {
+                        // A merge source is read again whenever its cell is rebuilt: it keeps its data.
+                        if let Some(mem) = cx.mem.as_mut() {
+                            mem.keep(part.mesh.id());
+                        }
                         if let Some(t) = lod12_key.as_ref().and_then(|(k, _)| tier.lod0.get_mut(k)) {
                             t.lod1_fixed = true;
                         }
@@ -2966,9 +3069,8 @@ fn spawn_step(
                     let mesh = if aff.matrix3.determinant() < 0.0 {
                         match flipped.get(&part.mesh.id()) {
                             Some(h) => h.clone(),
-                            None => match meshes.get(&part.mesh).map(flipped_mesh) {
-                                Some(m) => {
-                                    let h = meshes.add(m);
+                            None => match flip_of(meshes, cx, &part.mesh) {
+                                Some(h) => {
                                     flipped.insert(part.mesh.id(), h.clone());
                                     h
                                 }
@@ -3122,7 +3224,7 @@ const MERGE_REBUILDS_PER_FRAME: usize = 32;
 /// Main-thread time (ms) for merged-cell rebuilds per frame (at least one cell per frame).
 const MERGE_BUDGET_MS: f32 = 1.5;
 
-fn rebuild_merged(mut commands: Commands, mut tiers: ResMut<Tiers>, mut meshes: ResMut<Assets<Mesh>>) {
+fn rebuild_merged(mut commands: Commands, mut tiers: ResMut<Tiers>, mut meshes: ResMut<Assets<Mesh>>, server: Res<AssetServer>, mesh_mem: Option<Res<crate::meshmem::MeshMem>>) {
     let wm = &mut tiers.world_merge;
     if wm.dirty.is_empty() {
         return;
@@ -3144,7 +3246,7 @@ fn rebuild_merged(mut commands: Commands, mut tiers: ResMut<Tiers>, mut meshes: 
         }
         let parts: MergeParts = c.by_tier.iter().flat_map(|(_, p)| p.iter().cloned()).collect();
         let origin = (k.0.as_vec3() + 0.5) * merge_cell_m();
-        for mesh in merge_meshes(&parts, &meshes, origin) {
+        for mesh in merge_meshes(&parts, (&meshes, mesh_mem.as_deref()), &server, origin) {
             let h = meshes.add(mesh);
             c.entities.push(commands.spawn((LevelEntity, Mesh3d(h), GltfMaterialName(k.1.clone()), Transform::from_translation(origin))).id());
         }
@@ -3346,8 +3448,8 @@ fn far_step(resident: bool, by_pressure: bool, pressure: bool, surface_m: f32, b
 }
 
 /// CPU-side bytes of the meshes a LOD's parts hold (plus their mirrored copies).
-fn parts_bytes(meshes: &Assets<Mesh>, parts: &[Part], flipped: &HashMap<AssetId<Mesh>, Handle<Mesh>>) -> u64 {
-    let b = |h: &Handle<Mesh>| meshes.get(h).map_or(0, |m| m.count_vertices() as u64 * m.get_vertex_size() + m.indices().map_or(0, |i| i.len() as u64 * 4));
+fn parts_bytes(meshes: &Assets<Mesh>, mem: Option<&crate::meshmem::MeshMem>, parts: &[Part], flipped: &HashMap<AssetId<Mesh>, Handle<Mesh>>) -> u64 {
+    let b = |h: &Handle<Mesh>| crate::meshmem::gpu_bytes(meshes, mem, h.id());
     parts.iter().map(|p| b(&p.mesh) + flipped.get(&p.mesh.id()).map_or(0, b)).sum()
 }
 
@@ -3375,7 +3477,7 @@ fn lod0_residency(
     gltfs: Res<Assets<Gltf>>,
     nodes: Res<Assets<GltfNode>>,
     gmeshes: Res<Assets<GltfMesh>>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    (mut meshes, mut mesh_mem): (ResMut<Assets<Mesh>>, Option<ResMut<crate::meshmem::MeshMem>>),
     // `Allow<Disabled>`: LOD1 parts may be parked (`lodpark`).
     mut ranges: Query<&mut VisibilityRange, bevy::ecs::query::Allow<bevy::ecs::entity_disabling::Disabled>>,
     cams: Query<&GlobalTransform, With<Camera3d>>,
@@ -3479,7 +3581,7 @@ fn lod0_residency(
                     let reach_far = d > tr.reach + LOD0_EVICT_M;
                     let lod = if tr.resident { (!reach_far).then_some(0) } else { Some(1) };
                     if let Some(parts) = lod.and_then(|l| prep.lods.get(l)) {
-                        candidate_bytes += parts_bytes(&meshes, &parts.0, &prep.flipped);
+                        candidate_bytes += parts_bytes(&meshes, mesh_mem.as_deref(), &parts.0, &prep.flipped);
                     }
                 }
             }
@@ -3527,7 +3629,7 @@ fn lod0_residency(
                     }
                     tr.lod2_prerange = false;
                     tr.lod2_restore = None;
-                    tr.lod1_bytes = parts_bytes(&meshes, &prep.lods[1].0, &prep.flipped);
+                    tr.lod1_bytes = parts_bytes(&meshes, mesh_mem.as_deref(), &prep.lods[1].0, &prep.flipped);
                     for (e, _) in tr.lod1.drain(..) {
                         t.despawn.push_back(e);
                     }
@@ -3574,7 +3676,13 @@ fn lod0_residency(
                     for part in &parts {
                         prepare_mesh(&mut meshes, &part.mesh);
                     }
-                    let (spawned, flipped) = respawn_parts(&mut commands, &mut meshes, &parts, &tr.lod1_spawns, tag, !tr.resident, spawn_fade);
+                    let mut cx = MeshCtx { mem: mesh_mem.as_deref_mut(), server: &server };
+                    let (spawned, flipped) = respawn_parts(&mut commands, (&mut meshes, &mut cx), &parts, &tr.lod1_spawns, tag, !tr.resident, spawn_fade);
+                    // The reloaded LOD's readers are done with it again.
+                    if let Some(mem) = cx.mem {
+                        parts.iter().for_each(|p| mem.release_when_idle(p.mesh.id()));
+                        flipped.values().for_each(|h| mem.release_unread(h.id()));
+                    }
                     tr.lod1 = spawned;
                     // RC27: LOD2 keeps drawing from 0 m until the new LOD1 can draw (see the top of
                     // the loop), never a frame with neither.
@@ -3641,7 +3749,7 @@ fn lod0_residency(
                     continue;
                 }
                 tr.lod0_by_pressure = !reach_far;
-                tr.lod0_bytes = if reach_far { 0 } else { parts_bytes(&meshes, &prep.lods[0].0, &prep.flipped) };
+                tr.lod0_bytes = if reach_far { 0 } else { parts_bytes(&meshes, mesh_mem.as_deref(), &prep.lods[0].0, &prep.flipped) };
                 tr.lod1_prerange = false;
                 tr.lod1_restore = None;
                 for e in tr.lod0.drain(..) {
@@ -3692,14 +3800,14 @@ fn lod0_residency(
                     prepare_mesh(&mut meshes, &part.mesh);
                 }
                 let mut flipped: HashMap<AssetId<Mesh>, Handle<Mesh>> = HashMap::new();
+                let mut cx = MeshCtx { mem: mesh_mem.as_deref_mut(), server: &server };
                 for (spec, pi, mirror) in &tr.spawns {
                     let Some(part) = parts.get(*pi) else { continue };
                     let mesh = if *mirror {
                         match flipped.get(&part.mesh.id()) {
                             Some(m) => m.clone(),
-                            None => match meshes.get(&part.mesh).map(flipped_mesh) {
-                                Some(m) => {
-                                    let fh = meshes.add(m);
+                            None => match flip_of(&mut meshes, &mut cx, &part.mesh) {
+                                Some(fh) => {
                                     flipped.insert(part.mesh.id(), fh.clone());
                                     fh
                                 }
@@ -3711,6 +3819,11 @@ fn lod0_residency(
                     };
                     let e = PartSpawn { mesh, ..spec.clone() }.spawn(&mut commands, tag, false, false, spawn_fade);
                     tr.lod0.push(e);
+                }
+                // The reloaded LOD0's readers are done with it again.
+                if let Some(mem) = cx.mem {
+                    parts.iter().for_each(|p| mem.release_when_idle(p.mesh.id()));
+                    flipped.values().for_each(|h| mem.release_unread(h.id()));
                 }
                 // RC27: LOD1 keeps drawing from 0 m until the new LOD0 can draw.
                 tr.lod1_restore = Some((now, None));
@@ -3745,7 +3858,7 @@ fn lod0_residency(
 /// Returns the entities with their original ranges, and the mirrored meshes made.
 fn respawn_parts(
     commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
+    (meshes, cx): (&mut Assets<Mesh>, &mut MeshCtx),
     parts: &[Part],
     spawns: &[(PartSpawn, usize, bool)],
     tag: TierMember,
@@ -3759,9 +3872,8 @@ fn respawn_parts(
         let mesh = if *mirror {
             match flipped.get(&part.mesh.id()) {
                 Some(m) => m.clone(),
-                None => match meshes.get(&part.mesh).map(flipped_mesh) {
-                    Some(m) => {
-                        let fh = meshes.add(m);
+                None => match flip_of(meshes, cx, &part.mesh) {
+                    Some(fh) => {
                         flipped.insert(part.mesh.id(), fh.clone());
                         fh
                     }
@@ -3982,7 +4094,8 @@ fn merge_cell_m() -> f32 {
     *V.get_or_init(|| std::env::var("OPENHL_MERGE_CELL_M").ok().and_then(|v| v.parse().ok()).filter(|v: &f32| *v > 1.0).unwrap_or(MERGE_CELL_M))
 }
 
-/// Triangle-list meshes with only the attributes the merge carries.
+/// Triangle-list meshes with only the attributes the merge carries. (Layout only: also asked of
+/// what `meshmem` keeps of a released mesh.)
 fn mergeable(m: &Mesh) -> bool {
     use bevy::mesh::PrimitiveTopology;
     m.primitive_topology() == PrimitiveTopology::TriangleList
@@ -3996,7 +4109,7 @@ fn mergeable(m: &Mesh) -> bool {
 /// Bakes `parts` (mesh, world affine) into meshes relative to `origin`, one per
 /// vertex layout. Mirrored parts get their winding reversed; normals use the
 /// inverse transpose, tangents keep their handedness under mirroring.
-fn merge_meshes(parts: &[(Handle<Mesh>, Affine3A)], meshes: &Assets<Mesh>, origin: Vec3) -> Vec<Mesh> {
+fn merge_meshes(parts: &[(Handle<Mesh>, Affine3A)], (meshes, mem): (&Assets<Mesh>, Option<&crate::meshmem::MeshMem>), server: &AssetServer, origin: Vec3) -> Vec<Mesh> {
     use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology};
     #[derive(Default)]
     struct Acc {
@@ -4012,7 +4125,13 @@ fn merge_meshes(parts: &[(Handle<Mesh>, Affine3A)], meshes: &Assets<Mesh>, origi
     let f2 = |m: &Mesh, a| crate::vpack::read_f2(m, a);
     let mut groups: BTreeMap<u8, Acc> = BTreeMap::new();
     for (h, aff) in parts {
-        let Some(m) = meshes.get(h) else { continue };
+        // (Merge sources keep their data, `MeshMem::keep`; one another tier released first is read
+        // from its glb again.)
+        let Some(m) = crate::meshmem::read(meshes, mem, server, h.id()) else {
+            warn!("translucent merge: mesh {:?} has no data in the main world and no glb to read: left out", server.get_path(h.id().untyped()));
+            continue;
+        };
+        let m = &*m;
         let Some(pos) = f3(m, Mesh::ATTRIBUTE_POSITION) else { continue };
         let nrm = f3(m, Mesh::ATTRIBUTE_NORMAL);
         let tan = crate::vpack::read_f4(m, Mesh::ATTRIBUTE_TANGENT);
@@ -4170,7 +4289,7 @@ const DEFERRED_EVERY: u32 = 15;
 /// [`collider_reach_m`] (one distance pass every [`DEFERRED_EVERY`] frames; base trimeshes and
 /// scale bakes on tasks, spawns within the frame's budget, as the build does). One-way: what was
 /// built stays until the tier's collision is switched off or the tier unloads.
-fn deferred_step(commands: &mut Commands, tier: &mut Tier, meshes: &Assets<Mesh>, budget: &mut Budget, focus: &super::lodpark::ParkFocus) {
+fn deferred_step(commands: &mut Commands, tier: &mut Tier, (meshes, server): (&Assets<Mesh>, &AssetServer), budget: &mut Budget, focus: &super::lodpark::ParkFocus) {
     let ub = tier.opts.unbudgeted;
     let client_only = tier.opts.client_only_collision;
     let tag = TierMember(tier.id);
@@ -4204,14 +4323,14 @@ fn deferred_step(commands: &mut Commands, tier: &mut Tier, meshes: &Assets<Mesh>
                     c.waiting.entry(mesh).or_default().push(tf);
                 }
                 Trimesh::None => {
-                    let (v, ix) = trimesh_data(&prep.collision_parts, meshes);
-                    if v.is_empty() {
+                    let src = trimesh_data(&prep.collision_parts, meshes, server);
+                    if src.is_empty() {
                         // Its meshes are not resident right now: try again on the next pass.
                         i += 1;
                         continue;
                     }
                     c.trimesh_tasks += 1;
-                    prep.trimesh = Trimesh::Building(AsyncComputeTaskPool::get().spawn(async move { colliders::trimesh(v, ix) }));
+                    prep.trimesh = Trimesh::Building(AsyncComputeTaskPool::get().spawn(async move { src.build() }));
                     let (mesh, tf) = c.deferred.swap_remove(i);
                     c.waiting.entry(mesh).or_default().push(tf);
                 }
@@ -4269,7 +4388,7 @@ fn release_finished(meshes: &mut HashMap<String, MeshPrep>, c: &mut Colliders, s
 }
 
 /// Returns true when every collider is spawned.
-fn collider_step(commands: &mut Commands, tier: &mut Tier, meshes: &Assets<Mesh>, budget: &mut Budget, season: &str, focus: &super::lodpark::ParkFocus) -> bool {
+fn collider_step(commands: &mut Commands, tier: &mut Tier, meshes: (&Assets<Mesh>, &AssetServer), budget: &mut Budget, season: &str, focus: &super::lodpark::ParkFocus) -> bool {
     let t_step = Instant::now();
     let bodies_before = tier.colliders.bodies;
     let done = collider_step_inner(commands, tier, meshes, budget, season, focus);
@@ -4288,7 +4407,7 @@ fn collider_step(commands: &mut Commands, tier: &mut Tier, meshes: &Assets<Mesh>
     done
 }
 
-fn collider_step_inner(commands: &mut Commands, tier: &mut Tier, meshes: &Assets<Mesh>, budget: &mut Budget, season: &str, focus: &super::lodpark::ParkFocus) -> bool {
+fn collider_step_inner(commands: &mut Commands, tier: &mut Tier, (meshes, server): (&Assets<Mesh>, &AssetServer), budget: &mut Budget, season: &str, focus: &super::lodpark::ParkFocus) -> bool {
     let ub = tier.opts.unbudgeted;
     let client_only = tier.opts.client_only_collision;
     let tag = TierMember(tier.id);
@@ -4377,9 +4496,9 @@ fn collider_step_inner(commands: &mut Commands, tier: &mut Tier, meshes: &Assets
                 Trimesh::Done(None) => {}
                 Trimesh::Building(_) => c.waiting.entry(inst.mesh.clone()).or_default().push(tf),
                 Trimesh::None => {
-                    let (v, i) = trimesh_data(&prep.collision_parts, meshes);
+                    let src = trimesh_data(&prep.collision_parts, meshes, server);
                     c.trimesh_tasks += 1;
-                    prep.trimesh = Trimesh::Building(AsyncComputeTaskPool::get().spawn(async move { colliders::trimesh(v, i) }));
+                    prep.trimesh = Trimesh::Building(AsyncComputeTaskPool::get().spawn(async move { src.build() }));
                     c.waiting.entry(inst.mesh.clone()).or_default().push(tf);
                 }
             }

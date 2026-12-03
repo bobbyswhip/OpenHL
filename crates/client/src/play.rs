@@ -88,6 +88,17 @@ fn usage() -> String {
 /// cores, so 8-thread machines keep 2): transit-7's run B (8 + 8) halved the slowest jump
 /// (51.5 -> 25.4 s), whose tiers waited on glb loads queued behind texture loads; transit-7 run A
 /// is the 4 + 4 baseline.
+/// The async compute pool's threads. Render pipelines compile there (vendored
+/// `create_pipeline_task`, up to the pool's size at once behind a loading screen, the RC36 cap in
+/// game); tier parses have their own pool (`world::direct::spawn_tier_task`), so above the Low tiers
+/// it gets half the CPUs (at most 8) instead of the plan's quarter. With an empty driver cache on the
+/// 12-thread profile, 3 at once left 124 of ~300 pipelines compiling at the reveal (to hitch in play);
+/// 6 at once had 2 left. Low tiers keep the plan (memory bandwidth); parses back on this pool
+/// (`OPENHL_TIER_POOL=0`) keep the plan too.
+fn async_compute_threads(plan: usize, cpus: usize, tier: crate::render::Quality, tier_pool_separate: bool) -> usize {
+    if tier_pool_separate && tier > crate::render::Quality::Low { plan.max((cpus / 2).min(8)) } else { plan }
+}
+
 fn task_pools(quality: Option<crate::render::Quality>) -> bevy::app::TaskPoolPlugin {
     use bevy::app::TaskPoolThreadAssignmentPolicy as Policy;
     let mut o = bevy::app::TaskPoolOptions::default();
@@ -102,7 +113,7 @@ fn task_pools(quality: Option<crate::render::Quality>) -> bevy::app::TaskPoolPlu
     let plan = crate::hw::threads::plan(crate::hw::threads::logical_cpus(), tier);
     let hook = crate::hw::threads::loader_spawn_hook();
     let fixed = |n: usize, base: Policy| Policy { min_threads: n, max_threads: n, percent: 1.0, on_thread_spawn: hook.clone(), ..base };
-    o.async_compute = fixed(plan.async_compute, o.async_compute);
+    o.async_compute = fixed(async_compute_threads(plan.async_compute, crate::hw::threads::logical_cpus(), tier, crate::world::direct::tier_pool_separate()), o.async_compute);
     if std::env::var("OPENHL_IO_WIDE").map_or(true, |v| v != "0") {
         o.io = fixed(plan.io, o.io);
         o.compute.min_threads = o.compute.min_threads.max(plan.compute);
@@ -154,6 +165,19 @@ mod task_pool_tests {
         let p = super::task_pools(Some(Quality::Low));
         assert!(p.task_pool_options.io.max_threads >= 2);
         assert!(p.task_pool_options.async_compute.max_threads >= 1);
+    }
+
+    /// Pipeline compiles get half the CPUs (at most 8) once tier parses have their own pool, above
+    /// the Low tiers; otherwise the plan's quarter.
+    #[test]
+    fn compile_pool_gets_half_the_cpus() {
+        use super::async_compute_threads as f;
+        let q = |c: usize, t: Quality| plan(c, t).async_compute;
+        assert_eq!(f(q(12, Quality::Medium), 12, Quality::Medium, true), 6, "the 6-core laptop");
+        assert_eq!(f(q(28, Quality::High), 28, Quality::High, true), 8);
+        assert_eq!(f(q(4, Quality::Medium), 4, Quality::Medium, true), 2);
+        assert_eq!(f(q(16, Quality::Low), 16, Quality::Low, true), q(16, Quality::Low), "low tiers keep the plan");
+        assert_eq!(f(q(12, Quality::Medium), 12, Quality::Medium, false), q(12, Quality::Medium), "OPENHL_TIER_POOL=0");
     }
 }
 

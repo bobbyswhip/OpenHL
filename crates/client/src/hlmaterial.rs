@@ -173,6 +173,7 @@ impl Plugin for HlMaterialPlugin {
         layers::build(app);
         #[cfg(target_arch = "wasm32")]
         app.init_resource::<LayerSpecs>();
+        app.add_plugins(crate::meshmem::MeshMemPlugin);
         #[cfg(not(target_arch = "wasm32"))]
         app.add_plugins(texstream::TexStreamPlugin)
             .add_systems(Update, (apply_materials, painting_canvases, run_jobs, poll_exports).chain().before(texstream::TexStreamSystems))
@@ -536,7 +537,8 @@ impl GltfExtensionHandler for PrimitiveCleanup {
 }
 
 /// `None` = leave the primitive to Bevy's loader (unsupported case).
-fn rebuild_primitive(
+/// (Also how `meshmem` reads a released pool mesh from its glb again: one code path, same mesh.)
+pub(crate) fn rebuild_primitive(
     primitive: &bevy::gltf::gltf::Primitive,
     buffer_data: &[Vec<u8>],
     custom: &BevyHashMap<Box<str>, MeshVertexAttribute>,
@@ -628,6 +630,11 @@ pub fn mesh_fix_async() -> bool {
 /// rc93: after-spawn mesh fixes in flight, by mesh.
 #[derive(Default)]
 struct MeshFixJobs(HashMap<AssetId<Mesh>, Task<(Mesh, bool)>>);
+
+/// Whether a mesh still needs [`apply_materials`]' after-spawn fix (the loader's cleanup skipped it).
+pub(crate) fn needs_fix(m: &Mesh) -> bool {
+    m.contains_attribute(Mesh::ATTRIBUTE_COLOR) || m.has_morph_targets() || (!m.contains_attribute(Mesh::ATTRIBUTE_TANGENT) && m.contains_attribute(Mesh::ATTRIBUTE_NORMAL) && m.contains_attribute(Mesh::ATTRIBUTE_UV_0))
+}
 
 /// The after-spawn fix of [`apply_materials`]: vertex colours dropped, tangents regenerated.
 /// Returns the mesh and whether it had colours.
@@ -1508,7 +1515,7 @@ struct ProxyState {
 /// The material a mesh really draws with: `MM_MaskedProxies` samples `Base Color / Normal / MRO
 /// Array[VertexColor.R × 255.1]` (kit graph), so each proxy mesh gets the variant `<name>@<index>`
 /// whose textures are that array element. `None` = not ready (mesh still loading).
-fn proxy_variant(lib: &Library, meshes: &Assets<Mesh>, st: &mut ProxyState, name: &str, mesh: &Handle<Mesh>) -> Option<String> {
+fn proxy_variant(lib: &Library, meshes: &Assets<Mesh>, mem: Option<&crate::meshmem::MeshMem>, st: &mut ProxyState, name: &str, mesh: &Handle<Mesh>) -> Option<String> {
     let is_proxy = *st.is_proxy.entry(name.to_owned()).or_insert_with(|| lib.read_json(name).as_ref().and_then(MatJson::parse).is_some_and(|m| m.master() == "MM_MaskedProxies"));
     if !is_proxy {
         return Some(name.to_owned());
@@ -1517,14 +1524,21 @@ fn proxy_variant(lib: &Library, meshes: &Assets<Mesh>, st: &mut ProxyState, name
         Some(i) => *i,
         None => {
             let m = meshes.get(mesh)?;
+            // (A released mesh, `meshmem`: its first vertex colour was kept.)
             #[cfg(not(target_arch = "wasm32"))]
-            let i = match m.attribute(layers::ATTRIBUTE_HL_VC) {
-                Some(bevy::mesh::VertexAttributeValues::Unorm8x4(v)) => v.first().map_or(0, |c| ((c[0] as f32 / 255.0) * 255.1).floor() as u32),
-                _ => 0,
+            let vc0 = if crate::meshmem::readable(m) {
+                match m.attribute(layers::ATTRIBUTE_HL_VC) {
+                    Some(bevy::mesh::VertexAttributeValues::Unorm8x4(v)) => v.first().map(|c| c[0]),
+                    _ => None,
+                }
+            } else {
+                mem.and_then(|x| x.facts(mesh.id())).and_then(|f| f.vc0)
             };
+            #[cfg(not(target_arch = "wasm32"))]
+            let i = vc0.map_or(0, |r| ((r as f32 / 255.0) * 255.1).floor() as u32);
             #[cfg(target_arch = "wasm32")]
             let i = {
-                let _ = m;
+                let _ = (m, mem);
                 0
             };
             st.index.insert(mesh.id(), i);
@@ -1549,6 +1563,7 @@ fn apply_materials(
     mut layer_specs: ResMut<LayerSpecs>,
     time: Res<Time>,
     mut fix_jobs: Local<MeshFixJobs>,
+    mut mesh_mem: Option<ResMut<crate::meshmem::MeshMem>>,
 ) {
     let t0 = bevy::platform::time::Instant::now();
     // rc93 perf (diagnostic, `OPENHL_PERF_HITCH`): where a slow frame's time went
@@ -1604,9 +1619,8 @@ fn apply_materials(
         // modified, which re-uploads it — cost ~30 ms per streaming frame in the world.
         ms[4] += lap(&mut t);
         if !done_meshes.contains(&mesh.id()) {
-            let needs = meshes.get(&mesh.0).is_some_and(|m| {
-                m.contains_attribute(Mesh::ATTRIBUTE_COLOR) || m.has_morph_targets() || (!m.contains_attribute(Mesh::ATTRIBUTE_TANGENT) && m.contains_attribute(Mesh::ATTRIBUTE_NORMAL) && m.contains_attribute(Mesh::ATTRIBUTE_UV_0))
-            });
+            // (`meshmem::layout`: a mesh already released to the render world needed no fix.)
+            let needs = crate::meshmem::layout(&meshes, mesh_mem.as_deref(), mesh.id()).is_some_and(needs_fix);
             if !needs {
                 done_meshes.insert(mesh.id());
             } else if mesh_fix_async() {
@@ -1644,7 +1658,7 @@ fn apply_materials(
             }
         }
         ms[1] += lap(&mut t);
-        let Some(key) = proxy_variant(&lib, &meshes, &mut proxies, &name.0, &mesh.0) else { continue };
+        let Some(key) = proxy_variant(&lib, &meshes, mesh_mem.as_deref(), &mut proxies, &name.0, &mesh.0) else { continue };
         ms[2] += lap(&mut t);
         let handle = match lib.built.get(&key) {
             Some(h) => h.clone(),
@@ -1666,7 +1680,7 @@ fn apply_materials(
                 keep.insert(mesh.id());
             } else if !keep.contains(&mesh.id())
                 && checked.insert(mesh.id())
-                && meshes.get(&mesh.0).is_some_and(|m| m.contains_attribute(layers::ATTRIBUTE_HL_VC))
+                && meshes.get(&mesh.0).is_some_and(|m| crate::meshmem::readable(m) && m.contains_attribute(layers::ATTRIBUTE_HL_VC))
                 && let Some(mut m) = meshes.get_mut(&mesh.0)
             {
                 m.remove_attribute(layers::ATTRIBUTE_HL_VC);
@@ -1674,6 +1688,10 @@ fn apply_materials(
         }
         #[cfg(target_arch = "wasm32")]
         let _ = &mut vc_meshes;
+        // The mesh's fix and its vertex-colour decision are made: its main-world copy may go.
+        if let Some(mm) = mesh_mem.as_mut() {
+            mm.material_applied(mesh.id());
+        }
         // try_: the mesh may be despawned before this applies (a prop removed mid-load).
         commands.entity(e).try_insert((MeshMaterial3d(handle), HlApplied));
         // HL helper geometry that is never visible at rest (docs/design/visuals.md "HL material families").

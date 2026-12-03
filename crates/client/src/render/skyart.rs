@@ -270,7 +270,7 @@ pub mod extract {
     /// Opens the install, extracts and writes [`DATA_FILE`]; returns its path and the data.
     pub fn run() -> Result<(PathBuf, SkyArtData)> {
         let install = locate::find_install()?;
-        let p = Provider::for_install(&install)?;
+        let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
         let d = extract(&p)?;
         let dir = locate::cache_dir(&install.build_id)?.join("look");
         std::fs::create_dir_all(&dir)?;

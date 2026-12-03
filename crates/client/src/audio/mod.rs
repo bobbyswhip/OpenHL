@@ -216,7 +216,7 @@ impl Plugin for MusicPlugin {
             .add_systems(Startup, (setup_music, spawn_music_hud))
             .add_systems(
                 Update,
-                (poll_music_export, music_keys, apply_volume.run_if(resource_changed::<MusicSettings>), activity::drive_activity, direct_music, music_hud).chain(),
+                (start_music_export, poll_music_export, music_keys, apply_volume.run_if(resource_changed::<MusicSettings>), activity::drive_activity, direct_music, music_hud).chain(),
             );
     }
 }
@@ -274,27 +274,53 @@ fn setup_music(mut commands: Commands, settings: Res<MusicSettings>) {
         }
     };
     if settings.dir.is_none() && !hlassets::music::is_ready(&dir) {
-        info!("music: no music cache in {} yet; building it from the install in the background", dir.display());
-        let progress = Arc::new(Mutex::new(("starting".to_string(), 0, 0)));
-        let result = Arc::new(Mutex::new(None));
-        let (p, r) = (progress.clone(), result.clone());
-        let spawned = std::thread::Builder::new().name("music-export".into()).spawn(move || {
-            let run = || -> anyhow::Result<PathBuf> {
-                let install = hlassets::locate::find_install()?;
-                // A quarter of the cores (1..=4): the world is loading at the same time.
-                let threads = (std::thread::available_parallelism().map_or(2, |n| n.get()) / 4).clamp(1, 4);
-                let progress = |what: &str, done: usize, total: usize| *p.lock().unwrap() = (what.to_string(), done, total);
-                hlassets::music::ensure(&install, threads, &progress, &|l| info!("{l}"))
-            };
-            *r.lock().unwrap() = Some(run());
-        });
-        match spawned {
-            Ok(_) => commands.insert_resource(MusicExport { progress, result }),
-            Err(e) => warn!("music: off (cannot start the music export: {e})"),
-        }
+        info!("music: no music cache in {} yet; building it from the install once the world is in", dir.display());
+        commands.insert_resource(MusicExportWaiting);
         return;
     }
     start_music(&mut commands, &settings, dir);
+}
+
+/// The music cache still has to be built: [`start_music_export`] starts it once the world is in.
+#[derive(Resource)]
+struct MusicExportWaiting;
+
+/// Whether the music export may start: nothing is loading behind a loading screen. A first run
+/// converts the world from the install too, and the export (2.7 GB of Ogg from the install, 30 s on 8
+/// threads headless) stretched it: 129 s beside the 12-thread profile's cold load. In the launcher's
+/// menus it starts once their world is in; behind a loading screen, once it lifts; no screen, at once.
+fn music_export_may_start(readiness: Option<&crate::loadscreen::Readiness>, world_in: bool) -> bool {
+    readiness.is_none_or(|r| r.playable() || (r.held && world_in))
+}
+
+fn start_music_export(
+    mut commands: Commands,
+    waiting: Option<Res<MusicExportWaiting>>,
+    readiness: Option<Res<crate::loadscreen::Readiness>>,
+    stream: Option<Res<crate::world::stream::WorldStream>>,
+) {
+    if waiting.is_none() || !music_export_may_start(readiness.as_deref(), stream.is_some_and(|s| s.initial_ready)) {
+        return;
+    }
+    commands.remove_resource::<MusicExportWaiting>();
+    info!("music: building HL's score from the install in the background");
+    let progress = Arc::new(Mutex::new(("starting".to_string(), 0, 0)));
+    let result = Arc::new(Mutex::new(None));
+    let (p, r) = (progress.clone(), result.clone());
+    let spawned = std::thread::Builder::new().name("music-export".into()).spawn(move || {
+        let run = || -> anyhow::Result<PathBuf> {
+            let install = hlassets::locate::find_install()?;
+            // A sixth of the CPUs (1..=2): it runs beside play now (resumes where it stopped if closed).
+            let threads = (crate::hw::threads::logical_cpus() / 6).clamp(1, 2);
+            let progress = |what: &str, done: usize, total: usize| *p.lock().unwrap() = (what.to_string(), done, total);
+            hlassets::music::ensure(&install, threads, &progress, &|l| info!("{l}"))
+        };
+        *r.lock().unwrap() = Some(run());
+    });
+    match spawned {
+        Ok(_) => commands.insert_resource(MusicExport { progress, result }),
+        Err(e) => warn!("music: off (cannot start the music export: {e})"),
+    }
 }
 
 fn poll_music_export(mut commands: Commands, settings: Res<MusicSettings>, export: Option<Res<MusicExport>>) {
@@ -670,5 +696,26 @@ fn music_hud(settings: Res<MusicSettings>, music: Option<Res<Music>>, export: Op
     };
     if text.0 != s {
         text.0 = s;
+    }
+}
+
+#[cfg(test)]
+mod export_gate_tests {
+    use super::music_export_may_start;
+    use crate::loadscreen::Readiness;
+
+    /// A first run's music export waits for the world: behind the launcher's menus until their world
+    /// is in, behind a loading screen until it lifts; with no loading screen it starts at once.
+    #[test]
+    fn music_export_waits_for_the_world() {
+        assert!(music_export_may_start(None, false));
+        let mut r = Readiness::new(false);
+        r.held = true;
+        assert!(!music_export_may_start(Some(&r), false), "menus, world still loading");
+        assert!(music_export_may_start(Some(&r), true), "menus, world in");
+        r.held = false;
+        assert!(!music_export_may_start(Some(&r), true), "loading screen up");
+        r.playable_at = Some(1.0);
+        assert!(music_export_may_start(Some(&r), false), "in game");
     }
 }

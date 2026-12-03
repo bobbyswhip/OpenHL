@@ -8,6 +8,15 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+### Added
+
+- [installer] A version that crashes can fix itself: OpenHL looks for a newer version every time it starts, and after a crash or a forced close it offers the update as the first button on the main menu (or before it loads anything, if it closed before the menu) and in the crash message. **Update OpenHL** in the Start menu updates or repairs OpenHL without starting the game.
+
+### Changed
+
+- [performance] The first launch after installing is much shorter: only the area around you is prepared before you play (distant scenery follows in the background), game textures are read only as far as the cache needs them, shaders compile alongside the world instead of waiting behind it, and the music is prepared after the game is ready. The loading screen says when a step happens only the first time ("Preparing game files, first time only", "Preparing shaders, first time only") and its bar keeps moving.
+- [performance] OpenHL needs about 0.8 GB less memory once the world has loaded, and about as much less while you play (on a 16 GB PC's settings: 5.6 GB down to 4.8 GB in use at the castle): world models that are already on the graphics card no longer keep a second copy in main memory, and a spell effect's particle programs are prepared the first time the effect plays instead of all at startup.
+
 ## [1.0.3] - 2026-12-03
 
 ### Added

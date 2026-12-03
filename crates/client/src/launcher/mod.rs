@@ -40,7 +40,7 @@ mod servers;
 mod settings;
 mod shell;
 mod ui;
-mod update;
+pub(crate) mod update;
 mod wallet;
 
 use std::path::PathBuf;
@@ -222,7 +222,29 @@ fn parse_test(mut args: impl Iterator<Item = String>) -> anyhow::Result<Option<T
 }
 
 /// `openhl` (no args), `openhl "openhl://join/<host>:<port>"` (`link`) or `openhl --launcher-test ...`.
+///
+/// A player's launcher keeps its session record (`release::session`): how it ended is read by
+/// the next start. When the last start died before its menu, a newer version is offered before
+/// anything heavy loads ([`update::before_menu`]).
 pub fn main(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
+    use crate::release::session::{self, End};
+    if let Some(home) = shared::paths::openhl_home().filter(|_| !crate::release::unattended()) {
+        let v = session::begin(&home);
+        if v.bad > 0 {
+            early(true, format!("launcher: the last {} session(s) ended badly; checking for a newer OpenHL at once", v.bad));
+        }
+        // The update runs and this launcher exits. Its session stays open: if the update never
+        // happened, the next start asks again.
+        if v.before_menu && update::before_menu() {
+            return Ok(());
+        }
+    }
+    let r = start(args);
+    session::end(if r.is_ok() { End::Clean } else { End::Error });
+    r
+}
+
+fn start(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let launched = std::time::Instant::now();
     let args: Vec<String> = args.collect();
     let link = link::from_args(&args);

@@ -324,7 +324,7 @@ mod extract_impl {
     /// Opens the install, extracts and writes [`DATA_FILE`]; returns its path.
     pub fn run() -> Result<std::path::PathBuf> {
         let install = locate::find_install()?;
-        let p = Provider::for_install(&install)?;
+        let p = crate::world::direct::shared_provider()?; // one provider for every first-run extractor (one install index, one bounded header cache)
         let dir = locate::cache_dir(&install.build_id)?.join("look");
         let data = extract(&p, &install.build_id, &dir)?;
         let f = dir.join(DATA_FILE);
