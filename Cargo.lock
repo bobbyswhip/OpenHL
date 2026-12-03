@@ -2516,7 +2516,7 @@ dependencies = [
 
 [[package]]
 name = "bugreport"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2777,7 +2777,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "client"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "ash",
@@ -4674,7 +4674,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hlassets"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "bevy_mikktspace",
@@ -4987,7 +4987,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "bugreport",
@@ -7105,7 +7105,7 @@ dependencies = [
 
 [[package]]
 name = "packs"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "png",
  "serde",
@@ -7460,7 +7460,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-host"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -8636,7 +8636,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "anyhow",
  "argon2",
@@ -8711,7 +8711,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "avian3d",
  "base64",

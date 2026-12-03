@@ -8,6 +8,8 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-03
+
 ### Added
 
 - [quests] Welcome to Hogwarts hands over a Dittany seed, and Your First Lesson asks you to plant it at a potting table.
