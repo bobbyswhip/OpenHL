@@ -5,7 +5,9 @@
 //! stays true as they change.
 //!
 //! `cargo test -p server item_census -- --ignored --nocapture` prints the table and the dead ends;
-//! [`no_new_dead_ends`] (in the suite) fails when an item gains a source with nothing to do with it.
+//! [`no_new_dead_ends`] (in the suite) fails when an item gains a source with nothing to do with it, when a recipe,
+//! order, house project, castle request, feed trough or quest step asks for something with no source at launch, when
+//! a house project (one term in four) is an item's only use, or when a hamlet order names its shopkeeper's own stock.
 //!
 //! Uses marked `(Room)` need the Room of Requirement (`ror.enabled` false at launch). The NPC buy-back,
 //! the Exchange and the night smuggler are outlets, not uses: an item whose only outlet is a shop's
@@ -50,6 +52,8 @@ pub(super) struct Census {
     pub(super) rows: BTreeMap<String, Row>,
     /// Item id -> the census group it is folded into (gear by rarity, decor recipes, ...).
     pub(super) group: BTreeMap<String, String>,
+    /// Quest steps any one of several items fills (`Matcher::Consume`): one with a source is enough.
+    pub(super) any_of: Vec<Vec<String>>,
 }
 
 /// Every item `cat` can roll (HL `roll_loot` over [`ROLLS`] seeds), without HL's loot coin.
@@ -102,7 +106,7 @@ impl Census {
         let w = world_of(db);
         let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let gear = GearCatalog::load(&conn);
-        let mut c = Census { rows: BTreeMap::new(), group: BTreeMap::new() };
+        let mut c = Census { rows: BTreeMap::new(), group: BTreeMap::new(), any_of: vec![] };
 
         // ---- Sources ----
         for v in w.vendors.vendor_ids() {
@@ -223,7 +227,12 @@ impl Census {
         for q in &cat.quests {
             for o in &q.objectives {
                 match &o.matcher {
-                    crate::quests::model::Matcher::Consume { items } => items.iter().for_each(|i| hand_ins.entry(i.clone()).or_default().push(format!("quest {} (use)", q.id))),
+                    crate::quests::model::Matcher::Consume { items } => {
+                        items.iter().for_each(|i| hand_ins.entry(i.clone()).or_default().push(format!("quest {} (use)", q.id)));
+                        if items.len() > 1 {
+                            c.any_of.push(items.clone());
+                        }
+                    }
                     crate::quests::model::Matcher::Deliver { item, .. } => hand_ins.entry(item.clone()).or_default().push(format!("quest {} (deliver)", q.id)),
                     crate::quests::model::Matcher::HandIn { item, .. } => hand_ins.entry(item.clone()).or_default().push(format!("quest {} (request)", q.id)),
                     _ => {}
@@ -236,6 +245,8 @@ impl Census {
         let mut all: BTreeSet<String> = ids_now.into_iter().collect();
         all.extend(hand_ins.keys().cloned());
         all.extend(loom_items.iter().cloned());
+        // Orders, house projects, castle requests and feed: a demand with no source shows up as a row with no sources.
+        all.extend(super::sim_audit::demanded());
         for (i, _) in w.cat.potions.values().flat_map(|p| p.ingredients.iter()) {
             all.insert(i.clone());
         }
@@ -321,6 +332,27 @@ impl Census {
     pub(super) fn dead_ends(&self) -> Vec<(&String, &Row)> {
         self.rows.iter().filter(|(_, r)| r.sources.iter().any(|s| !s.ends_with("(Room)")) && r.open_uses().is_empty()).collect()
     }
+
+    /// Obtainable at launch, and its only open uses are house projects: one project runs a term in turn
+    /// (`school.projects`, four of them), so for three terms in four nothing takes it but a gold outlet.
+    pub(super) fn project_only(&self) -> Vec<(&String, &Row)> {
+        self.rows.iter().filter(|(id, r)| self.sourced(id) && !r.open_uses().is_empty() && r.open_uses().iter().all(|u| u.starts_with("project "))).collect()
+    }
+
+    /// Has a source open at launch (not only the Room's).
+    fn sourced(&self, id: &str) -> bool {
+        self.rows.get(id).is_some_and(|r| r.sources.iter().any(|s| !s.ends_with("(Room)")))
+    }
+
+    /// Asked for at launch (an open use: a recipe, an order, a project, a request, a quest step...) with no source
+    /// open at launch, less quest steps another item of [`Census::any_of`] with a source fills.
+    pub(super) fn unsourced(&self) -> Vec<(&String, &Row)> {
+        self.rows
+            .iter()
+            .filter(|(id, r)| !r.open_uses().is_empty() && !self.sourced(id))
+            .filter(|(id, _)| !self.any_of.iter().any(|g| g.contains(id) && g.iter().any(|o| self.sourced(o))))
+            .collect()
+    }
 }
 
 /// Folds a source's detail (`dungeon T3 (RECIPE_GearTrait)` -> `dungeon T3`) for a group row.
@@ -353,8 +385,8 @@ fn item_census() {
     }
     let sell_only: Vec<&&String> = dead.iter().filter(|(_, r)| r.sells).map(|(id, _)| id).collect();
     println!("\nonly outlet a shop's counter ({}): {}", sell_only.len(), join(sell_only.iter().map(|s| s.as_str())));
-    let no_source: Vec<&String> = c.rows.iter().filter(|(_, r)| !r.uses.is_empty() && r.sources.is_empty()).map(|(id, _)| id).collect();
-    println!("\nused, no source ({}): {}", no_source.len(), join(no_source.iter().map(|s| s.as_str())));
+    let no_source: Vec<&String> = c.unsourced().into_iter().map(|(id, _)| id).collect();
+    println!("\nasked for, no source ({}): {}", no_source.len(), join(no_source.iter().map(|s| s.as_str())));
     let room_only: Vec<&String> = c.rows.iter().filter(|(_, r)| !r.sources.is_empty() && r.sources.iter().all(|s| s.ends_with("(Room)"))).map(|(id, _)| id).collect();
     println!("\nonly from the Room ({}): {}", room_only.len(), join(room_only.iter().map(|s| s.as_str())));
     print_gold();
@@ -401,6 +433,26 @@ fn no_new_dead_ends() {
     let known = |d: &str| d.starts_with("PolyJuice_") || ty(d).is_some_and(|t| t.starts_with("Mission") || t.starts_with("Systemic"));
     let new: Vec<&String> = dead.iter().filter(|d| !known(d)).collect();
     assert!(new.is_empty(), "obtainable with nothing to do with it: {new:?}");
+    // The other way round: everything a recipe, order, house project, castle request, feed trough or quest step asks for
+    // can be come by at launch (a Room-only source doesn't count).
+    let unsourced: Vec<String> = c.unsourced().into_iter().map(|(id, r)| format!("{id} (asked by {})", join(r.open_uses()))).collect();
+    println!("asked for, no source: {unsourced:?}");
+    assert!(unsourced.is_empty(), "asked for with no way to come by it: {unsourced:?}");
+    // A hamlet order for what the shopkeeper's own shop sells is never posted (`commissions::hamlet_wants`), so it is
+    // no use: every entry must be one its shopkeeper can post.
+    let w = super::sim_audit::world_of(&db);
+    let own: Vec<String> = crate::quests::commissions::parse_board(&crate::quests::commissions::HAMLET_ORDERS.get())
+        .into_iter()
+        .filter(|(v, i, _)| w.vendors.price(v, i).is_some())
+        .map(|(v, i, _)| format!("{v}:{i}"))
+        .collect();
+    assert!(own.is_empty(), "hamlet orders for the shopkeeper's own stock (never posted): {own:?}");
+    // A house project is one term in four: an item it alone takes is a dead end the rest of the year. Phoenix feathers
+    // are kept: no beast grows them at launch (the Vivarium's Phoenix is the Room's), so the few in Overland chests and
+    // the ones bought from a shop are all there are.
+    let seasonal: Vec<String> = c.project_only().into_iter().filter(|(id, _)| *id != "Phoenix_Byproduct").map(|(id, r)| format!("{id} ({})", join(r.open_uses()))).collect();
+    println!("only a house project takes it: {seasonal:?}");
+    assert!(seasonal.is_empty(), "only a house project (one term in four) takes: {seasonal:?}");
 }
 
 /// rc147: HL's `ITEM_<name>` loot containers grant the item they hold (Overland chests in Pippin's, the Herbology

@@ -64,6 +64,13 @@ pub const REQUESTS: &[Request] = &[
     r("req_howin_puffskein", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Puffskein_Byproduct", 2, "from a kept Puffskein", 3, 20, "Soft Nests", "Professor Howin lines her nesting boxes with Puffskein fluff."),
     r("req_howin_mooncalf", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Mooncalf_Byproduct", 2, "from a kept Mooncalf", 3, 20, "Blankets for the Young", "The youngest beasts in the pens sleep under Mooncalf fur. Professor Howin needs more."),
     r("req_hecat_mucus", "Professor Hecat", "HOG_Class_DADA", "the Defence classroom", "TrollMucus", 2, "dropped by trolls", 3, 25, "Know Your Troll", "Professor Hecat teaches trolls next week and wants real specimens, not pictures."),
+    // Item census (`economy::sim_census`): kept beasts grow these at launch and only the Loom's house project (one
+    // term in four) took them.
+    r("req_howin_diricawl", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Diricawl_Byproduct", 2, "from a kept Diricawl", 3, 20, "Proof of a Vanishing Bird", "Half the class swears Diricawls don't exist. Professor Howin means to pass a few feathers round."),
+    r("req_howin_hippogriff", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Hippogriff_Byproduct", 1, "from a kept Hippogriff", 3, 20, "Mind Your Bow", "Professor Howin gives a feather to every student who learns to greet a Hippogriff properly. She has run out."),
+    r("req_sharp_graphorn", "Professor Sharp", "HOG_Class_Potions", "the Potions classroom", "Graphorn_Byproduct", 1, "from a kept Graphorn", 3, 20, "Something Stronger", "Professor Sharp's sixth years are on to the harder brews, and the cupboard is out of Graphorn."),
+    r("req_ronen_niffler", "Professor Ronen", "HOG_Class_Charms", "the Charms classroom", "Niffler_Byproduct", 2, "from a kept Niffler", 3, 20, "Finders, Keepers", "Professor Ronen wants Niffler fur for a lesson on charms that find lost things."),
+    r("req_nurse_toad", "Nurse Blainey", "HOG_HospitalWing", "the Hospital Wing", "Toad_Byproduct", 1, "from a kept purple toad", 3, 20, "An Old Remedy", "Nurse Blainey still makes her grandmother's poultice for stings, and it starts with a toad."),
 ];
 
 /// The request named `id`.
@@ -282,11 +289,11 @@ mod tests {
         q.rewards.iter().map(|r| if let Reward::Gold(g) = r { *g } else { 0 }).sum()
     }
 
-    /// 8-12 requests across the trades, each in a castle room HL has, gated so a Year 1 has several; only the
+    /// 8-16 requests across the trades, each in a castle room HL has, gated so a Year 1 has several; only the
     /// places this world has.
     #[test]
     fn request_pool_and_year_gating() {
-        assert!((8..=12).contains(&REQUESTS.len()));
+        assert!((8..=16).contains(&REQUESTS.len()));
         let (cat, _) = content::build_with(None, &facts(), 1.0, 1.0);
         let reqs: Vec<&QuestDef> = cat.daily_pool.iter().filter_map(|i| cat.quest(i)).filter(|q| q.is_request()).collect();
         assert_eq!(reqs.len(), REQUESTS.len(), "every request is in the daily pool");

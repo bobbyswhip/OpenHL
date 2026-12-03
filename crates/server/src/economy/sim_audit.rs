@@ -997,9 +997,33 @@ fn fight_drops_feed_the_house_projects() {
 // 8. Every resource has a use (rc126)
 // ---------------------------------------------------------------------------
 
+/// Every shopkeeper's order a launch server can post, as (shopkeeper, HL item): the board, the happenings', Lodgok's,
+/// the Friday rush, the hamlet boards and the market events' own orders.
+fn orders() -> Vec<(String, String)> {
+    let mut orders: Vec<(String, String)> = commissions::parse_board(&COMMISSIONS_ROOM_CLOSED.get()).into_iter().map(|r| (r.0, r.1)).collect();
+    orders.extend(commissions::HAPPENING_ORDERS.get().split(',').filter_map(|e| {
+        let mut f = e.trim().split(':').skip(1);
+        Some((f.next()?.to_owned(), f.next()?.to_owned()))
+    }));
+    orders.extend(commissions::unrest_order().into_iter().chain(commissions::rush_order()).map(|r| (r.0, r.1)));
+    orders.extend(commissions::parse_board(&commissions::HAMLET_ORDERS.get()).into_iter().map(|r| (r.0, r.1)));
+    orders.extend(crate::quests::happenings::MarketEvent::ALL.iter().flat_map(|e| e.commissions()).map(|(v, i, _, _)| (v.to_owned(), i.to_owned())));
+    orders
+}
+
+/// Every item the launch world asks players for outside a recipe: [`orders`], the house projects, the castle requests
+/// and the beast feed (the census checks each has a source).
+pub(super) fn demanded() -> BTreeSet<String> {
+    let mut d: BTreeSet<String> = orders().into_iter().map(|o| o.1).collect();
+    d.extend(crate::school::house::parse_projects(&crate::school::house::PROJECTS.get()).into_iter().flat_map(|p| p.needs.into_iter().map(|n| n.0)));
+    d.extend(crate::quests::requests::REQUESTS.iter().map(|r| r.item.to_owned()));
+    d.extend(crate::vivarium::FEED_ITEMS.get());
+    d
+}
+
 /// rc126: what the launch world (the Room of Requirement closed) does with `item` other than the NPC buy-back,
-/// the poacher fence and the night smuggler: brewing, the house projects, the shopkeepers' orders (the board, the
-/// happenings', Lodgok's and the Friday rush), beast feed, throwing it in a fight, planting it.
+/// the poacher fence and the night smuggler: brewing, the house projects, the shopkeepers' orders ([`orders`]), the
+/// castle requests, beast feed, throwing it in a fight, planting it.
 pub(super) fn uses(w: &World, item: &str) -> Vec<String> {
     let mut v = vec![];
     let mut brews: Vec<&String> = w.cat.potions.iter().filter(|(_, p)| p.ingredients.iter().any(|(i, _)| i == item)).map(|(id, _)| id).collect();
@@ -1010,14 +1034,12 @@ pub(super) fn uses(w: &World, item: &str) -> Vec<String> {
             v.push(format!("project {} {}", p.id, n.1));
         }
     }
-    let mut orders: Vec<(String, String)> = commissions::parse_board(&COMMISSIONS_ROOM_CLOSED.get()).into_iter().map(|r| (r.0, r.1)).collect();
-    orders.extend(commissions::HAPPENING_ORDERS.get().split(',').filter_map(|e| {
-        let mut f = e.trim().split(':').skip(1);
-        Some((f.next()?.to_owned(), f.next()?.to_owned()))
-    }));
-    orders.extend(commissions::unrest_order().into_iter().chain(commissions::rush_order()).map(|r| (r.0, r.1)));
-    for (vendor, _) in orders.iter().filter(|o| o.1 == item) {
-        v.push(format!("order {vendor}"));
+    let mut vendors: Vec<String> = orders().into_iter().filter(|o| o.1 == item).map(|o| o.0).collect();
+    vendors.sort();
+    vendors.dedup();
+    v.extend(vendors.into_iter().map(|vendor| format!("order {vendor}")));
+    for r in crate::quests::requests::REQUESTS.iter().filter(|r| r.item == item) {
+        v.push(format!("request {}", r.id));
     }
     if crate::vivarium::FEED_ITEMS.get().iter().any(|f| f == item) {
         v.push("beast feed".into());

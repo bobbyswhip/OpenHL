@@ -8,6 +8,10 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+### Changed
+
+- [economy] Five new Year 3 castle requests take the Diricawl, Hippogriff, Graphorn, Niffler and Giant Purple Toad by-products that kept beasts grow, which only the Loom's house project used before. They pay what any daily task pays.
+
 ## [1.0.1] - 2026-12-02
 
 ### Added

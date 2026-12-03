@@ -532,10 +532,13 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
   commissions paid 11.04 → 10.24 g a player-hour, since the sim's students make few of the far goods. The 4-week
   ratio moves 1.016 → 1.026 (Years 1-2: 1.017 → 1.020): with less gold in their purses the students buy less from shops
   (seed 0: shop and gear buys 47.2 → 45.8 g a player-hour), so less is destroyed too; it stays inside 1.00-1.15.
-- **Castle requests** (`quests/requests.rs`): ten daily tasks that are deliveries to named staff in their own room
+- **Castle requests** (`quests/requests.rs`): fifteen daily tasks that are deliveries to named staff in their own room
   (Nurse Blainey: Wiggenweld or Dittany; Professor Sharp: spider fangs or Leech Juice; Professor Garlick:
   Mallowsweet; Professor Ronen: Moonstone; the Kitchens' house-elves: Shrivelfigs, Year 2; Professor Howin: Puffskein
-  fluff or Mooncalf fur, Year 3; Professor Hecat: Troll Mucus, Year 3). At most `quests.daily_requests` (1) of the 3
+  fluff or Mooncalf fur, Year 3; Professor Hecat: Troll Mucus, Year 3). Item census (`sim_census::no_new_dead_ends`):
+  the Diricawl, Graphorn, Hippogriff, Niffler and Giant Purple Toad by-products kept beasts grow at launch had no use
+  but the Loom's house project (one term in four), so five Year 3 requests take them (Professor Howin: Diricawl or
+  Hippogriff; Professor Sharp: Graphorn; Professor Ronen: Niffler; Nurse Blainey: toad). At most `quests.daily_requests` (1) of the 3
   dailies is a request, so two always need nothing in the bag. `/deliver` in the room (or within `quests.request_m`
   of HL's point) hands them in, partial hand-ins welcome, whether the member of staff is there or not. The goods are
   destroyed (audit kind `request`). No new gold: each pays a generic daily's Galleons (20-25 g hand-written, scaled
