@@ -1,6 +1,6 @@
 # Terms of Use
 
-Effective: 1 December 2026
+Effective: 3 December 2026
 
 These terms cover the OpenHL software, this website and the official realms. OpenHL is a free,
 open-source project run by volunteers, "the OpenHL maintainers". By using OpenHL you agree to
@@ -23,12 +23,25 @@ them.
 - OpenHL is not affiliated with the makers of Hogwarts Legacy
   ([Copyright and trademarks](COPYRIGHT.md)).
 
+## Accounts and wallets
+
+- An OpenHL account signs in with a wallet: one Coinbase makes for you when you sign in with email,
+  Google or X (under Coinbase's own terms), or one you already have. One person, one account.
+- The wallet is yours. OpenHL never holds its keys, cannot move anything in it and cannot recover
+  it. If you lose access to every wallet of an account, the account cannot be recovered.
+- Signing in costs nothing. Anything else your wallet is asked to sign is shown to you first, on
+  openhl.app; read it before you approve.
+- Servers you join learn your wallet address ([Privacy Policy](PRIVACY.md)). A server may send
+  rewards to it. No reward is promised; rewards have no guaranteed value, can change or end at any
+  time, and can be withheld from accounts that cheat or break these terms. Any tax on what you
+  receive is yours to handle.
+
 ## Official realms
 
 - Follow the [Code of Conduct](../../CODE_OF_CONDUCT.md). No harassment, cheating, exploiting bugs
   to harm others, or attacking the servers.
-- Keep your password and recovery code to yourself. You are responsible for what happens on your
-  account.
+- Keep your wallet, and any password or recovery code, to yourself. You are responsible for what
+  happens on your account.
 - Moderators may kick you, mute your chat or voice, or ban your account. A ban keeps the account
   out of the official realms.
 - We may reset, change or shut down the official realms at any time, and characters and progress

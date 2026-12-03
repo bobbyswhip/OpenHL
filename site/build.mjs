@@ -1,5 +1,6 @@
 // Builds the site into site/out/: the home page plus pages rendered from the repo's own docs.
-// No dependencies. Run: node site/build.mjs
+// No dependencies, except with sign-in on (`login` in config.json): then the Coinbase CDP SDK is
+// bundled from site/node_modules (`npm ci --prefix site --ignore-scripts`). Run: node site/build.mjs
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +21,9 @@ const PAGES = {
   'docs/release/server-hosting.md': 'host/internet/',
   'docs/properties/README.md': 'api/properties/',
 };
+
+// The sign-in scripts: in out/ only when sign-in is on.
+const LOGIN_SCRIPTS = ['account.js', 'session.js', 'wallet.js', 'login-flow.js'];
 
 // OpenHL's own art, copied from assets/branding/ (one source for the game and the site).
 const BRANDING = { 'mark.svg': 'openhl-mark.svg', 'wordmark.svg': 'openhl-wordmark.svg' };
@@ -147,6 +151,15 @@ export async function build({ api } = {}) {
     return `<figure class="shot"><a class="shot-link" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer"><img class="figure${p.w ? '' : ' nohint'}" src="${esc(p.url)}" alt="${esc(alt.trim())}"${p.w ? ` width="${p.w}" height="${p.h}"` : ''} loading="lazy" decoding="async" referrerpolicy="no-referrer"></a><figcaption>${esc(alt.trim())}</figcaption></figure>`;
   };
   const releases = String(process.env.OPENHL_RELEASES_URL ?? config.releases).replace(/\/+$/, ''); // <base> in docs/design/release-layout.md
+  // Wallet sign-in (docs/design/login.md). OPENHL_LOGIN overrides config.json's `login.enabled`:
+  // 1 = on, mock = on with the fake embedded wallet (src/mock/cdp.js, no packages), anything else = off.
+  // Off, none of it is built: no account pages, no menu link, no script, the same CSP as before.
+  const loginCfg = config.login || {};
+  const loginMode = { 1: 'on', mock: 'mock', true: 'on' }[String(process.env.OPENHL_LOGIN ?? (loginCfg.enabled ? 1 : 0))] || 'off';
+  const login = loginMode !== 'off';
+  const cdpApi = origin(String(loginCfg.cdp_api || ''));
+  if (loginMode === 'on' && !(/^[0-9a-f-]{36}$/.test(String(loginCfg.cdp_project)) && cdpApi)) throw new Error('site/config.json: login needs "cdp_project" and "cdp_api"');
+  const cdpModule = !login ? null : loginMode === 'mock' ? fs.readFileSync(path.join(SRC, 'mock/cdp.js'), 'utf8') : await bundleCdp();
   const read = (p) => fs.readFileSync(path.join(REPO, p), 'utf8');
   // The newest released version, from the changelog: browsers cannot read the release host's manifest (no CORS).
   const released = /^## \[(\d+\.\d+\.\d+)\]/m.exec(read('CHANGELOG.md'))?.[1] ?? '';
@@ -157,11 +170,14 @@ export async function build({ api } = {}) {
   const stamps = new Map(), stamped = new Map(), imports = new Map();
   const asset = (rel) => {
     if (!stamps.has(rel)) {
-      let body = fs.readFileSync(BRANDING[rel] ? path.join(REPO, 'assets/branding', BRANDING[rel]) : path.join(SRC, rel));
-      if (/\.(js|css)$/.test(rel)) {
+      // cdp.js is made by the build (the bundled SDK, or its mock), never read from src/.
+      let body = rel === 'cdp.js' ? Buffer.from(cdpModule) : fs.readFileSync(BRANDING[rel] ? path.join(REPO, 'assets/branding', BRANDING[rel]) : path.join(SRC, rel));
+      if (rel === 'cdp.js') { imports.set(rel, []); stamped.set(rel, cdpModule); }
+      else if (/\.(js|css)$/.test(rel)) {
         const deps = [];
         const text = body.toString('utf8')
           .replace(/(from\s+)'\.\/([\w-]+\.js)'/g, (_, pre, f) => { deps.push(f); return `${pre}'./${asset(f)}'`; })
+          .replace(/(import\()'\.\/([\w-]+\.js)'\)/g, (_, pre, f) => `${pre}'./${asset(f)}')`) // loaded when used: not preloaded
           .replace(/url\("([\w./-]+)"\)/g, (_, f) => `url("${asset(f)}")`);
         imports.set(rel, deps);
         stamped.set(rel, text);
@@ -236,13 +252,14 @@ export async function build({ api } = {}) {
   const footerLegal = legalDocs.filter((d) => /^(privacy|terms)\.md$/i.test(path.basename(d.from)))
     .map((d) => ({ href: d.href, label: /^privacy/i.test(path.basename(d.from)) ? 'Privacy' : 'Terms' }));
 
-  const page = ({ title, depth, current, main, body = '', script = '', rail = '', connectAny = false }) => {
+  const page = ({ title, depth, current, main, body = '', script = '', rail = '', connectAny = false, connectMore = [] }) => {
     const up = '../'.repeat(depth);
     // Changes, Legal and the source are reached from Docs (and Legal from every footer).
     const nav = [['', 'Home'], ['play/', 'Play'], [guideHome, 'Guide'], ['host/', 'Create a server'], api ? ['api/', 'Docs'] : ['changes/', 'Changes']]
       .map(([href, label]) => `<a class="menu" href="${up + href || './'}"${current === href ? ' aria-current="page"' : ''}>${label}</a>`)
+      .concat(login ? [`<a class="menu" id="acct-link" href="${up}account/"${current === 'account/' ? ' aria-current="page"' : ''}>Sign in</a>`] : [])
       .join('\n');
-    const connect = ["'self'", ...[service, releases].map(origin).filter(Boolean), ...(connectAny ? ['https:'] : [])];
+    const connect = ["'self'", ...[service, releases].map(origin).filter(Boolean), ...connectMore, ...(connectAny ? ['https:'] : [])];
     return `<!doctype html>
 <html lang="en">
 <head>
@@ -259,7 +276,7 @@ export async function build({ api } = {}) {
 <meta name="openhl-service" content="${esc(service)}">
 <meta name="openhl-site" content="${esc(String(config.site || ''))}">
 <meta name="openhl-source" content="${esc(source)}">
-${['ask.js', 'prefetch.js', script].filter(Boolean).map((s) => scriptTags(up, s)).join('\n')}
+${['ask.js', 'prefetch.js', login && script !== 'account.js' && 'session.js', script].filter(Boolean).map((s) => scriptTags(up, s)).join('\n')}
 </head>
 <body${body}>
 <div class="sky" aria-hidden="true"><i class="cloud c1"></i><i class="cloud c2"></i><i class="cloud c3"></i><i class="glow"></i><span class="motes">${'<i></i>'.repeat(12)}</span></div>
@@ -575,11 +592,57 @@ ${prompts(2)}<dialog id="report" aria-labelledby="report-h">
 </main>`,
   });
 
+  // Sign-in (src/account.js): one panel, three pages. Only these pages may reach the CDP API, and
+  // only they load the SDK. `mode`: account (sign in, the account), device (approve the game's
+  // sign-in, `#<request>`), approve (sign what the game asks, `#<id>`).
+  const accountPage = (mode, depth, title) => page({
+    title, depth, current: 'account/', script: 'account.js', connectMore: loginMode === 'on' ? [cdpApi] : [],
+    body: ` data-service="${esc(service)}" data-cdp="${esc(String(loginCfg.cdp_project || ''))}"`,
+    main: `<main id="main" class="page account" data-mode="${mode}">
+<section class="panel acct" aria-labelledby="acct-h">
+<h1 id="acct-h" aria-live="polite">Sign in</h1>
+<noscript><p class="state">Signing in needs JavaScript.</p></noscript>
+<p class="acct-error" id="acct-error" role="alert" hidden></p>
+<div data-view="out" hidden>
+<form id="email-form" class="acct-row" novalidate><input type="email" id="email" placeholder="Email" aria-label="Email" autocomplete="email" required maxlength="254"><button type="submit" class="act">Continue</button></form>
+<div class="acct-row"><button type="button" class="act quiet" id="google">Google</button><button type="button" class="act quiet" id="x">X</button><button type="button" class="act quiet" id="wallet">Wallet</button></div>
+<div class="acct-row" id="wallets" hidden></div>
+<button type="button" class="quiet-link" id="legacy-open">Password account</button>
+</div>
+<form data-view="code" id="code-form" class="acct-row" novalidate hidden><input id="code" placeholder="Code" aria-label="Code from your email" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required><button type="submit" class="act">Verify</button></form>
+<form data-view="name" id="name-form" class="acct-row" novalidate hidden><input id="username" placeholder="Username" aria-label="Username" autocomplete="username" spellcheck="false" maxlength="16" required><button type="submit" class="act">Create account</button></form>
+<form data-view="legacy" id="legacy-form" novalidate hidden>
+<div class="acct-row"><input id="l-user" placeholder="Username" aria-label="Username" autocomplete="username" spellcheck="false" maxlength="16" required><input id="l-secret" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password" maxlength="128" required><button type="submit" class="act">Continue</button></div>
+<button type="button" class="quiet-link" id="l-mail">Email me a code</button>
+</form>
+<div data-view="in" hidden>
+<ul class="acct-wallets" id="acct-wallets"></ul>
+<div class="acct-row"><button type="button" class="act quiet" id="add-wallet">Add a wallet</button><button type="button" class="act quiet" id="signout">Sign out</button></div>
+<button type="button" class="quiet-link" id="delete">Delete account</button><button type="button" class="act danger" id="delete-sure" hidden>Delete account and characters</button>
+</div>
+<div data-view="device" hidden>
+<p class="acct-ask">On <strong id="dev-name"></strong> as <strong id="dev-user"></strong></p>
+<div class="acct-row"><button type="button" class="act" id="dev-yes">Approve</button><button type="button" class="act quiet" id="dev-no">Cancel</button></div>
+</div>
+<div data-view="approve" hidden>
+<pre class="acct-msg" id="appr-msg"></pre>
+<div class="acct-row"><button type="button" class="act quiet" id="appr-no">Cancel</button><button type="button" class="act" id="appr-yes">Sign</button></div>
+</div>
+<div data-view="done" hidden><a class="quiet-link" id="acct-open" href="#" hidden>Open OpenHL</a></div>
+</section>
+</main>`,
+  });
+
   const legalMd = ['Licences', 'Not affiliated', 'Code signing policy'].map((h) => `## ${h}\n${section(readme, h)}`).join('\n');
   const files = {
     'index.html': home,
     'play/index.html': playPage(),
     'play/server/index.html': serverPage(),
+    ...(login && {
+      'account/index.html': accountPage('account', 1, 'OpenHL account'),
+      'account/device/index.html': accountPage('device', 2, 'Sign in to OpenHL'),
+      'approve/index.html': accountPage('approve', 1, 'OpenHL: approve'),
+    }),
     'guide/install/index.html': doc(player, 'docs/release/README-PLAYER.md', 2, guideHome, 'OpenHL: install and troubleshooting', guideSide('guide/install/', 2)),
     'host/index.html': doc(read('docs/release/README-SERVER.md'), 'docs/release/README-SERVER.md', 1, 'host/', 'Create an OpenHL server', undefined, '', '<p class="callout"><a href="../play/#add">Add your server to the public list</a></p>\n'),
     'changes/index.html': page({
@@ -699,7 +762,7 @@ ${prompts(2)}<dialog id="report" aria-labelledby="report-h">
     html = html.replace('<link rel="stylesheet"', '<link rel="alternate" type="text/markdown" href="../../host/internet.md">\n<link rel="stylesheet"').replace(/<\/h1>/, '</h1><a class="md-link" href="../../host/internet.md">Markdown</a>');
     return html;
   })();
-  const htmlPages = Object.keys(files).filter((r) => r.endsWith('index.html') && !r.startsWith('play/server/')).map((r) => r.slice(0, -'index.html'.length));
+  const htmlPages = Object.keys(files).filter((r) => r.endsWith('index.html') && !/^(play\/server|account|approve)\//.test(r)).map((r) => r.slice(0, -'index.html'.length));
   agentMd['sitemap.xml'] = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${htmlPages.map((h) => `<url><loc>${esc(`${site}/${h}`)}</loc></url>`).join('\n')}\n</urlset>\n`;
   Object.assign(files, agentMd);
   // Every link to another site opens in a new tab, so the site never navigates away from itself
@@ -714,11 +777,32 @@ ${prompts(2)}<dialog id="report" aria-labelledby="report-h">
     });
   }
   for (const [rel, text] of Object.entries(files)) write(rel, text);
-  copyDir(SRC, OUT, ['mock']); // src/mock/ holds serve.mjs's test fixtures, not site files
+  copyDir(SRC, OUT, ['mock', ...(login ? [] : LOGIN_SCRIPTS)]); // src/mock/ holds serve.mjs's test fixtures, not site files
   for (const [rel, text] of stamped) write(rel, text); // with stamped imports and url()s
   if (fs.existsSync(path.join(REPO, IMAGE_DIR))) { fs.mkdirSync(path.join(OUT, 'changes/img'), { recursive: true }); copyDir(path.join(REPO, IMAGE_DIR), path.join(OUT, 'changes/img')); }
   for (const [to, from] of Object.entries(BRANDING)) fs.copyFileSync(path.join(REPO, 'assets/branding', from), path.join(OUT, to));
   return Object.keys(files);
+}
+
+// The embedded wallet module (cdp/entry.js and the CDP SDK it imports) as one self-hosted file.
+// The SDK comes from site/node_modules at the exact versions in site/package-lock.json; nothing is
+// fetched when the page runs except its calls to the CDP API.
+async function bundleCdp() {
+  let esbuild;
+  try { esbuild = await import('esbuild'); } catch { throw new Error('sign-in is on: run `npm ci --prefix site --ignore-scripts` first (or build with OPENHL_LOGIN=0)'); }
+  const out = await esbuild.build({
+    entryPoints: [path.join(SITE, 'cdp/entry.js')], bundle: true, format: 'esm', platform: 'browser', target: 'es2022',
+    minify: true, legalComments: 'eof', write: false, logLevel: 'silent',
+    // The SDK takes only `createStore` from zustand; zustand's main entry also re-exports its React
+    // hooks, and React is not installed (nor wanted). A version that needs them fails this build.
+    alias: { zustand: path.join(SITE, 'node_modules/zustand/esm/vanilla.mjs') }, // a path: an alias name resolves from the working directory
+  });
+  const text = out.outputFiles[0].text;
+  // The page's Content-Security-Policy has no 'unsafe-eval' and no worker or frame source: fail here, not in a browser.
+  for (const [what, re] of [['eval', /\beval\(/], ['new Function', /new Function\(/], ['a Worker', /new (Shared)?Worker\(/], ['WebAssembly', /WebAssembly\.(instantiate|compile)/]]) {
+    if (re.test(text)) throw new Error(`the CDP bundle uses ${what}, which the pages' Content-Security-Policy forbids: check the SDK version`);
+  }
+  return text;
 }
 
 // A paragraph's first sentence, without its full stop.

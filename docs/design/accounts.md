@@ -74,6 +74,11 @@ The payload is compact JSON, with the keys always in this order:
  "iat":<unix seconds>,"exp":<iat + 60>,"jti":"<128-bit random, base64url>","standing":"ok" | "banned"}
 ```
 
+With wallet sign-in on ([login.md](login.md)), the ticket of an account that has a wallet carries one more key
+after `standing`: `"wallet":"0x<40 hex digits>"`, the account's rewards address in EIP-55 capitals. A server may
+use it to pay a reward; a server that doesn't know the key ignores it, and one that does refuses a ticket whose
+`wallet` is anything but `0x` and 40 hex digits.
+
 A banned player's ticket ends with one more key:
 `"ban":{"scope":"network","reason":"<short code: a-z and _, at most 32>","until":<unix seconds or null>}`
 ([trust-and-safety.md](trust-and-safety.md)). Only maintainer network bans appear here. Being blocked from the

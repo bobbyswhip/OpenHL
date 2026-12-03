@@ -3,5 +3,10 @@
   "service": "http://127.0.0.1:5220",
   "releases": "releases",
   "source": "https://github.com/bobbyswhip/OpenHL",
-  "ipfs": "https://ipfs.filebase.io"
+  "ipfs": "https://ipfs.filebase.io",
+  "login": {
+    "enabled": true,
+    "cdp_project": "96c4f353-e4f0-48ef-a62d-734ebf88589f",
+    "cdp_api": "https://api.cdp.coinbase.com"
+  }
 }

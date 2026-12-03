@@ -1,0 +1,12 @@
+{
+  "name": "openhl-site",
+  "private": true,
+  "type": "module",
+  "description": "Only for sign-in (config.json login.enabled): the embedded wallet SDK that build.mjs bundles into cdp.js. The site builds with no packages while sign-in is off.",
+  "dependencies": {
+    "@coinbase/cdp-core": "0.0.126"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

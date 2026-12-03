@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Effective: 1 December 2026
+Effective: 3 December 2026
 
 OpenHL is a free, open-source game made by volunteers, "the OpenHL maintainers". This page says
 what data the game, this website and the official realms handle, and who handles it.
@@ -13,12 +13,19 @@ what data the game, this website and the official realms handle, and who handles
   data on their server. The maintainers cannot see or control it; ask that server's host.
 - **GitHub:** downloads, source code and issues are on GitHub, under GitHub's own privacy
   statement.
+- **Coinbase:** if you sign in with email, Google or X, Coinbase (its Developer Platform's embedded
+  wallets) checks that sign-in and creates and guards the wallet behind your account, under
+  Coinbase's own privacy policy. The same sign-in gives you the same wallet in the maintainers'
+  other games.
 
 ## No tracking
 
 OpenHL has no telemetry, no analytics and no ads. Logs and crash files stay on your PC unless you
 send them: OpenHL asks before it sends an error report (see Bug reports). This website sets no
-cookies and stores nothing in your browser. A web host may keep ordinary access logs, such as IP addresses and pages requested.
+cookies and stores nothing in your browser until you sign in. Signing in sets one cookie that keeps
+you signed in (it is not readable by scripts and is sent only to the OpenHL service), and Coinbase's
+sign-in code, served from this website with its analytics turned off, keeps its own sign-in in this
+browser's storage. Signing out removes both. A web host may keep ordinary access logs, such as IP addresses and pages requested.
 
 ## What leaves your PC
 
@@ -56,27 +63,49 @@ nothing about you. OpenHL only updates when you run the installer or press **Upd
 
 ### Your account
 
-Your OpenHL account is held by the OpenHL service, which the maintainers run. When you create it
-or sign in, the launcher sends your username and password to the service over an encrypted
-connection (TLS, checked against certificate authorities). The service stores:
+Your OpenHL account is held by the OpenHL service, which the maintainers run. You sign in on this
+website, and an account is backed by a wallet address on Base:
+
+- **Email, Google or X:** your browser sends the email address and the code you typed, or the
+  Google or X sign-in, to Coinbase, which creates a wallet for you. OpenHL receives the wallet's
+  address and nothing else: not your email address, not your Google or X account.
+- **A wallet you already have:** your wallet tells the website its address when you connect it.
+
+Either way the wallet signs a short sign-in text, which proves the address is yours. It costs
+nothing and approves no transaction. OpenHL never has a wallet's keys and cannot move anything in
+it. A wallet address is public: anyone who knows it can see its history on the blockchain.
+
+The game signs in through your browser: the launcher sends the service your PC's name, which the
+page shows you ("On Study PC as Ada") before you approve, and a one-time key. Nothing you type in
+the browser goes to the game. When the game asks you to approve something, the page shows exactly
+what your wallet will sign.
+
+The service stores:
 
 - your account id and username, and when the account was created;
-- your password and recovery code as salted scrypt hashes, never the code or password itself;
-- your email address, only if you add one and confirm it with the code sent to it;
-- sign-in tokens, stored only as hashes.
+- the wallet addresses that sign in to the account (at most 3) and which one receives rewards;
+- sign-in tokens, stored only as hashes, each with where it was made (the browser, or your PC's name);
+- for an account made before wallet sign-in, until you add a wallet to it: your password and
+  recovery code as salted scrypt hashes, never the code or password itself. Adding a wallet deletes
+  both, and from then on the account signs in with the wallet only;
+- your email address, only if you added one to such an account and confirmed it.
 
-Game servers never receive your password. To join one, the launcher asks the service for a join
-ticket: a signed note with your account id, username, standing (whether the maintainers banned the
-account, and the reason code) and your IP address, which works once, for one minute, on that one
-server. The launcher sends it only to the server whose certificate it remembered. The server keeps
-your account id and username with your characters there.
+Game servers never receive a password, a sign-in token or a wallet signature. To join one, the
+launcher asks the service for a join ticket: a signed note with your account id, username, standing
+(whether the maintainers banned the account, and the reason code), your IP address and your
+rewards wallet address, which works once, for one minute, on that one server. The launcher sends it
+only to the server whose certificate it remembered. The server keeps your account id, username and
+wallet address with your characters there. **Every server you join, official or community, learns
+your wallet address**: a server needs it to send you a reward, and its host can see it next to your
+IP address. It is not shown to other players.
 
 A server that uses its own accounts (one hosted from the launcher, or by a host who chose that)
 stores your account name, your password and recovery code as salted argon2id hashes, sign-in tokens
 as hashes, and when the account was created and last signed in. The launcher remembers that
 server's certificate the first time and refuses to send your password if it changes.
 
-OpenHL never asks for a real name, phone number or payment details; an email address is optional.
+OpenHL never asks for a real name, phone number or payment details. An email address is only ever
+given to Coinbase, if you choose to sign in with one.
 
 ### Playing
 
@@ -126,7 +155,8 @@ banned account keeps its name, its ban and the reports about it, locked, so the 
 Hosts can add plugins to their server. Plugins run in a sandbox with no network access and can only
 write to their own data folder. They can see character names, the account name when you join,
 positions, health, chat lines (whispers included), commands and gameplay events, and they can store
-data about characters. They never see passwords, IP addresses or voice. The host chooses which
+data about characters. A plugin the host allows to (for example one that pays rewards) can read
+your wallet address. They never see passwords, IP addresses or voice. The host chooses which
 plugins run.
 
 ## What stays on your PC
@@ -181,9 +211,15 @@ the Error reports setting says, and kept like error reports.
 
 ## How long data is kept
 
-- **Your OpenHL account:** until you delete it (Settings > Account in the launcher). Deleting it
-  erases the account, its email address and every sign-in at once; its username stays reserved for 30
-  days. Each server's data about you stays with that server.
+- **Your OpenHL account:** until you delete it (**Delete account** on this website's account page,
+  confirmed with your wallet; for an account that still has a password, Settings > Account in the
+  launcher). Deleting it erases the account, its wallet addresses, its email address and every
+  sign-in at once; its username stays reserved for 30 days. Each server's data about you, including
+  your wallet address, stays with that server. A wallet Coinbase made for you stays with Coinbase.
+- **Accounts made before wallet sign-in** that never add a wallet are kept as they are, with their
+  username and characters, until their owner adds a wallet or deletes them.
+- **Sign-in steps:** a sign-in text is good for 5 minutes, the game's sign-in request for 10, an
+  approval request for 5; each is deleted after that.
 - **Accounts on a server:** until the host deletes them. Deleting one deletes its sign-ins, characters,
   bank and the data about them; backups made before then keep it until they expire. For the official
   realms, ask us (see Your rights).
@@ -202,8 +238,10 @@ the Error reports setting says, and kept like error reports.
 
 - Sign-in to OpenHL uses TLS checked against certificate authorities; sign-in to a game server uses
   TLS with the certificate pinned on first use.
-- Game servers get a join ticket, never your password. A ticket works once, for one minute, only on
-  the server it names and only from your IP address.
+- A wallet sign-in text names this website and works once, for 5 minutes. The game's sign-in is
+  approved in your browser and can only be completed by the launcher that asked, on your PC.
+- Game servers get a join ticket, never a password, token or signature. A ticket works once, for
+  one minute, only on the server it names and only from your IP address.
 - Passwords and recovery codes are hashed (scrypt by the OpenHL service, argon2id by servers with their
   own accounts). Tokens are stored as hashes.
 - Sign-in requests are rate-limited per IP address, and failed sign-ins slow down.
@@ -224,8 +262,9 @@ think a child under 13 has an account on an official realm, tell us and we will 
 - Turn voice chat off, or play offline without an account.
 - Delete your characters in the launcher.
 - For an account on an official realm, you can ask for a copy of your data, a correction, or
-  deletion. Email openhl@agentmail.to with the realm and account name. Never post your password or recovery code. We may ask you to show that
+  deletion. Email openhl@agentmail.to with the realm and account name. Never post your password, recovery code or a wallet's secret phrase. We may ask you to show that
   the account is yours.
+- For the wallet Coinbase made for you, and what Coinbase holds about your sign-in, ask Coinbase.
 - For a community server, ask its host.
 
 Depending on where you live, you may have further rights over your data, including the right to
@@ -233,8 +272,8 @@ complain to your data protection authority.
 
 ## Where data is processed
 
-The official realm list and realms run with a cloud provider in the United States. GitHub may
-process data in the United States and elsewhere. Community servers can be anywhere.
+The official realm list and realms run with a cloud provider in the United States. GitHub and
+Coinbase may process data in the United States and elsewhere. Community servers can be anywhere.
 
 ## Changes
 

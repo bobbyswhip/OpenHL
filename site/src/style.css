@@ -881,3 +881,18 @@ footer a { color: var(--gold-2); }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .motes { display: none; }
 }
+
+/* Account: sign in, approve the game's sign-in, sign what the game asks (src/account.js). One panel. */
+.page.account { grid-template-columns: minmax(0, 32rem); justify-content: center; }
+.acct [hidden] { display: none; }
+.acct h1 { margin: 0 0 1.5rem; font-size: 1.75rem; font-weight: 500; line-height: 1.2; color: var(--gold); overflow-wrap: anywhere; }
+.acct-row { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 .9rem; }
+.acct-row > .act { flex: 1 1 6rem; min-height: 2.6rem; }
+.acct input { flex: 2 1 12rem; min-width: 0; height: 2.6rem; padding: 0 .8rem; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 6px; background: rgba(0, 0, 0, 0.42); color: var(--bright); font: inherit; }
+.acct input:focus { outline: none; border-color: rgba(255, 208, 117, 0.9); box-shadow: 0 0 0 3px rgba(255, 208, 117, 0.15); }
+.acct-error { margin: 0 0 1rem; padding: .7rem .9rem; border: 1px solid rgba(255, 120, 100, 0.5); border-radius: 6px; color: #ffb4a6; }
+.acct-wallets { list-style: none; margin: 0 0 1.25rem; padding: 0; font-family: var(--mono); color: var(--bright); }
+.acct-ask { margin: 0 0 1.25rem; font-size: 1.1rem; overflow-wrap: anywhere; }
+.acct-ask strong { color: var(--bright); }
+.acct-msg { margin: 0 0 1.25rem; padding: .9rem 1rem; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 6px; background: rgba(0, 0, 0, 0.42); color: var(--bright); font: .9rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.act.danger { border-color: #e2715f; background: #e2715f; color: #140f08; }

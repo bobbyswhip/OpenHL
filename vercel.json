@@ -1,7 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "installCommand": "",
+  "installCommand": "npm ci --prefix site --ignore-scripts",
   "buildCommand": "node site/build.mjs",
   "outputDirectory": "site/out",
   "cleanUrls": false,

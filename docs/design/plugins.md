@@ -1103,7 +1103,8 @@ grant = ["zones.define", "entity.effects", "ui.send", "properties.write:pvp.*", 
 If a plugin requests capabilities that aren't granted, it does not load, and the log lists what is
 missing. A host function needing an ungranted capability returns `error::denied`, never a trap.
 Capabilities (v0.1): `entity.health`, `entity.effects`, `entity.spawn`, `entity.manage-any`,
-`player.kick`, `player.teleport`, `inventory.give`, `inventory.take`, `economy.gold`,
+`player.kick`, `player.teleport`, `player.wallet` (read a player's verified wallet address:
+`data-get(player, "openhl:wallet")`, [login.md](login.md)), `inventory.give`, `inventory.take`, `economy.gold`,
 `progression.xp`, `progression.house-points`, `progression.spells`, `npc.control`, `world.time`,
 `world.weather`, `world.objects`, `zones.define`, `content.items`, `content.spells`,
 `content.recipes`, `content.vendors`, `properties.write:<glob>`, `storage.kv`, `storage.sql`,
