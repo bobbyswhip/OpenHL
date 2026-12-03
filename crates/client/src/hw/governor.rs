@@ -1,15 +1,17 @@
 //! Runtime safety net (docs/design/hardware-scaling.md §4): watches frame time, graphics memory
 //! and free system memory once the game is playable, and steps the quality tier down one level
 //! when the machine stays overloaded. It sits in front of the machine-safety watchdog
-//! (`crate::safety`: 4 GB free RAM for 3 s = exit) and never changes it.
+//! (`crate::safety`: free RAM under its floor = shed, then exit) and never changes it.
 //!
 //! Triggers (each must hold for [`HOLD_S`] seconds; a step is followed by a [`COOLDOWN_S`] pause):
 //! - frame-time p50 over the last 10 s above 33.4 ms (or 1.5× the frame cap / refresh period
 //!   when that is longer: a player's 30 fps cap is not an overload);
 //! - graphics memory: the VRAM guard has the texture pool at HL's 1000 MiB floor and the process
 //!   still uses ≥ 92 % of the card;
-//! - free system memory within 1.5 GB of the watchdog's exit line (default 4096 MB) for
-//!   [`RAM_HOLD_S`] s (the watchdog would close the game 3 s after crossing it).
+//! - free system memory within 1.5 GB of the watchdog's exit line (`safety::mem_floor_mb`: 1-4 GB
+//!   by total RAM) for [`RAM_HOLD_S`] s, judged during loads too; at once (and again after
+//!   [`PRESSURE_COOLDOWN_S`]) while the watchdog counts low-memory seconds, so the exit is the
+//!   last resort after the shed and the steps.
 //!
 //! Frame-time samples count only once the game is playable, uncovered and visible for
 //! [`SETTLE_S`], and never while streaming in bulk / exporting (`Tiers::busy()`) or minimised
@@ -81,8 +83,11 @@ impl Default for Governor {
             sys: sysinfo::System::new(),
             next_ram: 0.0,
             ram_free_mib: f32::INFINITY,
-            // The watchdog's own line (same env).
-            min_free_mib: env("OPENHL_SAFETY_MIN_FREE_MB", 4096.0),
+            // The watchdog's own line for this machine (same rule, same env).
+            min_free_mib: {
+                let mut sys = sysinfo::System::new();
+                crate::safety::mem_floor_mb(crate::safety::system_mem(&mut sys).total_mb) as f32
+            },
             p50_limit_ms: env("OPENHL_HW_GOVERNOR_P50_MS", P50_LIMIT_MS),
             hold_s: env("OPENHL_HW_GOVERNOR_HOLD_S", HOLD_S),
             visible: !crate::shot::start_minimised(),
@@ -147,6 +152,26 @@ pub fn vram_overload(pool_mib: f32, pool_stalled: bool, driver: Option<(f32, f32
     spent && frac.is_some_and(|f| f >= VRAM_FRACTION)
 }
 
+/// The pause after a step (s): [`COOLDOWN_S`], or [`PRESSURE_COOLDOWN_S`] while the watchdog
+/// counts low-memory seconds (the next step must come before its exit). Never steps up, so a
+/// step cannot oscillate.
+pub const PRESSURE_COOLDOWN_S: f32 = 15.0;
+
+pub fn step_cooldown_s(pressure: bool) -> f32 {
+    if pressure { PRESSURE_COOLDOWN_S } else { COOLDOWN_S }
+}
+
+/// Since when system memory has been low. Under the watchdog's pressure the stamp is backdated
+/// so the step is due at once (no [`RAM_HOLD_S`] wait).
+pub fn ram_since_next(prev: Option<f32>, low: bool, pressure: bool, now: f32) -> Option<f32> {
+    match (low, prev) {
+        (false, _) => None,
+        (true, p) if pressure => Some(p.unwrap_or(now).min(now - RAM_HOLD_S)),
+        (true, None) => Some(now),
+        (true, p) => p,
+    }
+}
+
 /// Pure decision: which trigger fires, given the sustained-since stamps.
 pub fn due(now: f32, hold: f32, slow_since: Option<f32>, vram_since: Option<f32>, ram_since: Option<f32>) -> Option<&'static str> {
     if slow_since.is_some_and(|s| now - s >= hold) {
@@ -209,7 +234,12 @@ pub fn govern(
     let quiet = playable && !covered && g.visible;
     g.quiet_since = if quiet { g.quiet_since.or(Some(now)) } else { None };
     let active = sampling_allowed(playable, covered, streaming, g.visible, g.quiet_since.map_or(0.0, |s| now - s));
-    if !active {
+    if active {
+        g.window.push_back((now, dt));
+        while g.window.front().is_some_and(|(t, _)| now - *t > HOLD_S) {
+            g.window.pop_front();
+        }
+    } else {
         if !quiet {
             // Loading, a curtain or a hidden window: forget the window; a streaming burst only
             // skips its own frames (the 10 s window ages them out).
@@ -217,25 +247,24 @@ pub fn govern(
         }
         g.slow_since = None;
         g.vram_since = None;
-        return;
-    }
-    g.window.push_back((now, dt));
-    while g.window.front().is_some_and(|(t, _)| now - *t > HOLD_S) {
-        g.window.pop_front();
     }
     if now < g.next_eval {
         return;
     }
     g.next_eval = now + 1.0;
 
-    // Free RAM every 2 s (GlobalMemoryStatusEx-class call; microseconds).
-    if now >= g.next_ram {
+    // System memory: judged whenever the game is playable, streaming and unsettled included (a
+    // load is where it peaks). Free RAM every 2 s (one GlobalMemoryStatusEx call), every second
+    // while the watchdog counts low-memory seconds; its pressure skips the hold.
+    let pressure = crate::safety::memory_pressure();
+    if now >= g.next_ram || pressure {
         g.next_ram = now + 2.0;
-        g.sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
-        g.ram_free_mib = g.sys.available_memory() as f32 / (1024.0 * 1024.0);
+        let g = &mut *g;
+        g.ram_free_mib = crate::safety::system_mem(&mut g.sys).avail_mb as f32;
     }
-    let settled = now - g.last_change >= 10.0;
-    if !settled || render.quality == Quality::VeryLow || now - g.last_step < COOLDOWN_S {
+    let ram_low = playable && g.ram_free_mib < g.min_free_mib + RAM_MARGIN_MIB;
+    g.ram_since = ram_since_next(g.ram_since, ram_low || (playable && pressure), pressure, now);
+    if render.quality == Quality::VeryLow || now - g.last_step < step_cooldown_s(pressure) {
         return;
     }
 
@@ -244,30 +273,25 @@ pub fn govern(
     let refresh = monitors.iter().next().and_then(|m| m.refresh_rate_millihertz).map(|mhz| mhz as f32 / 1000.0);
     let limit = frame_limit_ms(g.p50_limit_ms, cap.map_or(0, |c| c.0), vsync, refresh);
     let times: Vec<f32> = g.window.iter().map(|(_, d)| *d).collect();
-    let slow = p50(&times).is_some_and(|p| p > limit);
-    g.slow_since = match (slow, g.slow_since) {
-        (true, None) => Some(now),
-        (true, s) => s,
-        (false, _) => None,
-    };
-    // Graphics memory: the guard is out of room (pool at the floor, or its cuts stopped freeing
-    // memory) and the card is nearly full by the driver's count (see `vram_overload`).
-    let vram_full = match (vram.as_deref(), tex.as_deref()) {
-        (Some(v), Some(t)) => vram_overload(t.pool_mib, v.pool_cut_stalled, v.driver_used_mib.zip(v.driver_budget_mib), v.used_mib.zip(v.total_mib)),
-        _ => false,
-    };
-    g.vram_since = match (vram_full, g.vram_since) {
-        (true, None) => Some(now),
-        (true, s) => s,
-        (false, _) => None,
-    };
-    // System memory near the watchdog's line.
-    let ram_low = g.ram_free_mib < g.min_free_mib + RAM_MARGIN_MIB;
-    g.ram_since = match (ram_low, g.ram_since) {
-        (true, None) => Some(now),
-        (true, s) => s,
-        (false, _) => None,
-    };
+    if active && now - g.last_change >= 10.0 {
+        let slow = p50(&times).is_some_and(|p| p > limit);
+        g.slow_since = match (slow, g.slow_since) {
+            (true, None) => Some(now),
+            (true, s) => s,
+            (false, _) => None,
+        };
+        // Graphics memory: the guard is out of room (pool at the floor, or its cuts stopped freeing
+        // memory) and the card is nearly full by the driver's count (see `vram_overload`).
+        let vram_full = match (vram.as_deref(), tex.as_deref()) {
+            (Some(v), Some(t)) => vram_overload(t.pool_mib, v.pool_cut_stalled, v.driver_used_mib.zip(v.driver_budget_mib), v.used_mib.zip(v.total_mib)),
+            _ => false,
+        };
+        g.vram_since = match (vram_full, g.vram_since) {
+            (true, None) => Some(now),
+            (true, s) => s,
+            (false, _) => None,
+        };
+    }
 
     let Some(why) = due(now, g.hold_s, g.slow_since, g.vram_since, g.ram_since) else { return };
     let from = render.quality;
@@ -376,6 +400,26 @@ mod tests {
         assert!(!sampling_allowed(true, false, true, true, 100.0), "streaming / exporting in bulk");
         assert!(!sampling_allowed(true, false, false, false, 100.0), "window minimised");
         assert!(!sampling_allowed(true, false, false, true, SETTLE_S - 1.0), "not settled yet");
+    }
+
+    /// Memory steps: 5 s of low free RAM, at once under the watchdog's pressure; one step per
+    /// cooldown (15 s under pressure, else 60 s); recovery clears the stamp.
+    #[test]
+    fn memory_step_down_rule() {
+        let mut s = None;
+        for t in [100.0, 102.0, 104.0] {
+            s = ram_since_next(s, true, false, t);
+        }
+        assert_eq!(s, Some(100.0));
+        assert_eq!(due(104.0, 10.0, None, None, s), None);
+        assert_eq!(due(105.0, 10.0, None, None, s), Some("system memory"));
+        assert_eq!(ram_since_next(s, false, false, 106.0), None);
+        let p = ram_since_next(None, true, true, 200.0);
+        assert_eq!(due(200.0, 10.0, None, None, p), Some("system memory"));
+        assert_eq!((step_cooldown_s(true), step_cooldown_s(false)), (PRESSURE_COOLDOWN_S, COOLDOWN_S));
+        // The reporter's laptop (15.3 GB): its floor is 1305 MB, so 3030 MB available is no pressure.
+        let floor = crate::safety::mem_floor_for(15.3 * 1024.0) as f32;
+        assert!(3030.0 >= floor + RAM_MARGIN_MIB);
     }
 
     #[test]

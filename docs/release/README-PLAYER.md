@@ -13,7 +13,7 @@ while you play, so you need the game installed. OpenHL does not change your inst
 | OS | Windows 10 or 11, 64-bit. Linux and macOS builds are not available yet (see Known issues). |
 | Hogwarts Legacy | Installed from Steam or Epic, or copied to any folder. It must be fully installed and updated. |
 | GPU | DirectX 12 or Vulkan. On laptops, set OpenHL to the high-performance GPU. |
-| RAM | 32 GB recommended. The client uses about 8–11 GB in the castle and grounds, and closes itself if the PC drops under 4 GB of free RAM (see Known issues). 16 GB has not been tested. |
+| RAM | 32 GB recommended. The client uses about 8–11 GB in the castle and grounds at High; with less RAM free it lowers the quality by itself. It closes itself only if the PC is about to run out of memory (see Known issues). |
 | Disk | About 200 MB, plus a cache of about 3 GB after the first launch. The cache is on the drive that holds `%LOCALAPPDATA%`; most of it is HL's music, and it grows as you explore. In testing, the whole cache was 8.4 GB after a long tour of the castle, Hogsmeade and the overland, music included (see Disk use below). OpenHL needs at least 5 GB free to start preparing. |
 
 Nothing else needs installing: no runtimes, no .NET, no VC++ redistributable, and nothing is
@@ -84,6 +84,18 @@ bug reports. To move it, set the `OPENHL_HOME` environment variable to another f
   as needed. To do it from OpenHL, run `openhl prepare --clear-cache` in the OpenHL folder.
 - `openhl prepare --purge` removes leftovers from older versions now, instead of in the
   background.
+
+## Report a problem
+
+Write what happened in a text or Markdown file (the first line is its title: what went wrong, then
+the steps, your PC and any log lines) and send it from the OpenHL folder, or drop the file on
+`send-report.cmd`:
+
+```
+openhl report problem.md
+```
+
+Add `--attach-log` to include the end of the newest log and your hardware summary.
 
 ## When something goes wrong
 

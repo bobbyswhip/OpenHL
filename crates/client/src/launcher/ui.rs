@@ -1874,22 +1874,16 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         Act::QualityCycle if state.v3 => {
             // Auto (the detector's recommendation) -> Very Low .. Ultra -> Auto; the texture budget
             // follows the quality (no separate control unless OPENHL_SETTINGS_ADVANCED=1).
-            if state.settings.quality_auto {
-                state.settings.quality_auto = false;
-                state.settings.quality = super::QualityChoice::VeryLow;
-            } else if state.settings.quality == super::QualityChoice::Ultra {
-                state.settings.quality_auto = true;
+            if state.settings.cycle_quality() {
                 state.ops.push(super::shell::ShellOp::UseRecommended);
             } else {
-                state.settings.quality = state.settings.quality.next();
-            }
-            if !state.settings.quality_auto {
                 state.settings.texture_pool_mib = crate::hw::TierKnobs::for_quality(render_quality(state.settings.quality)).texture_pool_mib;
             }
             state.settings_dirty = true;
         }
         Act::QualityCycle => {
             state.settings.quality = state.settings.quality.next();
+            (state.settings.quality_picked, state.settings.quality_auto) = (true, false);
             state.settings_dirty = true;
         }
         Act::WindowModeCycle => {

@@ -9,8 +9,10 @@
 //! `Monitor` entities for the display. Where a backend cannot report graphics memory it is
 //! estimated from the card's name ([`super::tiers::vram_estimate`]) and said so.
 //!
-//! Test overrides: `OPENHL_VRAM_MIB` (also the VRAM guard's), `OPENHL_HW_RAM_MIB`,
-//! `OPENHL_HW_THREADS`, `OPENHL_HW_GPU="<name>"`, `OPENHL_HW_GPU_KIND=integrated|discrete`.
+//! Test overrides: `OPENHL_VRAM_MIB` (also the VRAM guard's), `OPENHL_HW_RAM_MIB` (total RAM),
+//! `OPENHL_HW_RAM_FREE_MIB` (RAM free at launch; with the total, forces the memory class, e.g.
+//! `OPENHL_HW_RAM_MIB=15667 OPENHL_HW_RAM_FREE_MIB=6350` = the 1.0.2 reporter's laptop; the
+//! safety watchdog still reads the real machine), `OPENHL_HW_THREADS`, `OPENHL_HW_GPU="<name>"`, `OPENHL_HW_GPU_KIND=integrated|discrete`.
 
 use std::path::PathBuf;
 
@@ -43,7 +45,7 @@ pub struct HardwareProfile {
 
 impl HardwareProfile {
     pub fn specs(&self) -> Specs {
-        Specs { gpu_name: self.gpu_name.clone(), gpu_kind: gpu_kind_parse(&self.gpu_kind), vram_mib: self.vram_mib, ram_mib: self.ram_mib, threads: self.threads, display: self.display }
+        Specs { gpu_name: self.gpu_name.clone(), gpu_kind: gpu_kind_parse(&self.gpu_kind), vram_mib: self.vram_mib, ram_mib: self.ram_mib, ram_free_mib: (self.ram_free_mib > 0.0).then_some(self.ram_free_mib), threads: self.threads, display: self.display }
     }
 
     /// What identifies the machine for "the hardware changed": GPU, its memory, RAM (to the GB),
@@ -93,7 +95,7 @@ pub fn system_part(p: &mut HardwareProfile) {
     // The CPU list alone (brands), no usage sampling.
     sys.refresh_cpu_list(CpuRefreshKind::nothing());
     p.ram_mib = env_f("OPENHL_HW_RAM_MIB").unwrap_or((sys.total_memory() as f64 / MIB) as f32);
-    p.ram_free_mib = (sys.available_memory() as f64 / MIB) as f32;
+    p.ram_free_mib = env_f("OPENHL_HW_RAM_FREE_MIB").unwrap_or((sys.available_memory() as f64 / MIB) as f32);
     p.cpu_brand = sys.cpus().first().map(|c| c.brand().trim().to_owned()).unwrap_or_default();
     p.cores = System::physical_core_count();
     p.threads = std::env::var("OPENHL_HW_THREADS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));

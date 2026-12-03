@@ -1,5 +1,7 @@
 # Playing with others
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - Form a study group of up to 5: you share kill credit, chat with `/p` and see each other on the map.

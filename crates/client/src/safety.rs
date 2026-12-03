@@ -4,8 +4,15 @@
 //! self close when it gets to this state". A background thread (it keeps running when the main
 //! loop is swamped) checks once a second:
 //!
-//! - **Memory (always on):** system available RAM below `OPENHL_SAFETY_MIN_FREE_MB` (default 4096)
-//!   for 3 s in a row → exit 4. Protects every session, the owner's play included.
+//! - **Memory (always on):** the *system* is about to run out: available physical RAM under the
+//!   floor ([`mem_floor_for`]: a twelfth of total RAM, at least 1 GB, at most 4 GB, so 4 GB on the
+//!   owner's 64 GB PC as before; `OPENHL_SAFETY_MIN_FREE_MB` overrides), or under
+//!   [`COMMIT_FLOOR_MB`] of commit left (RAM plus page file, `GlobalMemoryStatusEx`). The first
+//!   low second asks the game to shed memory ([`shed_requests`], `hw::memory`: allocator trim, warm
+//!   tiers dropped) and the governor to step the quality down; the exit (4) comes only after
+//!   [`MEM_STRIKES`] low seconds in a row while playing, [`MEM_STRIKES_LOADING`] while loading.
+//!   1.0.2: a 15.3 GB laptop closed at 3030 MB available during a normal load (the fixed 4096 MB
+//!   floor was chosen on a 64 GB PC); its floor is now 1305 MB.
 //! - **Frame-rate collapse (automated runs: `--exit-after`, bots, autotest; or
 //!   `OPENHL_SAFETY_FPS=1`):** once the game is ready, an average below `OPENHL_SAFETY_MIN_FPS`
 //!   (default 8) over 30 s → exit 5; no frame at all for 20 s → exit 6. Paused behind a travel
@@ -54,8 +61,118 @@ const LONG_STALL_S: u32 = 3;
 /// At most this many long-stall seconds are forgiven per [`FORGIVE_PERIOD_S`] (then they count).
 const FORGIVE_MAX_S: u32 = 45;
 const FORGIVE_PERIOD_S: u64 = 120;
-/// Consecutive low-memory seconds before exiting (a brief dip during a load is fine).
+/// Consecutive low-memory seconds before exiting while playing, and before the game is ready or
+/// behind a travel curtain (a load's peak passes, and the shed has time to work).
 const MEM_STRIKES: u32 = 3;
+const MEM_STRIKES_LOADING: u32 = 10;
+/// The available-RAM floor's bounds (MB) and share of total RAM.
+const MEM_FLOOR_MIN_MB: f64 = 1024.0;
+const MEM_FLOOR_MAX_MB: f64 = 4096.0;
+const MEM_FLOOR_SHARE: f64 = 1.0 / 12.0;
+/// Commit left (RAM + page file) under this = allocations are about to fail.
+pub const COMMIT_FLOOR_MB: f64 = 1024.0;
+/// Bumped on each low-memory episode's first second: `hw::memory` sheds what it can.
+static SHED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The watchdog is counting low-memory seconds now (the governor steps down at once).
+static PRESSURE: AtomicBool = AtomicBool::new(false);
+
+/// The available-RAM floor (MB) for a machine with `total_mb` of RAM: a twelfth, 1-4 GB.
+pub fn mem_floor_for(total_mb: f64) -> f64 {
+    (total_mb * MEM_FLOOR_SHARE).clamp(MEM_FLOOR_MIN_MB, MEM_FLOOR_MAX_MB)
+}
+
+/// [`mem_floor_for`] unless `OPENHL_SAFETY_MIN_FREE_MB` sets it.
+pub fn mem_floor_mb(total_mb: f64) -> f64 {
+    std::env::var("OPENHL_SAFETY_MIN_FREE_MB").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| mem_floor_for(total_mb))
+}
+
+/// Low-memory episodes so far (each asks for one shed).
+pub fn shed_requests() -> u32 {
+    SHED.load(Ordering::Relaxed)
+}
+
+pub fn memory_pressure() -> bool {
+    PRESSURE.load(Ordering::Relaxed)
+}
+
+/// One sample of the system's memory (MB).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemSample {
+    pub total_mb: f64,
+    pub avail_mb: f64,
+    /// Commit limit minus commit charge (RAM + page file left); `None` where unknown.
+    pub commit_free_mb: Option<f64>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum MemVerdict {
+    Fine,
+    /// The first low second: shed memory.
+    Shed(String),
+    Low(String, u32),
+    Exit(String),
+}
+
+/// Consecutive low-memory seconds (pure, unit tested).
+#[derive(Default)]
+pub struct MemGuard {
+    strikes: u32,
+}
+
+impl MemGuard {
+    pub fn push(&mut self, s: MemSample, floor_mb: f64, loading: bool) -> MemVerdict {
+        let why = if s.avail_mb < floor_mb {
+            format!("your PC was nearly out of free RAM ({:.0} MB available)", s.avail_mb)
+        } else if let Some(c) = s.commit_free_mb.filter(|c| *c < COMMIT_FLOOR_MB) {
+            format!("your PC was nearly out of memory ({c:.0} MB of RAM and page file left)")
+        } else {
+            self.strikes = 0;
+            return MemVerdict::Fine;
+        };
+        self.strikes += 1;
+        if self.strikes >= if loading { MEM_STRIKES_LOADING } else { MEM_STRIKES } {
+            MemVerdict::Exit(why)
+        } else if self.strikes == 1 {
+            MemVerdict::Shed(why)
+        } else {
+            MemVerdict::Low(why, self.strikes)
+        }
+    }
+}
+
+/// The system's memory now: `GlobalMemoryStatusEx` on Windows (the call sysinfo makes, plus the
+/// commit numbers), sysinfo elsewhere.
+pub fn system_mem(sys: &mut sysinfo::System) -> MemSample {
+    const MB: f64 = 1024.0 * 1024.0;
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+        }
+        // SAFETY: a zeroed plain-data struct with its length set, as the API requires.
+        let mut m: MemoryStatusEx = unsafe { std::mem::zeroed() };
+        m.length = std::mem::size_of::<MemoryStatusEx>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 {
+            let _ = sys;
+            return MemSample { total_mb: m.total_phys as f64 / MB, avail_mb: m.avail_phys as f64 / MB, commit_free_mb: Some(m.avail_page_file as f64 / MB) };
+        }
+    }
+    sys.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+    MemSample { total_mb: sys.total_memory() as f64 / MB, avail_mb: sys.available_memory() as f64 / MB, commit_free_mb: None }
+}
 
 fn stall_hard_s() -> u32 {
     (env_num("OPENHL_SAFETY_STALL_HARD_S", STALL_HARD_S_DEFAULT as f64) as u32).max(STALL_S)
@@ -220,17 +337,18 @@ const MEM_ADVICE: &str = "Close other programs (web browsers, other games, video
 const FPS_ADVICE: &str = "Lower the graphics quality in Settings, close other programs, then start OpenHL again.";
 
 pub(crate) fn spawn_watch(guard_fps: bool) {
-    let min_free = (env_num("OPENHL_SAFETY_MIN_FREE_MB", 4096.0) * 1024.0 * 1024.0) as u64;
+    use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+    let mut sys = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+    let first = system_mem(&mut sys);
+    let floor = mem_floor_mb(first.total_mb);
     let min_fps = env_num("OPENHL_SAFETY_MIN_FPS", 8.0);
     info!(
-        "safety watchdog: exit below {} MB free RAM{}",
-        min_free / (1024 * 1024),
+        "safety watchdog: exit below {floor:.0} MB free RAM ({:.1} GB total) or {COMMIT_FLOOR_MB:.0} MB of commit left{}",
+        first.total_mb / 1024.0,
         if guard_fps { format!(", or below {min_fps} fps avg over {FPS_WINDOW} s once ready") } else { String::new() }
     );
     let _ = std::thread::Builder::new().name("safety-watch".into()).spawn(move || {
-        use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-        let mut sys = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
-        let mut mem_strikes = 0u32;
+        let mut mem = MemGuard::default();
         let mut judge = FpsJudge::default();
         // Seconds since a pipeline compile was last in flight / finished (render-139).
         let mut compile_age = u32::MAX;
@@ -241,16 +359,19 @@ pub(crate) fn spawn_watch(guard_fps: bool) {
         let mut held = false;
         loop {
             std::thread::sleep(Duration::from_secs(1));
-            sys.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-            let free = sys.available_memory();
-            if free < min_free {
-                mem_strikes += 1;
-                warn!("safety watchdog: low system memory, {} MB available ({mem_strikes}/{MEM_STRIKES})", free / (1024 * 1024));
-                if mem_strikes >= MEM_STRIKES {
-                    bail(4, &format!("your PC was nearly out of free RAM ({} MB available)", free / (1024 * 1024)), MEM_ADVICE);
+            let s = system_mem(&mut sys);
+            let loading = !READY.load(Ordering::Relaxed) || LOADING.load(Ordering::Relaxed);
+            let limit = if loading { MEM_STRIKES_LOADING } else { MEM_STRIKES };
+            let free_line = || format!("{:.0} MB available, {} MB of commit left; floor {floor:.0} MB", s.avail_mb, s.commit_free_mb.map_or("?".to_owned(), |c| format!("{c:.0}")));
+            match mem.push(s, floor, loading) {
+                MemVerdict::Fine => PRESSURE.store(false, Ordering::Relaxed),
+                MemVerdict::Shed(_) => {
+                    PRESSURE.store(true, Ordering::Relaxed);
+                    SHED.fetch_add(1, Ordering::Relaxed);
+                    warn!("safety watchdog: low system memory ({}), shedding memory (1/{limit})", free_line());
                 }
-            } else {
-                mem_strikes = 0;
+                MemVerdict::Low(_, n) => warn!("safety watchdog: low system memory ({}) ({n}/{limit})", free_line()),
+                MemVerdict::Exit(why) => bail(4, &why, MEM_ADVICE),
             }
 
             let now = FRAMES.load(Ordering::Relaxed);
@@ -387,6 +508,78 @@ mod tests {
         let (forgave, collapse) = run(&mut FpsJudge::default(), &secs);
         assert_eq!(forgave, 0);
         assert!(collapse.is_some());
+    }
+
+    fn sample(total_gb: f64, avail_mb: f64, commit_free_mb: Option<f64>) -> MemSample {
+        MemSample { total_mb: total_gb * 1024.0, avail_mb, commit_free_mb }
+    }
+
+    /// The floor scales with the machine: 4 GB on the owner's 64 GB PC as before, 1305 MB on the
+    /// 1.0.2 reporter's 15.3 GB laptop, never under 1 GB.
+    #[test]
+    fn memory_floor_scales_with_total_ram() {
+        assert_eq!(mem_floor_for(63.7 * 1024.0), 4096.0);
+        assert_eq!(mem_floor_for(128.0 * 1024.0), 4096.0);
+        assert!((mem_floor_for(15.3 * 1024.0) - 1305.6).abs() < 0.1);
+        assert!((mem_floor_for(31.8 * 1024.0) - 2713.6).abs() < 0.1);
+        assert_eq!(mem_floor_for(7.8 * 1024.0), 1024.0);
+    }
+
+    /// 1.0.2 report: 15.3 GB laptop, available RAM 3884 -> 3575 -> 3030 MB during the load, page
+    /// file 29.7 GB nearly unused. The old 4096 MB floor exited; nothing exits now.
+    #[test]
+    fn the_reporters_load_does_not_exit() {
+        let floor = mem_floor_for(15.3 * 1024.0);
+        let mut g = MemGuard::default();
+        for avail in [3884.0, 3575.0, 3030.0, 3030.0, 3030.0, 3030.0] {
+            assert_eq!(g.push(sample(15.3, avail, Some(30_000.0)), floor, true), MemVerdict::Fine);
+            assert_eq!(g.push(sample(15.3, avail, Some(30_000.0)), floor, false), MemVerdict::Fine);
+        }
+        // The old rule on the same samples: three in a row under 4096 = exit.
+        let mut old = MemGuard::default();
+        let v: Vec<_> = [3884.0, 3575.0, 3030.0].iter().map(|a| old.push(sample(15.3, *a, None), 4096.0, false)).collect();
+        assert!(matches!(v[2], MemVerdict::Exit(_)), "{v:?}");
+    }
+
+    /// A genuinely starved machine still exits: first a shed, then the exit, sooner while playing.
+    #[test]
+    fn a_starved_machine_sheds_then_exits() {
+        let floor = mem_floor_for(15.3 * 1024.0);
+        let mut g = MemGuard::default();
+        assert!(matches!(g.push(sample(15.3, 700.0, Some(20_000.0)), floor, false), MemVerdict::Shed(_)));
+        assert!(matches!(g.push(sample(15.3, 650.0, Some(20_000.0)), floor, false), MemVerdict::Low(_, 2)));
+        assert!(matches!(g.push(sample(15.3, 600.0, Some(20_000.0)), floor, false), MemVerdict::Exit(w) if w.contains("600 MB available")));
+        // While loading it takes MEM_STRIKES_LOADING seconds; a recovery resets the count.
+        let mut g = MemGuard::default();
+        for _ in 1..MEM_STRIKES_LOADING {
+            assert!(!matches!(g.push(sample(15.3, 700.0, None), floor, true), MemVerdict::Exit(_)));
+        }
+        assert!(matches!(g.push(sample(15.3, 700.0, None), floor, true), MemVerdict::Exit(_)));
+        let mut g = MemGuard::default();
+        g.push(sample(15.3, 700.0, None), floor, false);
+        g.push(sample(15.3, 700.0, None), floor, false);
+        assert_eq!(g.push(sample(15.3, 3000.0, None), floor, false), MemVerdict::Fine);
+        assert!(matches!(g.push(sample(15.3, 700.0, None), floor, false), MemVerdict::Shed(_)));
+        // Plenty of RAM but the page file is full: commit is what fails allocations.
+        let mut g = MemGuard::default();
+        for _ in 0..2 {
+            g.push(sample(15.3, 5000.0, Some(400.0)), floor, false);
+        }
+        assert!(matches!(g.push(sample(15.3, 5000.0, Some(400.0)), floor, false), MemVerdict::Exit(w) if w.contains("page file")));
+        // The owner's 64 GB PC: the 4096 MB line as before.
+        let floor = mem_floor_for(63.7 * 1024.0);
+        let mut g = MemGuard::default();
+        assert_eq!(g.push(sample(63.7, 4200.0, Some(50_000.0)), floor, false), MemVerdict::Fine);
+        assert!(matches!(g.push(sample(63.7, 4000.0, Some(50_000.0)), floor, false), MemVerdict::Shed(_)));
+    }
+
+    #[test]
+    fn system_memory_reads_this_machine() {
+        let s = system_mem(&mut sysinfo::System::new());
+        assert!(s.total_mb > 1024.0 && s.avail_mb > 0.0 && s.avail_mb <= s.total_mb, "{s:?}");
+        if cfg!(windows) {
+            assert!(s.commit_free_mb.is_some_and(|c| c > 0.0), "{s:?}");
+        }
     }
 
     /// README-PLAYER.md promises "a message about free RAM": the low-memory notice says so plainly.

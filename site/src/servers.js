@@ -152,10 +152,17 @@ export async function copy(node, button) {
 }
 
 // The launcher link: the site has no login, so the launcher vouches for the player. The service
-// gives a code; OpenHL asks the player to confirm and sends their characters, which the service
-// keeps for 30 minutes. The site keeps only the link token, in sessionStorage, for this tab.
+// gives a code; the button opens OpenHL with it (`openhl://link/<code>`, nothing to type), OpenHL
+// asks the player to confirm and sends their characters, which the service keeps for 30 minutes,
+// and the page shows them as soon as they arrive. If nothing has arrived after a few seconds the
+// prompt offers the link again and the download. The site keeps only the link token (and when its
+// wait ends), in sessionStorage, for this tab.
 const KEY = 'openhl.link';
-export const linkToken = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || 'null')?.link || null; } catch { return null; } };
+const HELP_AFTER_MS = 5000;
+const savedLink = () => { try { return JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch { return null; } };
+export const linkToken = () => savedLink()?.link || null;
+// A pairing code as OpenHL accepts it (crates/client/src/launcher/link.rs): anything else never becomes a link.
+export const linkHref = (code) => (typeof code === 'string' && /^[2-9A-HJKMNP-Z]{8,16}$/i.test(code) ? `openhl://link/${code.toUpperCase()}` : null);
 const saveLink = (v) => { try { v ? sessionStorage.setItem(KEY, JSON.stringify(v)) : sessionStorage.removeItem(KEY); } catch { /* storage off: this page only */ } };
 const json = async (r) => { try { return await r.json(); } catch { return {}; } };
 const opts = { credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store' };
@@ -177,54 +184,62 @@ export const playedOn = (map, s) => map && (map.get(`id:${s.id}`) || (validAddr(
 // Wires the link controls: every `.link-btn` starts it, every `.forget-btn` ends it; `onChange`
 // gets the played map (or null). The prompt is the <dialog id="link"> in the page.
 export function wireLink(service, onChange) {
-  let timer = null, until = 0;
+  // A wait that a reload interrupted goes on (a browser with no OpenHL may leave the page for the link).
+  let timer = null, late = null, until = Math.max(0, Number(savedLink()?.until) || 0);
   const d = document.getElementById('link');
   const status = (t) => { const s = document.getElementById('link-status'); if (s) s.textContent = t; };
+  const help = (show) => { clearTimeout(late); const h = document.getElementById('link-help'); if (h) h.hidden = !show; };
   const stop = () => { clearTimeout(timer); timer = null; };
   const check = async () => {
     stop();
     const link = linkToken();
     if (!link) return onChange(null);
-    if (until && Date.now() > until) { status('The code expired. Start again.'); return; }
+    if (until && Date.now() > until) { until = 0; help(false); status('That took too long. Start again.'); return; }
     try {
       const r = await fetch(`${service}/v1/link/${encodeURIComponent(link)}`, opts);
       const j = await json(r);
       if (r.ok && j.state === 'linked') {
         until = 0;
+        saveLink({ link });
+        help(false);
         if (d?.open) d.close();
         document.body.classList.add('linked');
         return onChange(played(j.servers));
       }
-      if (r.status === 404 || j.state === 'expired') { saveLink(null); document.body.classList.remove('linked'); status('The code expired. Start again.'); return onChange(null); }
+      if (r.status === 404 || j.state === 'expired') { until = 0; saveLink(null); help(false); document.body.classList.remove('linked'); status('That took too long. Start again.'); return onChange(null); }
     } catch { status('The service did not answer. Still trying…'); }
-    if (until && !document.hidden) timer = setTimeout(check, 3000);
+    if (until && !document.hidden) timer = setTimeout(check, 2000);
   };
   const start = async (btn) => {
     btn.disabled = true;
     try {
       const r = await fetch(`${service}/v1/link`, { ...opts, method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
       const j = await json(r);
-      const code = typeof j.code === 'string' && /^[A-Za-z0-9-]{4,32}$/.test(j.code) ? j.code : null;
-      if (!r.ok || !code || typeof j.link !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(j.link)) throw new Error(typeof j.message === 'string' ? clip(j.message, 200) : 'The service could not start a link.');
-      saveLink({ link: j.link });
+      const href = linkHref(j.code);
+      if (!r.ok || !href || typeof j.link !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(j.link)) throw new Error(typeof j.message === 'string' ? clip(j.message, 200) : 'The service could not start a link.');
       until = Date.now() + Math.min(600, Math.max(30, j.expires_s | 0 || 300)) * 1000;
-      document.getElementById('link-open').href = `openhl://link/${code}`;
-      document.getElementById('link-open').hidden = false;
-      document.getElementById('link-code').textContent = code;
+      saveLink({ link: j.link, until });
+      document.getElementById('link-open').href = href;
+      help(false);
       status('Waiting for OpenHL…');
-      d?.showModal();
-      timer = setTimeout(check, 3000);
+      if (!d?.open) d?.showModal();
+      stop();
+      timer = setTimeout(check, 2000);
+      late = setTimeout(() => { if (until) help(true); }, HELP_AFTER_MS);
+      location.href = href; // opens OpenHL with the code
     } catch (e) {
-      document.getElementById('link-open').hidden = true;
-      document.getElementById('link-code').textContent = '';
+      until = 0;
+      help(false);
       status(e.message);
-      d?.showModal();
+      if (!d?.open) d?.showModal();
     }
     btn.disabled = false;
   };
   for (const b of document.querySelectorAll('.link-btn')) b.addEventListener('click', () => start(b));
   for (const b of document.querySelectorAll('.forget-btn')) b.addEventListener('click', async () => {
     const link = linkToken();
+    until = 0;
+    stop();
     saveLink(null);
     document.body.classList.remove('linked');
     onChange(null);

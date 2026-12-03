@@ -1174,7 +1174,7 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
             let forced = st.hw_view.as_ref().and_then(|h| h.forced.clone());
             let quality = match (&forced, set.quality_auto) {
                 (Some(f), _) => format!("{f} (OPENHL_HW_TIER)"),
-                (None, true) => format!("Auto ({})", set.quality.label()),
+                (None, true) => "Auto".into(),
                 (None, false) => set.quality.label().into(),
             };
             vrow(commands, body, theme, "Quality", quality, forced.is_none().then_some(Act::QualityCycle), rw, s);

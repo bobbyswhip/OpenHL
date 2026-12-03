@@ -357,3 +357,105 @@ fn limits_hold_a_flood() {
     assert_eq!(rig.offer(batch), Outcome::Sent { sent: MAX_PER_HOUR, known: 0 });
     assert_eq!(rig.posts.borrow().len(), MAX_PER_HOUR);
 }
+
+#[test]
+fn automatic_reports_send_occurrences() {
+    let rig = Rig::new("occurrences");
+    rig.answer.set(Some(Answer { send: true, remember: false }));
+    assert_eq!(rig.offer(vec![rep("occ")]), Outcome::Sent { sent: 1, known: 0 });
+    assert_eq!(rig.posts.borrow()[0]["repeats"], 1, "one occurrence: 1 (1.0.2 sent 0, which the service refused)");
+}
+
+// ---- Written reports ----------------------------------------------------------------------------
+
+#[test]
+fn written_title_and_fingerprint() {
+    let r = written("\u{feff}\n\n  ## Lumos goes dark  \r\n\r\nSteps:\r\n1. cast\r\n", "").unwrap();
+    assert_eq!((r.app, r.kind, r.summary.as_str(), r.count), (App::Client, Kind::Report, "Lumos goes dark", 1));
+    assert_eq!(r.detail, "\n\n  ## Lumos goes dark  \n\nSteps:\n1. cast\n","the text as written (LF line ends)");
+    // Line ends, indentation and trailing blank lines don't make a new report; any word does.
+    let same = written("## Lumos goes dark\nSteps: 1. cast\n\n\n", "## Log\nx").unwrap();
+    assert_eq!(r.fingerprint, same.fingerprint, "the attachments are not part of it");
+    assert!(same.detail.ends_with("1. cast\n\n## Log\nx\n"), "{:?}", same.detail);
+    assert_ne!(r.fingerprint, written("## Lumos goes dark\nSteps: 2. cast", "").unwrap().fingerprint);
+    assert_eq!(r.fingerprint.len(), 32);
+    assert_eq!(written("x", "").unwrap().fingerprint, written("x", "").unwrap().fingerprint, "stable");
+    for empty in ["", "  \n\t\n", "###\n#\n", "\u{feff}"] {
+        assert!(written(empty, "").is_none(), "{empty:?}");
+    }
+    assert_eq!(written(&format!("# {}", "w".repeat(1000)), "").unwrap().summary.chars().count(), MAX_SUMMARY);
+}
+
+#[test]
+fn written_reports_are_refused_not_cut() {
+    let fits = written(&"a".repeat(MAX_DETAIL - 1), "").unwrap();
+    let body = payload_whole(&fits, &meta(), "0123456789abcdef").unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["detail"].as_str().unwrap().len(), MAX_DETAIL, "whole");
+    assert_eq!((v["kind"].as_str(), v["repeats"].as_u64()), (Some("report"), Some(1)));
+    assert!(v.get("server").is_none());
+    assert!(payload_whole(&written(&"a".repeat(MAX_DETAIL), "").unwrap(), &meta(), "").is_none(), "over by the closing newline");
+    // Escapes: 40 KB of quotes is 80 KB of JSON.
+    assert!(payload_whole(&written(&"\"".repeat(40_000), "").unwrap(), &meta(), "").is_none());
+}
+
+fn send_written(rig: &Rig, r: &Report, unattended: bool, answer: Result<Reply, String>) -> Written {
+    let transport = |_url: &str, body: &[u8]| -> Result<Reply, String> {
+        assert!(body.len() <= MAX_BODY);
+        rig.posts.borrow_mut().push(serde_json::from_slice(body).unwrap());
+        answer.clone()
+    };
+    let now = || rig.now.get();
+    let ask = || -> Option<Answer> { panic!("a written report never asks") };
+    let reporter = Reporter { meta: meta(), home: rig.home.clone(), url: Some("http://127.0.0.1:1/v1/reports".into()), unattended, transport: &transport, ask: &ask, now: &now, log: &|_| {} };
+    reporter.send_written(r)
+}
+
+fn ok(known: bool) -> Result<Reply, String> {
+    Ok(Reply { status: 200, retry_after: None, body: format!("{{\"ok\":true,\"known\":{known}}}").into_bytes() })
+}
+
+#[test]
+fn written_send_then_already_sent() {
+    let rig = Rig::new("written");
+    set_consent(&rig.home, Consent::Never).unwrap();
+    let r = written("# The owl post never arrives\nwhat happened", "").unwrap();
+    // Running the command is the consent: Never and unattended runs don't stop it.
+    assert_eq!(send_written(&rig, &r, true, ok(false)), Written::Sent { known: false });
+    assert_eq!(rig.posts.borrow()[0]["kind"], "report");
+    assert_eq!(send_written(&rig, &r, false, ok(false)), Written::AlreadySent);
+    assert_eq!(rig.posts.borrow().len(), 1, "not posted again");
+    rig.now.set(rig.now.get() + SAME_EVERY);
+    assert_eq!(send_written(&rig, &r, false, ok(true)), Written::Sent { known: true });
+    let st = State::load(&rig.home);
+    assert_eq!((st.consent, st.sends.len()), (Consent::Never, 1), "the consent is untouched");
+}
+
+#[test]
+fn written_send_failures() {
+    let rig = Rig::new("written-fail");
+    let r = |s: &str| written(&format!("# {s}"), "").unwrap();
+    assert!(matches!(send_written(&rig, &r("offline"), false, Err("connection refused".into())), Written::Offline(e) if e.contains("refused")));
+    assert!(State::load(&rig.home).sends.is_empty(), "an attempt that never arrived doesn't count");
+    let bad = Ok(Reply { status: 400, retry_after: None, body: br#"{"error":"bad_request","message":"summary is empty"}"#.to_vec() });
+    assert_eq!(send_written(&rig, &r("refused"), false, bad), Written::Refused(400, "summary is empty".into()));
+    let busy = Ok(Reply { status: 429, retry_after: Some(7200), body: vec![] });
+    let t0 = rig.now.get();
+    assert_eq!(send_written(&rig, &r("busy"), false, busy), Written::Wait(t0 + 7200));
+    let n = rig.posts.borrow().len();
+    assert_eq!(send_written(&rig, &r("later"), false, ok(false)), Written::Wait(t0 + 7200), "blocked locally");
+    assert_eq!(rig.posts.borrow().len(), n);
+    let big = written(&"b".repeat(MAX_DETAIL + 10), "").unwrap();
+    assert_eq!(send_written(&rig, &big, false, ok(false)), Written::TooLarge(big.detail.len()));
+}
+
+#[test]
+fn written_sends_share_the_caps() {
+    let rig = Rig::new("written-caps");
+    let t0 = rig.now.get();
+    for i in 0..MAX_PER_HOUR as u64 {
+        rig.now.set(t0 + i * 60);
+        assert_eq!(send_written(&rig, &written(&format!("# report {i}"), "").unwrap(), false, ok(false)), Written::Sent { known: false });
+    }
+    assert_eq!(send_written(&rig, &written("# one more", "").unwrap(), false, ok(false)), Written::Wait(t0 + HOUR), "when the oldest leaves the hour");
+}

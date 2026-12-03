@@ -1,4 +1,4 @@
-# OpenHL: hosting a server
+# Create an OpenHL server
 
 The server simulates the world (collision, NPC timetables, enemies, beasts, loot) from the
 Hogwarts Legacy game files, so the machine that runs it needs Hogwarts Legacy installed, or a
@@ -93,8 +93,8 @@ enabled = true
 grant = "all-requested"       # or a list of capabilities
 ```
 
-Every gameplay setting is a typed, documented property. The list of all of them is in
-`docs/properties` in the source (351 properties in 26 groups). The layers, lowest to highest:
+Every gameplay setting is a typed, documented property: [the full list](../properties/README.md).
+The layers, lowest to highest:
 the built-in default, then `server.toml` `[properties]`, then plugins, then the console.
 
 ## Your server in the players' server browser

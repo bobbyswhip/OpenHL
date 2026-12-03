@@ -8,6 +8,22 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-03
+
+### Added
+
+- [fixes] Report a problem in your own words: write it in a text or Markdown file and run `openhl report <file>` (or drop the file on `send-report.cmd`). `--attach-log` adds the end of the newest log and your hardware summary.
+
+### Changed
+
+- [graphics] Quality is Auto unless you pick one in Settings: every launch sets it from your graphics card and the RAM free at that moment, and lowers it while you play if memory or the frame rate runs short.
+
+### Fixed
+
+- [fixes] The website's "Show my characters" opens OpenHL by itself with nothing to type, and the page updates once you confirm in the game: OpenHL now registers its `openhl://` links each time it starts, so copies the installer never registered open from the website too.
+- [fixes] Error reports about a problem that happened once were turned away by the OpenHL service; they now arrive.
+- [performance] PCs with 16 GB of RAM no longer close the game while it loads: it now closes only when the PC is about to run out of memory, after first freeing what it can and lowering the quality.
+
 ## [1.0.2] - 2026-12-03
 
 ### Added

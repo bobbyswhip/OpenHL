@@ -1,5 +1,7 @@
 # Gathering, brewing and beasts
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - Near school, every node is yours alone and grows back for you. Out in the wild, nodes are shared and run out.

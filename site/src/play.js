@@ -8,7 +8,7 @@ const { service, releases } = document.body.dataset;
 const $ = (id) => document.getElementById(id);
 const reply = async (r) => { try { return await r.json(); } catch { return {}; } };
 
-let latest = null;  // the newest release's version: a server on another one is marked
+let latest = document.body.dataset.version || null;  // the newest release's version: a server on another one is marked
 let rows = [];      // [{ kind, s }]
 let loaded = 0;
 let mine = null;    // the player's servers once linked (Map), else null
@@ -16,15 +16,16 @@ let fresh = false;  // re-measure pings on the next render (manual refresh)
 
 async function release() {
   try {
-    const r = await fetch(`${releases}/latest/download/OpenHL-windows-x64.json`, { cache: 'no-store', credentials: 'omit' });
+    const r = await fetch(`${releases}/latest/download/OpenHL-windows-x64.json`, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000) });
     const m = r.ok ? await r.json() : null;
     if (m?.format === 1 && typeof m.version === 'string') latest = m.version;
+    if (latest && rows.length) render();
   } catch { /* no manifest: no version markers */ }
 }
 
 async function load() {
   const get = async (p) => {
-    const r = await fetch(`${service}${p}`, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const r = await fetch(`${service}${p}`, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(8000) });
     if (!r.ok) throw new Error(String(r.status));
     return r.json();
   };
@@ -126,6 +127,7 @@ async function refresh() {
     render();
   } catch {
     if (!loaded) {
+      $('official').hidden = true; // the placeholder rows
       const state = $('state');
       state.replaceChildren(document.createTextNode('The server list did not load: the server list service did not answer. It tries again every 30 seconds. '));
       const again = el('button', 'act quiet', 'Try again');
@@ -180,4 +182,6 @@ wireLink(service, (map) => { mine = map; if (rows.length) render(); });
 setInterval(() => { if (!document.hidden) refresh(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - loaded > 30000) refresh(); });
 
-release().then(refresh);
+// The list and the release version load side by side: the list never waits for the version.
+refresh();
+release();

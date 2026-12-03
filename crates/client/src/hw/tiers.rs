@@ -19,6 +19,8 @@ pub struct Specs {
     /// Device-local graphics memory, when the backend tells us (Vulkan heaps; else estimated).
     pub vram_mib: Option<f32>,
     pub ram_mib: f32,
+    /// Available RAM at launch (what other programs leave the game), when known.
+    pub ram_free_mib: Option<f32>,
     /// Logical CPUs.
     pub threads: usize,
     /// Primary display (width, height) in physical pixels.
@@ -92,17 +94,31 @@ pub fn recommend(s: &Specs) -> Recommendation {
         }
     }
 
-    // System memory: HL's minimum is 16 GB. The client's working set is 6-10 GB with the castle
-    // streamed in, and the safety watchdog closes the game under 4 GB free, so 8 GB machines are
-    // the safety tier (smaller streaming reach, no warm tiers) and 12 GB machines are Low.
-    let q = if s.ram_mib < 11.5 * GIB {
+    // System memory: HL's minimum is 16 GB. 8 GB machines are the safety tier (smaller streaming
+    // reach, no warm tiers) and 12 GB machines are Low. What other programs leave free at launch
+    // caps it too (1.0.2: a 15.3 GB laptop with 6.2 GB free was rated "15 GB: Ultra").
+    let by_total = if s.ram_mib < 11.5 * GIB {
         Quality::VeryLow
     } else if s.ram_mib < 15.0 * GIB {
         Quality::Low
     } else {
         Quality::Ultra
     };
-    cap(q, format!("system memory {:.0} GB", (s.ram_mib / GIB).round()), &mut reasons);
+    let by_free = s.ram_free_mib.filter(|f| *f > 0.0).map_or(Quality::Ultra, |f| {
+        if f < 3.0 * GIB {
+            Quality::VeryLow
+        } else if f < 4.5 * GIB {
+            Quality::Low
+        } else if f < 7.0 * GIB {
+            Quality::Medium
+        } else if f < 10.0 * GIB {
+            Quality::High
+        } else {
+            Quality::Ultra
+        }
+    });
+    let free = s.ram_free_mib.filter(|f| *f > 0.0).map_or(String::new(), |f| format!(", {:.1} GB free", f / GIB));
+    cap(by_total.min(by_free), format!("system memory {:.0} GB{free}", (s.ram_mib / GIB).round()), &mut reasons);
 
     // CPU: the main thread, the render thread and the loader pools all want a core.
     let q = match s.threads {
@@ -455,27 +471,42 @@ impl TierKnobs {
 }
 
 impl TierKnobs {
-    /// The tier's knobs on a machine with `ram_mib` of system memory (rc162-mem). A 16 GB machine
-    /// (15-23 GB reported, [`super::memory::RamClass::Sixteen`]) keeps the tier's render preset and
-    /// every other budget, with the memory-heavy ones capped so the client fits beside Windows
-    /// ([`RAM_16_WARM_TIERS`]); 24 GB and up (and 8 / 12 GB machines,
-    /// already on Very Low / Low) get [`Self::for_quality`] unchanged. `OPENHL_HW_RAM_BUDGETS=0` = off.
-    pub fn for_machine(q: Quality, ram_mib: f32) -> Self {
+    /// The tier's knobs on a machine with `ram_mib` of system memory and `free_mib` free at launch
+    /// (rc162-mem, 1.0.3: [`super::memory::usable_ram_class`]). The low-memory classes keep the
+    /// tier's render preset and every other budget, with the CPU-side memory ones capped so the
+    /// client fits beside Windows and the player's other programs; a machine with 24 GB and
+    /// 12 GB free gets [`Self::for_quality`] unchanged. `OPENHL_HW_RAM_BUDGETS=0` = off.
+    pub fn for_machine(q: Quality, ram_mib: f32, free_mib: f32) -> Self {
         let k = Self::for_quality(q);
-        if super::memory::ram_budgets_enabled() { k.capped_for_ram(super::memory::ram_class(ram_mib)) } else { k }
+        if super::memory::ram_budgets_enabled() { k.capped_for_ram(super::memory::usable_ram_class(ram_mib, free_mib)) } else { k }
     }
 
     /// [`Self::for_machine`]'s caps (pure, for the tests).
     pub fn capped_for_ram(mut self, class: super::memory::RamClass) -> Self {
-        if class == super::memory::RamClass::Sixteen {
+        use super::memory::RamClass;
+        if class <= RamClass::Sixteen {
             self.warm_tiers = self.warm_tiers.min(RAM_16_WARM_TIERS);
+        }
+        if class <= RamClass::Small {
+            let low = Self::for_quality(Quality::Low.min(self.quality));
+            self.warm_tiers = self.warm_tiers.min(low.warm_tiers);
+            self.texture_loads_in_flight = self.texture_loads_in_flight.min(low.texture_loads_in_flight);
+            self.max_loading = self.max_loading.min(low.max_loading);
+        }
+        if class == RamClass::Tiny {
+            self.warm_tiers = 0;
+            self.max_loading = self.max_loading.min(2);
         }
         self
     }
 }
 
-/// 16 GB machines: tiers kept warm after unloading (Low's 2; High keeps 6).
+/// Low-memory machines: tiers kept warm after unloading (Low's 2; High keeps 6).
 pub const RAM_16_WARM_TIERS: usize = 2;
+// (1.0.3, scratch/lowmem runs base-low12 vs new1-low, Medium at the castle spawn, 12 threads: Low's
+// 0.8 streaming reach and 4 instead of 12 tiers loading at once behind the loading screen kept
+// the same meshes (21809 / 772 MiB vs 21939 / 754 MiB) and the same peak working set (5654 vs
+// 5630 MiB) and loaded 3 s slower, so neither is a low-memory cap.)
 // (rc162-mem: a 2250 MiB texture-pool cap for 16 GB machines was measured, scratch/notes/
 // rc162-mem-protocol.md: no working-set or private-bytes difference over the session route, so the
 // pool stays the tier's and textures are not made blurrier for nothing.)
@@ -485,7 +516,12 @@ mod tests {
     use super::*;
 
     fn specs(gpu: &str, kind: GpuKind, vram_gb: Option<f32>, ram_gb: f32, threads: usize, display: Option<(u32, u32)>) -> Specs {
-        Specs { gpu_name: gpu.into(), gpu_kind: kind, vram_mib: vram_gb.map(|g| g * 1024.0), ram_mib: ram_gb * 1024.0, threads, display }
+        Specs { gpu_name: gpu.into(), gpu_kind: kind, vram_mib: vram_gb.map(|g| g * 1024.0), ram_mib: ram_gb * 1024.0, ram_free_mib: None, threads, display }
+    }
+
+    fn with_free(mut s: Specs, free_gb: f32) -> Specs {
+        s.ram_free_mib = Some(free_gb * 1024.0);
+        s
     }
 
     #[test]
@@ -577,6 +613,50 @@ mod tests {
         // HL's recommended 16 GB spec is still recommended High (the render preset).
         let r = recommend(&specs("NVIDIA GeForce GTX 1080 Ti", GpuKind::Discrete, Some(11.0), 15.9, 12, Some((1920, 1080))));
         assert_eq!(r.tier, Quality::High, "{:?}", r.reasons);
+    }
+
+    /// 1.0.2 report: Ryzen 5 7535HS (12 threads), RTX 4050 Laptop 6 GB, 15.3 GB RAM with 6.2 GB
+    /// free at launch. Was rated "system memory 15 GB: Ultra"; now the free RAM is in the rating.
+    #[test]
+    fn the_reporters_laptop() {
+        let s = with_free(specs("NVIDIA GeForce RTX 4050 Laptop GPU", GpuKind::Discrete, Some(6.0), 15.3, 12, Some((1920, 1080))), 6.2);
+        let r = recommend(&s);
+        assert_eq!(r.tier, Quality::Medium, "{:?}", r.reasons);
+        assert!(r.reasons.iter().any(|l| l == "system memory 15 GB, 6.2 GB free: Medium"), "{:?}", r.reasons);
+        // 7.7 GB free (the other launch): High by memory, Medium by the 6 GB card.
+        let r = recommend(&with_free(s.clone(), 7.7));
+        assert_eq!(r.tier, Quality::Medium, "{:?}", r.reasons);
+        assert!(r.reasons.iter().any(|l| l.ends_with("7.7 GB free: High")), "{:?}", r.reasons);
+        // Budgets: the low-memory class, Medium's preset.
+        let k = TierKnobs::for_quality(Quality::Medium).capped_for_ram(super::super::memory::usable_ram_class(15.3 * 1024.0, 6.2 * 1024.0));
+        assert_eq!(k.quality, Quality::Medium);
+        assert_eq!(k.texture_pool_mib, 2250.0);
+        assert!(k.warm_tiers <= RAM_16_WARM_TIERS, "{k:?}");
+        // Little free: steps further.
+        assert_eq!(recommend(&with_free(s.clone(), 4.0)).tier, Quality::Low);
+        assert_eq!(recommend(&with_free(s, 2.5)).tier, Quality::VeryLow);
+    }
+
+    /// An 8 GB machine with a 4 GB card: Very Low, Very Low's budgets.
+    #[test]
+    fn an_8_gb_machine() {
+        let s = with_free(specs("NVIDIA GeForce GTX 1650", GpuKind::Discrete, Some(4.0), 7.8, 8, Some((1920, 1080))), 3.5);
+        let r = recommend(&s);
+        assert_eq!(r.tier, Quality::VeryLow, "{:?}", r.reasons);
+        let k = TierKnobs::for_quality(r.tier).capped_for_ram(super::super::memory::usable_ram_class(7.8 * 1024.0, 3.5 * 1024.0));
+        assert_eq!((k.warm_tiers, k.texture_pool_mib), (0, 1000.0));
+    }
+
+    /// The owner's 64 GB dev PC gets what it gets today: High, High's knobs unchanged.
+    #[test]
+    fn the_64_gb_dev_pc_is_unchanged() {
+        let s = with_free(specs("NVIDIA GeForce RTX 3070", GpuKind::Discrete, Some(8.0), 63.7, 28, Some((1920, 1080))), 30.0);
+        let r = recommend(&s);
+        assert_eq!(r.tier, Quality::High, "{:?}", r.reasons);
+        let class = super::super::memory::usable_ram_class(63.7 * 1024.0, 30.0 * 1024.0);
+        assert_eq!(TierKnobs::for_quality(Quality::High).capped_for_ram(class), TierKnobs::for_quality(Quality::High));
+        // With an unknown free figure too.
+        assert_eq!(recommend(&specs("NVIDIA GeForce RTX 3070", GpuKind::Discrete, Some(8.0), 63.7, 28, Some((1920, 1080)))).tier, Quality::High);
     }
 
     #[test]

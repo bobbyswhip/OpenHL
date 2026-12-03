@@ -44,6 +44,8 @@ Problems?
 - Run make-report.cmd. It writes one text file (version, PC specs, settings, the
   latest logs and crash details; no characters, passwords or keys) and opens its
   folder. Send us that file.
+- Or write what happened in a text file and drop it on send-report.cmd
+  (or run: openhl report <file>). It goes straight to the OpenHL team.
 - Cache trouble (missing textures, a crash right after loading): close the game and
   run in this folder:   openhl prepare --repair
 - "Certificate changed" in the server list (or at sign-in): the server's identity is not

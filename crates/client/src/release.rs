@@ -8,6 +8,7 @@
 //!   cache state, the settings file, the newest logs (tails) and crash files. Home paths are
 //!   shortened to `~`; account names, character names and server addresses are replaced by
 //!   tokens ([`scrub`]). Characters, sign-in tokens, keys and the server DB are never included.
+//! - **`openhl report <file>`**: sends a bug report the player wrote ([`sendreport`]).
 //! - **`openhl prepare`**: the launcher's first-run preparation without a window (install
 //!   discovery, disk space, opening the containers, the world index, HL's music score), plus cache verify/repair
 //!   (`hlassets::cachecheck`). Honours `OPENHL_HOME` and `--game-dir`, so it can be tried on a
@@ -22,6 +23,7 @@ use hlassets::cachecheck::utc_stamp;
 
 pub mod autoreport;
 pub mod scrub;
+pub mod sendreport;
 
 /// Log files kept (oldest deleted first).
 pub const KEEP_LOGS: usize = 10;
@@ -486,24 +488,46 @@ fn ticker(what: &'static str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
 // Last `max` bytes of a text file, whole lines (shared with the error reports).
 use bugreport::tail;
 
-const REPORT_USAGE: &str = "usage: openhl report [--out <file>]
-  Writes one text file to send with a bug report: version, OS, RAM, GPU, install and cache
-  state, settings, the newest logs and crash files. Never includes characters, account or
-  character names, server addresses, passwords or keys. Default: <OpenHL folder>/reports/openhl-report-<time>.txt";
+const REPORT_USAGE: &str = "usage: openhl report <file> [--attach-log]
+       openhl report - [--attach-log]
+       openhl report [--out <file>]
+  openhl report <file> sends a bug report you wrote to the OpenHL team: a UTF-8 text or
+  Markdown file, at most 48 KB (- reads it from standard input). The first line is its title.
+  Say what happened, the steps to get there, your PC, and any log lines.
+  --attach-log  also send the end of the newest game log and hardware.ron (names and
+                addresses taken out)
+  Prints \"Report sent.\" (or \"Already received.\" / \"Already sent.\") and exits 0; otherwise
+  prints why it was not sent and exits 1.
+  openhl report [--out <file>] instead writes a diagnostics file to attach yourself: version,
+  OS, RAM, GPU, install and cache state, settings, the newest logs and crash files. Never
+  includes characters, account or character names, server addresses, passwords or keys.
+  Default: <OpenHL folder>/reports/openhl-report-<time>.txt";
 
-/// `openhl report [--out <file>]`
+/// `openhl report [--out <file>]`, or `openhl report <file|-> [--attach-log]` ([`sendreport`]).
 pub fn report_main(mut args: impl Iterator<Item = String>) -> Result<()> {
-    let mut out = None::<PathBuf>;
+    let (mut out, mut send, mut attach) = (None::<PathBuf>, None::<String>, false);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--out" => out = Some(args.next().context("--out needs a file")?.into()),
+            "--attach-log" => attach = true,
             "-h" | "--help" => {
                 println!("{REPORT_USAGE}");
                 return Ok(());
             }
+            s if send.is_none() && (s == "-" || !s.starts_with('-')) => send = Some(a.clone()),
             s => bail!("unknown argument {s}\n{REPORT_USAGE}"),
         }
     }
+    match (send, out) {
+        (Some(file), None) => sendreport::main(&file, attach),
+        (Some(_), Some(_)) => bail!("--out writes a file and a file name sends one: use one\n{REPORT_USAGE}"),
+        (None, _) if attach => bail!("--attach-log goes with a file to send\n{REPORT_USAGE}"),
+        (None, out) => write_report(out),
+    }
+}
+
+/// `openhl report [--out <file>]`: the diagnostics file.
+fn write_report(out: Option<PathBuf>) -> Result<()> {
     let home = shared::paths::openhl_home().context("no per-user data folder (set OPENHL_HOME)")?;
     let mut r = String::new();
     let mut put = |s: String| {

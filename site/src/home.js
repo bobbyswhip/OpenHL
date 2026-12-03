@@ -10,7 +10,7 @@ async function showRelease() {
   const buttons = document.querySelectorAll('.download');
   let r;
   try {
-    r = await fetch(`${releases}/latest/download/OpenHL-windows-x64.json`, { cache: 'no-store', credentials: 'omit' });
+    r = await fetch(`${releases}/latest/download/OpenHL-windows-x64.json`, { cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(5000) });
   } catch {
     return;
   }
@@ -30,7 +30,7 @@ async function showRelease() {
 // each linking to Play; then "All servers". Strings from the service go in as text only.
 async function showRealms() {
   const get = async (p) => {
-    const r = await fetch(`${service}${p}`, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    const r = await fetch(`${service}${p}`, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(8000) });
     return r.ok ? r.json() : {};
   };
   try {

@@ -355,8 +355,9 @@ struct Atten {
 pub struct SfxInner {
     cache: SfxCache,
     /// Opened once for name recovery ([`hlassets::wwise::names`]); SFX itself only needs the
-    /// legacy paks, this is the one place a full IoStore mount is worth it.
-    provider: Option<Provider>,
+    /// legacy paks, this is the one place a full IoStore mount is worth it. 1.0.3: the world's
+    /// shared mount (`world::direct::shared_provider`), not a second copy of its indices (~65 MB).
+    provider: Option<std::sync::Arc<Provider>>,
     /// Material-name index for floor physical materials (built at load, ~40 ms; see `physmat`).
     names: Option<hlassets::physmat::NameIndex>,
     backend: Mutex<Option<Backend>>,
@@ -544,7 +545,7 @@ pub fn open() -> Option<Sfx> {
             return None;
         }
     };
-    let provider = Provider::for_install(&install).map_err(|e| warn!("sfx: name recovery off ({e:#})")).ok();
+    let provider = crate::world::direct::shared_provider().map_err(|e| warn!("sfx: name recovery off ({e:#})")).ok();
     // The underwater low-pass sits on the main track, fully dry until the listener is submerged.
     let mut main_track = kira::track::MainTrackBuilder::new();
     let mut underwater = underwater_lpf_enabled().then(|| main_track.add_effect(FilterBuilder::new().mode(FilterMode::LowPass).cutoff(UNDERWATER_CUTOFF_HZ).mix(kira::Mix::DRY)));
@@ -572,7 +573,7 @@ pub fn open() -> Option<Sfx> {
         }
     };
     info!("sfx: on ({} legacy paks indexed), audio {}", install.root.display(), if backend.is_some() { "on" } else { "off" });
-    let names = provider.as_ref().map(hlassets::physmat::NameIndex::build);
+    let names = provider.as_deref().map(hlassets::physmat::NameIndex::build);
     let inner = Arc::new(SfxInner {
         cache,
         provider,

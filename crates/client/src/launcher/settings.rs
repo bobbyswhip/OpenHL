@@ -119,8 +119,13 @@ pub struct Settings {
     pub bindings: std::collections::BTreeMap<String, String>,
     /// RC63: the realms service (`launcher::realms`; `OPENHL_REALMS_URL` wins). `None`: the built-in one.
     pub realms_url: Option<String>,
-    /// RC66: Quality "Auto": the hardware detector's recommendation (v3 Settings).
+    /// RC66: Quality "Auto": the hardware detector's recommendation, re-evaluated every launch
+    /// (`hw::preflight`) and stepped down at runtime by the governor. The default.
     pub quality_auto: bool,
+    /// 1.0.3: the player picked a quality in Settings (Auto or a tier). Files from before it, and
+    /// players who never picked, load as Auto ([`Settings::load`]): older files wrote
+    /// `quality_auto: false` whether or not anyone chose.
+    pub quality_picked: bool,
     /// Server content packs: Ask (default), Always (no prompt up to 1 GiB) or Never.
     pub custom_content: crate::packs::CustomContent,
 }
@@ -149,7 +154,8 @@ impl Default for Settings {
             fps_cap: 0,
             bindings: Default::default(),
             realms_url: None,
-            quality_auto: false,
+            quality_auto: true,
+            quality_picked: false,
             custom_content: Default::default(),
         }
     }
@@ -209,7 +215,31 @@ pub fn path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Self {
-        std::fs::read_to_string(path()).ok().and_then(|t| ron::from_str(&t).ok()).unwrap_or_default()
+        std::fs::read_to_string(path()).ok().and_then(|t| Self::parse(&t)).unwrap_or_default()
+    }
+
+    /// A settings file's text; a quality nobody picked is Auto.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut s: Self = ron::from_str(text).ok()?;
+        if !s.quality_picked {
+            s.quality_auto = true;
+        }
+        Some(s)
+    }
+
+    /// The Quality row's next choice: Auto -> Very Low .. Ultra -> Auto. Marks the quality as the
+    /// player's own pick. Returns true when it lands on Auto (the caller applies the recommendation).
+    pub fn cycle_quality(&mut self) -> bool {
+        self.quality_picked = true;
+        if self.quality_auto {
+            self.quality_auto = false;
+            self.quality = QualityChoice::VeryLow;
+        } else if self.quality == QualityChoice::Ultra {
+            self.quality_auto = true;
+        } else {
+            self.quality = self.quality.next();
+        }
+        self.quality_auto
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -238,5 +268,37 @@ impl Settings {
             std::env::set_var("OPENHL_WINDOW_MODE", self.window_mode.env_value());
             std::env::set_var("OPENHL_WINDOW_SIZE", format!("{}x{}", self.window_w, self.window_h));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1.0.3: Auto is the default for new installs and for files nobody picked a quality in
+    /// (older files wrote `quality_auto: false` either way); a picked tier stays picked.
+    #[test]
+    fn auto_is_the_default_unless_a_quality_was_picked() {
+        assert!(Settings::default().quality_auto);
+        let old = Settings::parse("(quality: High, texture_pool_mib: 3000.0, quality_auto: false)").unwrap();
+        assert!(old.quality_auto && !old.quality_picked);
+        let picked = Settings::parse("(quality: Low, quality_auto: false, quality_picked: true)").unwrap();
+        assert!(!picked.quality_auto);
+        assert_eq!(picked.quality, QualityChoice::Low);
+        let text = ron::ser::to_string(&picked).unwrap();
+        assert!(!Settings::parse(&text).unwrap().quality_auto);
+    }
+
+    #[test]
+    fn the_quality_row_cycles_through_auto() {
+        let mut s = Settings::default();
+        assert!(!s.cycle_quality());
+        assert_eq!((s.quality, s.quality_auto, s.quality_picked), (QualityChoice::VeryLow, false, true));
+        for _ in 0..4 {
+            assert!(!s.cycle_quality());
+        }
+        assert_eq!(s.quality, QualityChoice::Ultra);
+        assert!(s.cycle_quality());
+        assert!(s.quality_auto && s.quality_picked);
     }
 }

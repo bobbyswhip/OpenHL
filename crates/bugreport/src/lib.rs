@@ -14,6 +14,10 @@
 //!   offered once ([`first_in_process`]): a repeating error never loops a dialog.
 //! - **Unattended** runs (tests, CI, bots, capture) never ask and never send.
 //! - A failed send is dropped (the caller's log says so); nothing retries in a loop.
+//!
+//! A **written report** (`openhl report <file>`, kind `report`) is the player's own text: running
+//! the command is the consent ([`written`], [`Reporter::send_written`]). It shares the hourly and
+//! daily caps and the 429 block; the same text twice in a day is "already sent".
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -79,6 +83,8 @@ pub enum Kind {
     Setup,
     Launch,
     Error,
+    /// A written report the player sent (`openhl report <file>`).
+    Report,
 }
 
 impl Kind {
@@ -90,6 +96,7 @@ impl Kind {
             Kind::Setup => "setup",
             Kind::Launch => "launch",
             Kind::Error => "error",
+            Kind::Report => "report",
         }
     }
 }
@@ -156,29 +163,35 @@ struct Payload<'a> {
     fingerprint: &'a str,
     summary: &'a str,
     detail: &'a str,
+    /// Occurrences this report stands for (at least 1).
     repeats: u32,
     install: &'a str,
 }
 
-/// The request body: never over [`MAX_BODY`] (the detail is cut until it fits).
-pub fn payload(r: &Report, meta: &Meta, install: &str, repeats: u32) -> Vec<u8> {
+fn body(r: &Report, meta: &Meta, install: &str, occurrences: u32, summary: &str, detail: &str) -> Vec<u8> {
+    let p = Payload {
+        v: 1,
+        app: r.app.as_str(),
+        version: &meta.version,
+        build: &meta.build,
+        os: &meta.os,
+        kind: r.kind.as_str(),
+        fingerprint: &r.fingerprint,
+        summary,
+        detail,
+        repeats: occurrences.max(1),
+        install,
+    };
+    serde_json::to_vec(&p).unwrap_or_default()
+}
+
+/// The request body: never over [`MAX_BODY`] (the detail is cut until it fits). `occurrences`:
+/// how often it happened (at least 1).
+pub fn payload(r: &Report, meta: &Meta, install: &str, occurrences: u32) -> Vec<u8> {
     let summary = one_line(&r.summary, MAX_SUMMARY);
     let mut detail = trim_detail(&r.detail, MAX_DETAIL);
     loop {
-        let p = Payload {
-            v: 1,
-            app: r.app.as_str(),
-            version: &meta.version,
-            build: &meta.build,
-            os: &meta.os,
-            kind: r.kind.as_str(),
-            fingerprint: &r.fingerprint,
-            summary: &summary,
-            detail: &detail,
-            repeats,
-            install,
-        };
-        let body = serde_json::to_vec(&p).unwrap_or_default();
+        let body = body(r, meta, install, occurrences, &summary, &detail);
         if body.len() <= MAX_BODY || detail.is_empty() {
             return body;
         }
@@ -186,6 +199,54 @@ pub fn payload(r: &Report, meta: &Meta, install: &str, repeats: u32) -> Vec<u8> 
         let cut = (body.len() - MAX_BODY + 64).max(detail.len() / 8);
         detail = trim_detail(&detail, detail.len().saturating_sub(cut));
     }
+}
+
+/// The request body with the detail whole, or `None` when it does not fit ([`MAX_DETAIL`],
+/// [`MAX_BODY`]): a written report is refused, never cut.
+pub fn payload_whole(r: &Report, meta: &Meta, install: &str) -> Option<Vec<u8>> {
+    let b = body(r, meta, install, 1, &one_line(&r.summary, MAX_SUMMARY), &r.detail);
+    (r.detail.len() <= MAX_DETAIL && b.len() <= MAX_BODY).then_some(b)
+}
+
+// ---- Written reports (`openhl report <file>`) ---------------------------------------------------
+
+/// The title of a written report: its first line with text, Markdown `#` marks dropped.
+pub fn written_summary(text: &str) -> String {
+    text.lines().map(|l| l.trim().trim_start_matches('#').trim()).find(|l| !l.is_empty()).map(|l| one_line(l, MAX_SUMMARY)).unwrap_or_default()
+}
+
+/// A written report: `text` as the player wrote it (then `attached`, the optional log and hardware
+/// sections). The fingerprint is the text with its whitespace collapsed, so the same file sent
+/// twice is one report. `None`: there is no text.
+pub fn written(text: &str, attached: &str) -> Option<Report> {
+    let text = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let summary = written_summary(&text);
+    if summary.is_empty() {
+        return None;
+    }
+    let key = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut detail = format!("{}\n", text.trim_end());
+    if !attached.trim().is_empty() {
+        detail.push_str(&format!("\n{}\n", attached.trim_end()));
+    }
+    Some(Report { app: App::Client, kind: Kind::Report, fingerprint: fingerprint(App::Client, Kind::Report, &key), summary, detail, count: 1 })
+}
+
+/// What [`Reporter::send_written`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// Stored (`known`: the service already had this text).
+    Sent { known: bool },
+    /// This PC sent the same text in the last 24 h.
+    AlreadySent,
+    /// Over [`MAX_DETAIL`] (or [`MAX_BODY`] once encoded): its size in bytes.
+    TooLarge(usize),
+    /// Not before this time (Unix seconds): the hourly or daily cap, or the service's 429.
+    Wait(u64),
+    /// The service said no (HTTP status, its message).
+    Refused(u16, String),
+    /// No answer: offline, or the service can't be reached.
+    Offline(String),
 }
 
 /// The report service URL (`.../v1/reports`), or `None` when it is turned off (an empty URL).
@@ -314,6 +375,30 @@ impl State {
         let repeats = seen.held.saturating_add(count - 1);
         self.sends.push(now);
         Some(repeats)
+    }
+
+    /// May a written report go now? `Ok` reserves a send; `Err` says why not ([`Written::AlreadySent`]
+    /// or [`Written::Wait`]). Nothing is held back for later: the player is told.
+    pub fn admit_written(&mut self, fp: &str, now: u64) -> Result<(), Written> {
+        self.sends.retain(|t| now.saturating_sub(*t) < DAY && *t <= now);
+        if now < self.blocked_until {
+            return Err(Written::Wait(self.blocked_until));
+        }
+        if self.seen.get(fp).is_some_and(|s| s.last > 0 && s.last <= now && now - s.last < SAME_EVERY) {
+            return Err(Written::AlreadySent);
+        }
+        let mut hour: Vec<u64> = self.sends.iter().copied().filter(|t| now - t < HOUR).collect();
+        hour.sort_unstable();
+        if hour.len() >= MAX_PER_HOUR {
+            return Err(Written::Wait(hour[hour.len() - MAX_PER_HOUR] + HOUR));
+        }
+        if self.sends.len() >= MAX_PER_DAY {
+            let mut day = self.sends.clone();
+            day.sort_unstable();
+            return Err(Written::Wait(day[day.len() - MAX_PER_DAY] + DAY));
+        }
+        self.sends.push(now);
+        Ok(())
     }
 
     /// Puts an admitted report back (not sent after all): its occurrences count again.
@@ -484,7 +569,7 @@ impl Reporter<'_> {
         let (mut sent, mut known) = (0, 0);
         let mut rest = go.into_iter();
         while let Some((r, repeats)) = rest.next() {
-            let body = payload(&r, &self.meta, &install, repeats);
+            let body = payload(&r, &self.meta, &install, repeats + 1);
             st.mark_done(&r.fingerprint, now);
             match self.transport.post(url, &body) {
                 Ok(reply) if reply.status == 200 => {
@@ -507,6 +592,47 @@ impl Reporter<'_> {
         }
         save(&st);
         Outcome::Sent { sent, known }
+    }
+
+    /// Sends one written report now: no dialog (running the command is the consent), whatever the
+    /// saved consent or an unattended environment. The local caps and a 429 block still hold.
+    pub fn send_written(&self, r: &Report) -> Written {
+        let Some(url) = self.url.as_deref() else { return Written::Offline("no report service is set".into()) };
+        let mut st = State::load(&self.home);
+        let now = (self.now)();
+        let install = st.install_id();
+        let Some(body) = payload_whole(r, &self.meta, &install) else { return Written::TooLarge(r.detail.len().max(MAX_DETAIL + 1)) };
+        if let Err(w) = st.admit_written(&r.fingerprint, now) {
+            return w;
+        }
+        let save = |st: &State| {
+            if let Err(e) = st.save(&self.home) {
+                (self.log)(&format!("error reports: couldn't save {}: {e}", State::path(&self.home).display()));
+            }
+        };
+        save(&st);
+        let out = match self.transport.post(url, &body) {
+            Ok(reply) if reply.status == 200 => {
+                st.mark_done(&r.fingerprint, now);
+                Written::Sent { known: serde_json::from_slice::<serde_json::Value>(&reply.body).ok().and_then(|v| v["known"].as_bool()).unwrap_or(false) }
+            }
+            Ok(reply) if reply.status == 429 => {
+                st.block(now, reply.retry_after);
+                Written::Wait(st.blocked_until)
+            }
+            Ok(reply) => {
+                let msg = serde_json::from_slice::<serde_json::Value>(&reply.body).ok().and_then(|v| v["message"].as_str().map(|m| one_line(m, 200))).unwrap_or_default();
+                Written::Refused(reply.status, msg)
+            }
+            Err(e) => {
+                // Never reached the service: it doesn't count against the caps.
+                st.sends.pop();
+                Written::Offline(e)
+            }
+        };
+        save(&st);
+        (self.log)(&format!("written report {}: {out:?}", r.fingerprint));
+        out
     }
 }
 

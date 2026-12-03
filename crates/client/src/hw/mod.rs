@@ -90,8 +90,7 @@ impl HardwareScaling {
     // (Settings-screen API, docs/design/hardware-scaling.md §3.4; the UI wires it.)
     #[allow(dead_code)]
     pub fn recommended_settings(&self, s: &mut Settings) {
-        s.quality = choice(self.recommended);
-        s.texture_pool_mib = TierKnobs::for_machine(self.recommended, self.profile.ram_mib).texture_pool_mib;
+        apply_auto(s, self.recommended, &self.profile);
     }
 }
 
@@ -114,6 +113,30 @@ pub fn choice(q: Quality) -> QualityChoice {
         Quality::High => QualityChoice::High,
         Quality::Ultra => QualityChoice::Ultra,
     }
+}
+
+/// The detector's latest recommendation (index into `Quality::ALL`; `u8::MAX` = none yet), for
+/// the in-game Quality row's Auto.
+static RECOMMENDED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+fn note_recommended(q: Quality) {
+    if let Some(i) = Quality::ALL.iter().position(|x| *x == q) {
+        RECOMMENDED.store(i as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+pub fn recommended_now() -> Option<Quality> {
+    Quality::ALL.get(RECOMMENDED.load(std::sync::atomic::Ordering::Relaxed) as usize).copied()
+}
+
+/// What Auto sets in the player's settings for a recommendation: the tier and its texture pool.
+/// Returns whether anything changed.
+pub fn apply_auto(settings: &mut Settings, tier: Quality, profile: &HardwareProfile) -> bool {
+    let pool = TierKnobs::for_machine(tier, profile.ram_mib, profile.ram_free_mib).texture_pool_mib;
+    let changed = settings.quality != choice(tier) || settings.texture_pool_mib != pool;
+    settings.quality = choice(tier);
+    settings.texture_pool_mib = pool;
+    changed
 }
 
 /// `OPENHL_HW_TIER` (dev / tests).
@@ -189,7 +212,39 @@ pub fn preflight(settings: &mut Settings, writable: bool) -> Option<&'static Pre
     let decision = auto_decision(record.as_ref().map(|r| r.fingerprint.as_str()), &fingerprint, settings_exist);
     let changed = decision == AutoDecision::Apply;
     let mut applied = None;
-    if writable && decision == AutoDecision::RecordOnly {
+    note_recommended(recommendation.tier);
+    if writable && settings.quality_auto && forced_tier().is_none() {
+        // 1.0.3 Auto (the default): the machine as it is at this launch decides, every launch; a
+        // tier from an earlier launch never pins it. The governor steps it down at runtime.
+        let was = settings.quality;
+        if apply_auto(settings, recommendation.tier, &profile)
+            && let Err(e) = settings.save()
+        {
+            pre_log(bevy::log::Level::WARN, format!("hw: saving settings: {e:#}"));
+        }
+        applied = Some(recommendation.tier);
+        if decision != AutoDecision::Nothing {
+            let rec = detect::HardwareRecord {
+                fingerprint,
+                recommended: recommendation.tier.name().to_owned(),
+                applied: recommendation.tier.name().to_owned(),
+                detected_at: format!("{:?}", std::time::SystemTime::now()),
+                profile: profile.clone(),
+                reasons: recommendation.reasons.clone(),
+            };
+            if let Err(e) = rec.save() {
+                pre_log(bevy::log::Level::WARN, format!("hw: saving {}: {e:#}", detect::record_path().display()));
+            }
+        }
+        pre_log(bevy::log::Level::INFO, format!(
+            "hw: {}: Auto quality {} (was {:?}), {:.0} MiB texture pool ({})",
+            profile.summary(),
+            tier_label(recommendation.tier),
+            was,
+            settings.texture_pool_mib,
+            recommendation.reasons.join("; ")
+        ));
+    } else if writable && decision == AutoDecision::RecordOnly {
         // A player who already has settings (an RC tester's, the owner's) keeps their quality;
         // only the fingerprint is remembered, so a later hardware change is still noticed.
         let rec = detect::HardwareRecord {
@@ -205,7 +260,7 @@ pub fn preflight(settings: &mut Settings, writable: bool) -> Option<&'static Pre
         }
         pre_log(bevy::log::Level::INFO, format!("hw: {} — recommended {} ({}); existing settings kept ({:?}), hardware recorded", profile.summary(), tier_label(recommendation.tier), recommendation.reasons.join("; "), settings.quality));
     } else if writable && changed && forced_tier().is_none() {
-        let knobs = TierKnobs::for_machine(recommendation.tier, profile.ram_mib);
+        let knobs = TierKnobs::for_machine(recommendation.tier, profile.ram_mib, profile.ram_free_mib);
         settings.quality = choice(recommendation.tier);
         settings.texture_pool_mib = knobs.texture_pool_mib;
         if let Err(e) = settings.save() {
@@ -336,7 +391,7 @@ pub fn set_tier(to: Quality, source: TierSource, render: &mut RenderSettings, hw
     if let Some(mut m) = messages {
         let mut s = Settings::load();
         s.quality = choice(to);
-        let knobs = TierKnobs::for_machine(to, hw.profile.ram_mib);
+        let knobs = TierKnobs::for_machine(to, hw.profile.ram_mib, hw.profile.ram_free_mib);
         if s.texture_pool_mib > knobs.texture_pool_mib {
             s.texture_pool_mib = knobs.texture_pool_mib;
         }
@@ -368,6 +423,7 @@ fn first_frame(
         hw.profile.refresh_hz = m.refresh_rate_millihertz.map(|mhz| mhz as f32 / 1000.0);
     }
     let rec = tiers::recommend(&hw.profile.specs());
+    note_recommended(rec.tier);
     hw.recommended = rec.tier;
     hw.reasons = rec.reasons;
     info!("hw: {}", hw.summary());
@@ -576,8 +632,8 @@ fn apply_knobs(
     if !enabled.0 {
         return;
     }
-    let k = TierKnobs::for_machine(q, hw.profile.ram_mib);
-    let ram_capped = k.warm_tiers < TierKnobs::for_quality(q).warm_tiers;
+    let k = TierKnobs::for_machine(q, hw.profile.ram_mib, hw.profile.ram_free_mib);
+    let ram_capped = k != TierKnobs::for_quality(q);
     if let Some(mut s) = shadows
         && k.local_shadow_lights != usize::MAX
         && (s.max > k.local_shadow_lights || s.view_budget > k.local_shadow_views)
@@ -596,10 +652,14 @@ fn apply_knobs(
     knobs.0 = k.clone();
     if ram_capped {
         info!(
-            "hw: {:.0} GB of system memory: {} keeps its preset and texture pool, {} warm tiers (OPENHL_HW_RAM_BUDGETS=0 = the tier's own)",
+            "hw: {:.0} GB of system memory, {:.1} GB free at launch ({:?}): {} keeps its preset and texture pool, {} warm tiers, {} texture loads in flight, {} tiers loading at once (OPENHL_HW_RAM_BUDGETS=0 = the tier's own)",
             hw.profile.ram_mib / 1024.0,
+            hw.profile.ram_free_mib / 1024.0,
+            memory::usable_ram_class(hw.profile.ram_mib, hw.profile.ram_free_mib),
             tier_label(q),
-            k.warm_tiers
+            k.warm_tiers,
+            k.texture_loads_in_flight,
+            k.max_loading
         );
     }
     if let Some(mut t) = tex {

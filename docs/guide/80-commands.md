@@ -1,5 +1,7 @@
 # Keys and commands
 
+**Example server:** the keys are the same on every server; the commands are the official realms', OpenHL's built-in ones. [A server's plugins can add more](01-servers.md).
+
 **In short**
 
 - Movement, combat, mount and most screen keys can be changed in Settings, Keyboard Controls.

@@ -82,7 +82,7 @@ function api(req, res, url) {
     return json(200, { ok: true });
   }
   if (req.method === 'POST' && url === '/v1/link') {
-    const link = crypto.randomBytes(16).toString('hex'), code = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const link = crypto.randomBytes(16).toString('hex'), code = [...crypto.randomBytes(10)].map((n) => '23456789ABCDEFGHJKMNPQRSTUVWXYZ'[n % 31]).join('');
     mock.links.set(link, { code, linked: false, until: Date.now() + 300000 });
     return json(201, { link, code, expires_s: 300 });
   }

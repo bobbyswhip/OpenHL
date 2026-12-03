@@ -235,7 +235,7 @@ and steps the tier down one level when one holds, then pauses 60 s:
 |---|---|---|
 | Frame time | p50 over the last 10 s > 33.4 ms — or 1.5× the frame period of a player's frame cap / vsync'd refresh when that is longer (a 30 fps cap is not an overload) | 10 s |
 | Graphics memory | the texture pool is spent (at HL's 1000 MiB floor, or the guard's cuts have stalled) **and** the process is at ≥ 92 % of the **driver's memory budget** (what the OS enforces; render-128 COLDD died of OOM at driver 6330/6652 while our own count said 70 % of the card), our count against the card's total only when the driver gives no budget (`vram_overload`, minimising fixer) | 10 s |
-| System memory | free RAM within 1.5 GB of the watchdog's exit line (`OPENHL_SAFETY_MIN_FREE_MB`, 4096) | 5 s |
+| System memory | free RAM within 1.5 GB of the watchdog's exit line (1.0.3: a twelfth of total RAM, 1-4 GB; `OPENHL_SAFETY_MIN_FREE_MB` overrides), judged during loads too | 5 s; at once (every 15 s) while the watchdog counts low-memory seconds |
 
 The step goes through `hw::set_tier`: `RenderSettings.quality`, and in the launcher's app the
 player's saved settings via the launcher's own `InGameSettings` message (so its live-apply

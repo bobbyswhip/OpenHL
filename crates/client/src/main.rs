@@ -642,7 +642,7 @@ fn run() {
             }
         }
         _ => println!(
-            "openhl client\nusage: openhl                    launch the player launcher (point at your Hogwarts Legacy folder and play)\n       openhl prepare [--help] | openhl report | openhl --version | openhl doctor | openhl view <mesh.glb> [--anim <anim.glb>]... | openhl create [--help] | openhl play [--help]"
+            "openhl client\nusage: openhl                    launch the player launcher (point at your Hogwarts Legacy folder and play)\n       openhl prepare [--help] | openhl report [<file>] [--help] | openhl --version | openhl doctor | openhl view <mesh.glb> [--anim <anim.glb>]... | openhl create [--help] | openhl play [--help]"
         ),
     }
     // The session's error lines (and any panic it survived) are offered once, at exit.

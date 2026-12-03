@@ -66,7 +66,7 @@ a full rebuild and about 15 GB. C: had no room for that this week.
 | `assets/` | OpenHL's own data (anim-set / creature / music-rule RON files, ~0.4 MB). No game content. |
 | `tools/binkhelper/` | `binkhelper.exe` (Unreal-built Bink 2 decoder for moving portraits) + `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` (Microsoft's redistributable VC++ runtime, app-local, from the Build Tools `VC\Redist` folder) + its README |
 | `licenses/` | `THIRD_PARTY.md`, `NOTICE.txt` |
-| `README.txt`, `make-report.cmd`, `openhl-build.txt` | player instructions, one-click bug report, build stamp |
+| `README.txt`, `make-report.cmd`, `send-report.cmd`, `openhl-build.txt` | player instructions, one-click bug report, send a written report (`openhl report <file>`), build stamp |
 
 | server/ | |
 |---|---|
@@ -318,6 +318,11 @@ Cache v14, previous plan (superseded for base textures by the plan above):
   the tails of the 3 newest logs. Home-folder paths are cut to `~`, and account names, character
   names and server addresses become `<account>`, `<character>` and `<server>`. It never includes
   characters, sign-in tokens, keys, `voice.ron` or server DBs.
+- **`openhl report <file>`** (or a file dropped on `send-report.cmd`) sends a report the player
+  wrote to `POST /v1/reports` as kind `report`: summary = its first line, detail = the text (at
+  most 48 KB, refused rather than cut), fingerprint = the text with whitespace collapsed (the same
+  file twice is one row). `--attach-log` adds the newest log's tail and `hardware.ron`, scrubbed,
+  as far as they fit. No dialog; the local hourly/daily caps and a 429 still apply.
 
 ### Crash classes and what the release carries
 

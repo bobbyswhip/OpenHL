@@ -1,6 +1,6 @@
 //! `openhl://` links from the website (docs/design/launcher.md "Links"). The installer registers
-//! the scheme for the current user (`HKCU\Software\Classes\openhl`), so Windows starts
-//! `openhl.exe "<link>"`.
+//! the scheme for the current user (`HKCU\Software\Classes\openhl`) and the launcher repairs it
+//! at each start (`super::scheme`), so Windows starts `openhl.exe "<link>"`.
 //!
 //! - `openhl://join/<host>:<port>`: the server's page, Play first.
 //! - `openhl://server/<host>:<port>`: the server's page.
@@ -330,5 +330,110 @@ mod tests {
         assert_eq!(handoff_read("openhl://join/evil host:5000"), Start::Invalid);
         assert_eq!(handoff_read("h.example:5000"), Start::Invalid, "only a whole link");
         assert_eq!(handoff_read("openhl://join/h.example:5000\n"), Start::Join("h.example:5000".into()));
+    }
+
+    /// One click, end to end, against a local mock of the directory (never the real one): the
+    /// website starts a link and polls; Windows starts `openhl.exe "<link>"` while OpenHL is open;
+    /// the open launcher takes the handoff and, once the player presses Send, posts to the code
+    /// the link carried; the website's next poll shows the characters. The code works once.
+    #[test]
+    fn a_clicked_link_completes_against_a_local_mock() {
+        use std::io::{Read, Write};
+        const TOKEN: &str = "tok_0123456789abcdefghijklmnopqrstuvwxyzABCDEF";
+        const CODE: &str = "QWERTY2345";
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let base = format!("http://{addr}");
+        let server = std::thread::spawn(move || {
+            let (mut linked, mut posts) = (None::<serde_json::Value>, vec![]);
+            loop {
+                let (mut s, _) = l.accept().unwrap();
+                let mut raw = vec![];
+                let mut buf = [0u8; 4096];
+                let (head, body) = loop {
+                    let n = s.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head.lines().find_map(|h| h.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            break (head.to_owned(), body.to_owned());
+                        }
+                    } else if n == 0 {
+                        break (text, String::new());
+                    }
+                };
+                let line = head.lines().next().unwrap_or("").to_owned();
+                let mut parts = line.split(' ');
+                let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                let (status, reply) = match (method, path) {
+                    ("POST", "/v1/link") => ("201 Created", serde_json::json!({"link": TOKEN, "code": CODE, "expires_s": 600})),
+                    ("POST", p) if p.strip_prefix("/v1/link/") == Some(CODE) && linked.is_none() => {
+                        let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+                        posts.push(head.clone());
+                        linked = Some(sent["servers"].clone());
+                        ("200 OK", serde_json::json!({"ok": true, "servers": 1}))
+                    }
+                    ("POST", p) if p.starts_with("/v1/link/") => ("404 Not Found", serde_json::json!({"error": "not_found"})),
+                    ("GET", p) if p.strip_prefix("/v1/link/") == Some(TOKEN) => match &linked {
+                        Some(servers) => ("200 OK", serde_json::json!({"state": "linked", "servers": servers})),
+                        None => ("200 OK", serde_json::json!({"state": "waiting", "servers": []})),
+                    },
+                    ("GET", "/stop") => break,
+                    _ => ("404 Not Found", serde_json::json!({"error": "not_found"})),
+                };
+                let reply = reply.to_string();
+                let _ = write!(s, "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}", reply.len());
+            }
+            posts
+        });
+        // The website's side: a bare HTTP client.
+        let web = |method: &str, path: &str| -> serde_json::Value {
+            let mut s = std::net::TcpStream::connect(addr).unwrap();
+            write!(s, "{method} {path} HTTP/1.0\r\nContent-Length: 0\r\n\r\n").unwrap();
+            let mut out = String::new();
+            let _ = s.read_to_string(&mut out);
+            out.split_once("\r\n\r\n").and_then(|(_, b)| serde_json::from_str(b).ok()).unwrap_or_default()
+        };
+
+        // The page's button: a link session, and the link it opens (browsers may add a slash).
+        let started = web("POST", "/v1/link");
+        let href = format!("openhl://link/{}/", started["code"].as_str().unwrap().to_ascii_lowercase());
+        assert_eq!(web("GET", &format!("/v1/link/{TOKEN}"))["state"], "waiting");
+
+        // Windows starts a second openhl.exe with the link as its only argument; it hands the
+        // link to the open launcher, which reads it back as untrusted text.
+        let file = std::env::temp_dir().join(format!("openhl-link-e2e-{}.txt", std::process::id()));
+        // SAFETY: only this test reads or sets this variable.
+        unsafe { std::env::set_var("OPENHL_LINK_HANDOFF", &file) };
+        let start = from_args(&[href]).unwrap();
+        assert_eq!(start, Start::Link(CODE.into()));
+        write_handoff(&start).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("openhl://link/{CODE}"));
+        let Some(Start::Link(code)) = take_handoff() else { panic!("the open launcher takes the link") };
+        assert!(!file.exists() && take_handoff().is_none(), "taken once");
+        unsafe { std::env::remove_var("OPENHL_LINK_HANDOFF") };
+        assert_eq!(web("GET", &format!("/v1/link/{TOKEN}"))["state"], "waiting", "nothing is sent before Send");
+
+        // Send: the launcher posts the player's servers to the code the link carried.
+        let ch = shared::account::CharacterSummary { name: "Ada".into(), played_s: 900, ..Default::default() };
+        let one = super::super::directory::LinkServer { addr: "rp.example.com:5000".into(), attest: "proof".into(), summary: shared::account::PlaySummary { played_s: 900, characters: vec![ch] } };
+        assert_eq!(super::super::directory::link(&base, &code, std::slice::from_ref(&one)).unwrap(), 1);
+
+        // The page's next poll shows them, with no code typed anywhere.
+        let now = web("GET", &format!("/v1/link/{TOKEN}"));
+        assert_eq!(now["state"], "linked");
+        assert_eq!(now["servers"][0]["addr"], "rp.example.com:5000");
+        assert_eq!(now["servers"][0]["summary"]["characters"][0]["name"], "Ada");
+
+        // The code works once, and a code the service never gave is refused.
+        assert!(super::super::directory::link(&base, &code, std::slice::from_ref(&one)).is_err());
+        assert!(super::super::directory::link(&base, "ZZZZ2222", &[one]).is_err());
+        web("GET", "/stop");
+        let posts = server.join().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].starts_with(&format!("POST /v1/link/{CODE} HTTP/1.0")));
+        let low = posts[0].to_ascii_lowercase();
+        assert!(!low.contains("authorization") && !low.contains("cookie"), "no credentials");
     }
 }

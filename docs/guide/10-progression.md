@@ -1,5 +1,7 @@
 # Years and levels
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - Two tracks: your **Year** (1-7) comes from classes and exams; your **Combat Level** (1-50) comes from fighting.

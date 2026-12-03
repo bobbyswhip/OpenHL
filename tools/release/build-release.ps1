@@ -12,7 +12,7 @@
          <Out>\<version>\player\  openhl.exe, assets\ (our own data files, no game content),
                                   tools\binkhelper\ (the Unreal-built portrait sidecar + its
                                   app-local VC++ runtime, if available), licences, README.txt,
-                                  make-report.cmd, openhl-build.txt
+                                  make-report.cmd, send-report.cmd, openhl-build.txt
          <Out>\<version>\server\  openhl-server.exe, licences, README-SERVER.txt,
                                   start-server.cmd, openhl-build.txt
     4. writes manifest.json (version, stamp, protocol id, toolchain, every file's size + SHA-256)
@@ -201,6 +201,7 @@ if (Test-Path $BinkHelper) {
 Copy-Item (Join-Path $PSScriptRoot 'README-PLAYER.txt') (Join-Path $Player 'README.txt')
 Copy-Item (Join-Path $PSScriptRoot 'README-SERVER.txt') (Join-Path $Server 'README-SERVER.txt')
 Copy-Item (Join-Path $PSScriptRoot 'make-report.cmd') $Player
+Copy-Item (Join-Path $PSScriptRoot 'send-report.cmd') $Player
 Copy-Item (Join-Path $PSScriptRoot 'start-server.cmd') $Server
 # Server hosting guide (docs/release/server-hosting.md: public hosting, ports, backups, db check).
 Copy-Item (Join-Path $Repo 'docs\release\server-hosting.md') (Join-Path $Server 'server-hosting.md')

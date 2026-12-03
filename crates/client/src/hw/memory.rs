@@ -342,6 +342,25 @@ pub fn ram_class(ram_mib: f32) -> RamClass {
     }
 }
 
+/// 1.0.3: the class from what the game can really use: total RAM, and what other programs left
+/// free at launch (`free_mib`, 0 = unknown). A 32 GB machine with 8 GB free budgets like a 16 GB
+/// one; the 1.0.2 reporter's 15.3 GB laptop with 6.2 GB free is [`RamClass::Sixteen`] either way.
+pub fn usable_ram_class(ram_mib: f32, free_mib: f32) -> RamClass {
+    const GIB: f32 = 1024.0;
+    let by_free = if free_mib <= 0.0 {
+        RamClass::Roomy
+    } else if free_mib < 4.0 * GIB {
+        RamClass::Tiny
+    } else if free_mib < 6.0 * GIB {
+        RamClass::Small
+    } else if free_mib < 12.0 * GIB {
+        RamClass::Sixteen
+    } else {
+        RamClass::Roomy
+    };
+    ram_class(ram_mib).min(by_free)
+}
+
 /// `OPENHL_HW_RAM_BUDGETS=0`: the RAM class does not touch the budgets (the rc161 behaviour).
 pub fn ram_budgets_enabled() -> bool {
     std::env::var("OPENHL_HW_RAM_BUDGETS").map_or(true, |v| v.trim() != "0")
@@ -597,9 +616,28 @@ fn render_tables(world: &mut World, mut next: Local<Option<std::time::Instant>>)
     info!("mem tables (render world): {}", super::vmmap::table_census(world, 8));
 }
 
+/// The watchdog's low-memory request (`safety::shed_requests`, once per low-memory episode): the
+/// warm tiers go and the allocator gives back what it holds free, before any exit is considered.
+/// (The governor steps the quality down alongside.)
+fn shed(world: &mut World, mut seen: Local<u32>) {
+    let n = crate::safety::shed_requests();
+    if n == *seen {
+        return;
+    }
+    *seen = n;
+    let before = process_mem().unwrap_or_default();
+    let warm = world.get_resource_mut::<crate::world::tier::Tiers>().map_or(0, |mut t| t.drop_warm());
+    crate::CountingAlloc::flush_large_cache();
+    collect_here(true);
+    collect_workers();
+    let after = process_mem().unwrap_or_default();
+    warn!("mem shed: low system memory: {warm} warm tiers dropped, allocator trimmed (private {:.0} -> {:.0} MiB)", before.commit as f64 / MIB, after.commit as f64 / MIB);
+}
+
 /// Adds the ledger and the trim (called from the hardware plugin).
 pub fn add_systems(app: &mut App) {
     super::vkpool::add_systems(app);
+    app.add_systems(Last, shed);
     if ledger_every_s().is_some() {
         app.add_systems(Last, ledger);
         if super::vmmap::level() > 0
@@ -657,6 +695,18 @@ mod tests {
         assert_eq!(ram_class(gib(31.8)), RamClass::Roomy);
         assert_eq!(ram_class(gib(63.7)), RamClass::Roomy);
         assert_eq!(ram_class(0.0), RamClass::Roomy);
+    }
+
+    /// 1.0.3: free RAM at launch can only lower the class.
+    #[test]
+    fn usable_class_takes_free_ram_into_account() {
+        let gib = |g: f32| g * 1024.0;
+        assert_eq!(usable_ram_class(gib(15.3), gib(6.2)), RamClass::Sixteen);
+        assert_eq!(usable_ram_class(gib(15.3), gib(4.5)), RamClass::Small);
+        assert_eq!(usable_ram_class(gib(31.8), gib(8.0)), RamClass::Sixteen);
+        assert_eq!(usable_ram_class(gib(63.7), gib(30.0)), RamClass::Roomy);
+        assert_eq!(usable_ram_class(gib(63.7), 0.0), RamClass::Roomy);
+        assert_eq!(usable_ram_class(gib(7.8), gib(3.0)), RamClass::Tiny);
     }
 
     #[test]

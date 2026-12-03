@@ -1,5 +1,7 @@
 # School life
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - One shared clock runs the school day: meals, classes on the bell, clubs, lights out, curfew.

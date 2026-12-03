@@ -1,5 +1,7 @@
 # The world and combat
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - The castle, grounds, Hogsmeade and the open world are one shared world. Dungeons load when you enter them.

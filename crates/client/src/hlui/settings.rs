@@ -466,7 +466,7 @@ fn refresh(
     };
     combo(&mut commands, "AsyncDisplay/btn_displayOptions", "DisplayOptions", "Window Mode", window_mode_label(&ui, s.window_mode));
     combo(&mut commands, "AsyncDisplay/btn_Resolution", "Resolution", "Resolution", format!("{} x {}", s.window_w, s.window_h));
-    combo(&mut commands, "AsyncGraphics/btn_globalQuality", "Menu_Global_Quality", "Global Quality Preset", quality_label(&ui, s.quality));
+    combo(&mut commands, "AsyncGraphics/btn_globalQuality", "Menu_Global_Quality", "Global Quality Preset", if s.quality_auto { "Auto".to_owned() } else { quality_label(&ui, s.quality) });
     let fps = if s.fps_cap == 0 { ui.loc("Menu_Uncapped").unwrap_or("Uncapped").to_owned() } else { s.fps_cap.to_string() };
     combo(&mut commands, "AsyncDisplay/btn_FrameRate", "Menu_Framerate", "Framerate", fps);
     let tex = TEX_POOLS[tex_step(s.texture_pool_mib)];
@@ -889,7 +889,13 @@ fn clicks(
                 let i = RESOLUTIONS.iter().position(|r| *r == (s.window_w, s.window_h)).map_or(0, |i| (i + 1) % RESOLUTIONS.len());
                 (s.window_w, s.window_h) = RESOLUTIONS[i];
             }
-            SAct::Quality => s.quality = s.quality.next(),
+            SAct::Quality => {
+                if s.cycle_quality()
+                    && let Some(q) = crate::hw::recommended_now()
+                {
+                    s.quality = crate::hw::choice(q);
+                }
+            }
             SAct::Music(e) | SAct::Sfx(e) | SAct::Dialogue(e) => {
                 let right = cursor.get(*e).ok().and_then(|c| c.normalized).is_none_or(|n| n.x >= 0.0);
                 let v = match act {

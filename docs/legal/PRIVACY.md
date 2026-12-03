@@ -137,7 +137,7 @@ to servers (never your password; on Windows they are encrypted so only your Wind
 them), offline characters, the game-file cache, servers' custom content you downloaded (rebuilt by
 OpenHL into its own formats, with a note of which servers sent it; **Clear downloaded content** in
 Settings deletes it), logs (the newest 10) and crash files. None of it is uploaded, except an error report you agreed to
-send (see Bug reports).
+send or a report you send yourself (see Bug reports).
 
 ### Bug reports
 
@@ -169,6 +169,15 @@ a full disk, are never reported.
 - **To turn it off or on:** Settings > Account > **Error reports**: Ask, Always send or Never. The
   choice, the random id and the counts are kept in `%LOCALAPPDATA%\OpenHL\error-reports.json`.
 - **How long it is kept:** a problem's reports are deleted 90 days after it was last seen.
+
+### Reports you send yourself
+
+`openhl report <file>` (or dropping a file on `send-report.cmd`) sends a report you wrote to the
+OpenHL service. It contains what you wrote, with your Windows user folder shortened to `~`, plus
+the OpenHL version and build, the Windows version and the same random id as error reports. With
+`--attach-log` it also contains the end of the newest log and your hardware summary
+(`hardware.ron`), scrubbed like error reports. It is sent only when you run the command, whatever
+the Error reports setting says, and kept like error reports.
 
 ## How long data is kept
 

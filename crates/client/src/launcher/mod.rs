@@ -35,6 +35,7 @@ mod news;
 mod played;
 mod prep;
 mod realms;
+mod scheme;
 mod servers;
 mod settings;
 mod shell;
@@ -226,6 +227,12 @@ pub fn main(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     let args: Vec<String> = args.collect();
     let link = link::from_args(&args);
     let test = if link.is_some() { None } else { parse_test(args.into_iter())? };
+    // Website links open this OpenHL (`scheme`); a `--launcher-test` run leaves the registry alone.
+    if test.is_none()
+        && let Some(line) = scheme::repair_at_start()
+    {
+        early(false, line);
+    }
     let mut settings = Settings::load();
     // Hardware scaling (docs/design/hardware-scaling.md): at first launch and when the hardware
     // changed, the detected quality tier and texture pool go into the settings before they apply

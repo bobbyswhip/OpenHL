@@ -216,7 +216,9 @@ The realms service is also the community directory (docs/design/server-directory
 - **List publicly.** A checkbox next to the address field (v3: the button then reads List and
   lists instead of joining; v2: Add to list also lists). The address goes to `POST /v1/servers`
   only after this PC's own check of it answers on this version; the result is one line under the row.
-- **Links** (`launcher/link.rs`; the installer registers `openhl://` per user):
+- **Links** (`launcher/link.rs`; the installer registers `openhl://` per user, and the launcher
+  repairs it at each start, `launcher/scheme.rs`: the installed copy always takes it, any other
+  copy only when no working OpenHL has it):
   `openhl://join/<host>:<port>` opens the server's page with Play first;
   `openhl://server/<host>:<port>` opens the page; `openhl://link/<code>` (8 to 16 of
   `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, any case) asks "Send your characters and play time to

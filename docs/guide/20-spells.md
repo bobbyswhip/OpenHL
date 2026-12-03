@@ -1,5 +1,7 @@
 # Spells
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - You learn spells in class. You can only cast what you have learned (Basic Cast is known from the start).

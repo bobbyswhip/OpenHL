@@ -177,8 +177,9 @@ function sources(repo) {
       else if (e.name.endsWith('.rs')) parts.push(fs.readFileSync(p, 'utf8'));
     }
   };
-  for (const d of ['crates/server/src', 'crates/shared/src', 'crates/plugin-host/src']) if (fs.existsSync(path.join(repo, d))) walk(path.join(repo, d));
-  // The start script ships in the bundle; its variables count as sources too.
-  for (const f of ['tools/release/start-server.cmd']) if (fs.existsSync(path.join(repo, f))) parts.push(fs.readFileSync(path.join(repo, f), 'utf8'));
+  for (const d of ['crates/server/src', 'crates/shared/src', 'crates/plugin-host/src', 'crates/client/src/release']) if (fs.existsSync(path.join(repo, d))) walk(path.join(repo, d));
+  // The start and report scripts ship in the bundle; their variables count as sources too. So does
+  // the client's `openhl report` (release.rs).
+  for (const f of ['tools/release/start-server.cmd', 'tools/release/send-report.cmd', 'crates/client/src/release.rs']) if (fs.existsSync(path.join(repo, f))) parts.push(fs.readFileSync(path.join(repo, f), 'utf8'));
   return (cached = parts.join('\n'));
 }

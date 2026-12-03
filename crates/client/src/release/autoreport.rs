@@ -454,7 +454,7 @@ fn collect(files: &[PathBuf], names: &super::scrub::Scrub) -> Vec<Report> {
 }
 
 /// The service through the client's own HTTPS client (5 s to connect, 10 s per step).
-struct Service;
+pub(super) struct Service;
 
 impl bugreport::Transport for Service {
     fn post(&self, url: &str, json: &[u8]) -> Result<bugreport::Reply, String> {
@@ -464,7 +464,7 @@ impl bugreport::Transport for Service {
 }
 
 /// One line in `<home>/logs/error-reports.log` (kept under 256 KiB).
-fn local_log(line: &str) {
+pub(super) fn local_log(line: &str) {
     let Some(p) = shared::paths::openhl_path("logs").map(|d| d.join("error-reports.log")) else { return };
     if std::fs::metadata(&p).is_ok_and(|m| m.len() > 256 * 1024) {
         let _ = std::fs::remove_file(&p);

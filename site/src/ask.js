@@ -61,6 +61,7 @@ const save = (turns) => { try { sessionStorage.setItem(KEY, JSON.stringify(turns
       for (const [href, title] of links.slice(0, 3)) {
         const a = el('a', '', title.slice(0, 80));
         a.href = href;
+        if (a.origin !== location.origin) { a.target = '_blank'; a.rel = 'noopener'; }
         src.append(a);
       }
       p.append(src);

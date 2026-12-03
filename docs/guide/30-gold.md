@@ -1,5 +1,7 @@
 # Making money
 
+**Example server:** how the official realms play. They run OpenHL's built-in rules; [any server can change them](01-servers.md).
+
 **In short**
 
 - Gold enters the world through a few capped sources: tasks, shopkeepers' commissions, dungeon purses and a small daily shop buy-back.

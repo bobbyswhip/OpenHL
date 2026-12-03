@@ -23,8 +23,9 @@ const unesc = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quo
 // `wh::Target::Zone(z) =>` reads `Target::Zone(z)`.
 const condition = (w) => String(w).replace(/\s*=>\s*$/, '').replace(/^(?:[a-z_][a-z0-9_]*::)+/, '').trim();
 
-// `guides`: [href, title] of the site's own guide pages, listed with the reference.
-export function renderReference(api, { page, source, markdown, esc, guides = [] }) {
+// `guides`: [href, title] of the site's own guide pages, listed with the reference; `project`: the
+// same for the changelog, legal pages and the repository (an absolute URL).
+export function renderReference(api, { page, source, markdown, esc, guides = [], project = [] }) {
   // Ids become folders: only plain slugs (`host/send-chat`) are kept.
   const pages = (api.pages || []).filter((p) => /^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/i.test(String(p.id)));
   const byId = new Map(pages.map((p) => [p.id, p]));
@@ -86,10 +87,10 @@ export function renderReference(api, { page, source, markdown, esc, guides = [] 
       if (!kids.length) return `<li>${label}</li>`;
       return `<li><details${open.has(n.id) ? ' open' : ''}><summary>${label}<span class="n">${kids.length}</span></summary><ul>${kids.map(node).join('')}</ul></details></li>`;
     };
-    const guideNode = guides.length
-      ? `<li><details><summary><span>Guides</span><span class="n">${guides.length}</span></summary><ul>${guides.map(([href, t]) => `<li><a href="${'../'.repeat(depth)}${href}">${text(t)}</a></li>`).join('')}</ul></details></li>`
-      : '';
-    return `<ul class="tree">${guideNode}${(api.tree || []).map(node).join('')}</ul>`;
+    const group = (name, links) => (links.length
+      ? `<li><details><summary><span>${name}</span><span class="n">${links.length}</span></summary><ul>${links.map(([href, t]) => `<li><a href="${esc(href.includes(':') ? href : '../'.repeat(depth) + href)}">${text(t)}</a></li>`).join('')}</ul></details></li>`
+      : '');
+    return `<ul class="tree">${group('Guides', guides)}${(api.tree || []).map(node).join('')}${group('Project', project)}</ul>`;
   };
 
   const side = (depth, currentId) => `<div class="ref-side">
@@ -288,14 +289,15 @@ ${p?.summary ? `<p class="sum">${sum(depth, p, '')}</p>\n` : ''}${flat
     : `<ul class="refs">${kids.map(entry).join('')}</ul>`}
 </section>`;
     }).join('\n');
+    const linkPanel = (id, name, links) => (links.length ? `<section class="panel ref-group" aria-labelledby="g-${id}">
+<h2 id="g-${id}">${name}</h2>
+<ul class="refs">${links.map(([href, t]) => `<li><a href="${esc(href.includes(':') ? href : `../${href}`)}">${text(t)}</a></li>`).join('')}</ul>
+</section>
+` : '');
     const main = `<main id="main" class="ref-page ref-overview">
 <header class="ref-head"><div class="ref-title"><h1>Plugin API</h1>${api.version ? `<span class="ver">${text(api.version)}</span>` : ''}</div></header>
 <div class="ref-board">
-${guides.length ? `<section class="panel ref-group" aria-labelledby="g-guides">
-<h2 id="g-guides">Guides</h2>
-<ul class="refs">${guides.map(([href, t]) => `<li><a href="../${href}">${text(t)}</a></li>`).join('')}</ul>
-</section>
-` : ''}${panels}
+${linkPanel('guides', 'Guides', guides)}${linkPanel('project', 'Project', project)}${panels}
 </div>
 </main>`;
     return shell({ title: 'OpenHL plugin API', depth, currentId: null, main });
