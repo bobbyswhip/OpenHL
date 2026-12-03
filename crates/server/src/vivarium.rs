@@ -199,6 +199,10 @@ pub struct FenceTable {
     pub min_trades: u32,
     pub no_history_frac: f32,
     pub max_mul: f32,
+    /// For a by-product a shop sells, one unit never pays more than `now_cap` (at most 1) × what the cheapest shop
+    /// asks for it right now (`economy::stock::resale_cap`): an overstocked shop's cut price can't be fenced at a
+    /// profit. 1: pay at a shop's normal stock is untouched.
+    pub now_cap: f32,
     /// The day's budget opens in `tranches` equal slices across the UTC day, and one account takes at
     /// most `account_share` of the day's budget. Fun pass 2: 24 (hourly; the integrity pass had 4),
     /// and the account's share is paced through the day too (`economy.account_pace_floor`).
@@ -219,6 +223,7 @@ impl Default for FenceTable {
             min_trades: 5,
             no_history_frac: 0.35,
             max_mul: 1.0,
+            now_cap: 1.0,
             tranches: 24,
             account_share: 0.25,
         }
@@ -1001,6 +1006,7 @@ fn fence_sales(
     mut seq: Local<u64>,
     // Economy integrity: the Exchange's price history (the fence's living prices).
     market: Option<Res<crate::economy::exchange::Market>>,
+    (vendors, shops): (Option<Res<crate::inventory::VendorCatalogRes>>, Option<Res<crate::economy::stock::ShopStock>>),
 ) {
     // Shared store phase 3: the day's pot answered these sales (paid now), or refused them.
     let mut answered = vec![];
@@ -1088,6 +1094,9 @@ fn fence_sales(
             } else {
                 (fence_unit(shop, None), book.left(now))
             };
+            // Never more than the cheapest shop asks for it now (`vivarium.fence.now_cap`): no buy-and-fence loop.
+            let cheapest = vendors.as_deref().and_then(|v| v.cheapest_now(&s.item, shops.as_deref()));
+            let unit = crate::economy::stock::resale_cap(unit, cheapest, t.now_cap);
             *seq = seq.wrapping_add(0x9E37_79B9_7F4A_7C15);
             let roll = ((pid.0 ^ *seq ^ now as u64).wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64;
             let year = student.as_deref().filter(|s| s.loaded).map_or(c.year(), |s| s.year);

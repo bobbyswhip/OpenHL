@@ -100,6 +100,14 @@ pub fn sellback(price: u32) -> u32 {
     ((price as f32 * SELLBACK_FRAC.get()).floor() as u32).max(1)
 }
 
+/// What a buyer who is not a shop (the poacher fence, the night smuggler) pays for one unit of an item a shop sells:
+/// `pay`, at most `share` (never above 1) × `cheapest_now`, what the cheapest shop asks for it right now
+/// (`VendorCatalogRes::cheapest_now`), rounded down. Buying it there and selling it on never pays. `None`: no shop
+/// sells it, `pay` as is.
+pub fn resale_cap(pay: u32, cheapest_now: Option<u32>, share: f32) -> u32 {
+    cheapest_now.map_or(pay, |c| pay.min(((c as f32 * share.clamp(0.0, 1.0)).floor() as u32).clamp(1, c.max(1))))
+}
+
 /// Does a student make this (HL `ItemType` `item_type`)? Every living type but seeds and sanctuary goods,
 /// less [`RESTOCK_FULL`].
 pub fn made_by_students(item: &str, item_type: &str) -> bool {
@@ -474,6 +482,25 @@ mod tests {
         assert_eq!(sellback(60), 15);
         assert!(l.payout(10) < 150);
         assert_eq!(sellback(2), 1, "never 0");
+    }
+
+    /// The fence and the smuggler never pay more than the cheapest shop asks now: Stench of the Dead (20 g at
+    /// Pippin's) pays the smuggler 16 g at normal stock, 13 g with the shelf flooded (14 g); a 30 g by-product pays
+    /// the fence 30 g at normal stock and 21 g flooded.
+    #[test]
+    fn resale_never_beats_the_shop() {
+        let mut stench = Line::new(20, "StenchOfTheDead");
+        assert_eq!(resale_cap(16, Some(stench.price()), 0.95), 16, "normal stock: unchanged");
+        stench.stock = stench.target as f32 * STOCK_MAX_MUL.get();
+        assert_eq!(stench.price(), 14);
+        assert_eq!(resale_cap(16, Some(stench.price()), 0.95), 13);
+        let mut pelt = Line::new(30, "Puffskein_Byproduct");
+        assert_eq!(resale_cap(30, Some(pelt.price()), 1.0), 30, "normal stock: unchanged");
+        pelt.stock = pelt.target as f32 * 2.0;
+        assert_eq!(resale_cap(30, Some(pelt.price()), 1.0), pelt.price());
+        assert_eq!(resale_cap(30, Some(1), 0.95), 1, "never below 1 g, never above the shop");
+        assert_eq!(resale_cap(30, Some(50), 3.0), 30, "the share is at most 1");
+        assert_eq!(resale_cap(30, None, 0.95), 30, "no shop sells it");
     }
 
     #[test]

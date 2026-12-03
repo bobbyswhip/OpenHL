@@ -42,6 +42,7 @@ Default (in `server.toml`, write it as a TOML table under `[properties.contraban
   "location": "HM_HogsheadAlley",
   "min_trades": 5,
   "no_history_frac": 0.5,
+  "now_cap": 0.95,
   "raid_chance": 0.08,
   "raid_heat": 1,
   "raid_stock": 3,

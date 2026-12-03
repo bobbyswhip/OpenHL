@@ -113,6 +113,9 @@ pub struct SmugglerTable {
     /// (Stench of the Dead at J. Pippin's: no buy-and-sell loop).
     pub cap_mul: f32,
     pub shop_sold_cap: f32,
+    /// ... and never more than `now_cap` (at most 1) × what the cheapest shop asks for it right now
+    /// (`economy::stock::resale_cap`): an overstocked shop's cut price can't be sold to him at a profit.
+    pub now_cap: f32,
     /// Galleons he pays out a UTC day, server-wide, opened in `tranches` slices (fun pass 2: 24, hourly;
     /// one account's share is paced through the day too, `economy.account_pace_floor`); one account takes at
     /// most `account_share` of `budget_daily`.
@@ -169,6 +172,7 @@ impl Default for SmugglerTable {
             no_history_frac: 0.5,
             cap_mul: 1.2,
             shop_sold_cap: 0.8,
+            now_cap: 0.95,
             budget_daily: 400,
             tranches: 24,
             account_share: 0.3,
@@ -1062,6 +1066,7 @@ pub struct DealWorld<'w> {
     market: Option<Res<'w, crate::economy::exchange::Market>>,
     ledger: Option<ResMut<'w, crate::school::house::HouseLedger>>,
     board: Option<Res<'w, crate::quests::commissions::Board>>,
+    shops: Option<Res<'w, crate::economy::stock::ShopStock>>,
 }
 
 /// A player as a request reads them.
@@ -1113,7 +1118,8 @@ fn prices(w: &DealWorld, t: &SmugglerTable, item: &str, now: i64) -> (u32, u32) 
     let heat = heat();
     let sell = sell_unit(t, living_sell, asks_of(w.market.as_deref(), item), heat);
     let shop = w.vendors.as_deref().is_some_and(|v| v.sold_by_any(item));
-    (buy_unit(t, base, living_buy, shop, heat).min(sell.saturating_sub(1)).max(1), sell)
+    let cheapest = w.vendors.as_deref().and_then(|v| v.cheapest_now(item, w.shops.as_deref()));
+    (crate::economy::stock::resale_cap(buy_unit(t, base, living_buy, shop, heat), cheapest, t.now_cap).min(sell.saturating_sub(1)).max(1), sell)
 }
 
 fn catalog(sm: &Smuggler, w: &DealWorld, t: &SmugglerTable, now: i64) -> Vec<VendorLine> {

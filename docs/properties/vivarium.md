@@ -65,6 +65,7 @@ Default (in `server.toml`, write it as a TOML table under `[properties.vivarium.
   "max_mul": 1.0,
   "min_trades": 5,
   "no_history_frac": 0.35,
+  "now_cap": 1.0,
   "patrol_chance": 0.2,
   "price_mul": 1.5,
   "reach_m": 15.0,

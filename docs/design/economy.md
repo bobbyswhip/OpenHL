@@ -1090,7 +1090,9 @@ The economy-integrity findings of `docs/design/fun-review.md` (§5.2, §5.3, §7
   with `OPENHL_ECON_ACCOUNT_ONCE=0`).
 - **Living prices for the fence and commissions** (§4.3, §7.2): both pay off an item's **living value**, its
   Exchange 7-day median (with enough trades), else a share of the shop price, never above the shop price.
-  The fence pays 1.5 × that (Mooncalf by-product 45 g → 11 g at a 7 g median, 17 g with no history);
+  The fence pays 1.5 × that (Mooncalf by-product 45 g → 11 g at a 7 g median, 17 g with no history), and for a
+  by-product a shop sells never more than the cheapest shop asks for it right now (`vivarium.fence.now_cap` 1; the stock-
+  and event-priced unit a buyer pays), so a flooded shop's 0.7 × price can't be fenced at a profit;
   commissions 1.2 × that (a Maxima at a 39 g median pays ~47 g, not 72 g).
 - **Budgets spread across the day** (§7.2, §9): the commission budget, each order and the fence's 300 g open in
   four six-hour slices of the UTC day; one account takes at most max(25 % of the commission budget, 60 g) of
@@ -1204,8 +1206,10 @@ them (unlike the Restricted Section tomes). A seizure that takes taboo goods add
 vendor screen opens on him like any shopkeeper.
 - He is the only NPC who buys contraband. The poacher fence and Market stalls refuse it.
 - He pays 1.4 × the living value (the Exchange median with ≥ 5 trades, else 0.5 × the shop price). That is at
-  most 1.2 × the shop price, or 0.8 × it for goods a shop sells (Stench of the Dead at Pippin's), and always
-  below his own asking price.
+  most 1.2 × the shop price, or 0.8 × it for goods a shop sells (Stench of the Dead at Pippin's), never more
+  than 0.95 × what the cheapest shop asks for it right now (`contraband.smuggler.now_cap`), and always below his
+  own asking price. Buying from a flooded shop and selling to him or the fence never pays
+  (`sim_audit::no_fence_loop`); at normal stock both pay what they did before.
   - Unicorn hair with no history: 98 g. The fence paid 74 g for it.
 - His budget is 400 g a UTC day in 4 slices, and one account takes at most 30 % of it. Like the fence's, it is
   kept in `world_state` (`contraband.smuggler_day` / `_accounts`). RC61 follow-ups: the day's budget grows with

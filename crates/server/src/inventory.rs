@@ -669,6 +669,12 @@ impl VendorCatalogRes {
         self.0.iter().filter_map(|v| v.lines.iter().find(|l| l.item_id == item)).map(|l| l.price).min()
     }
 
+    /// What one `item` costs at the cheapest shop that lists it right now: each listing at what `handle_buy` charges
+    /// (a living line's stock- and market-event-priced unit, else the list price). `None`: no shop sells it.
+    pub(crate) fn cheapest_now(&self, item: &str, stock: Option<&crate::economy::stock::ShopStock>) -> Option<u32> {
+        self.0.iter().filter_map(|v| v.lines.iter().find(|l| l.item_id == item).map(|l| stock.and_then(|s| s.line(&v.id, item)).map_or(l.price, |live| live.price()))).min()
+    }
+
     /// rc108 (`shops.brew_cost_floor`): raises every shop line of a brewable potion to its ingredients' cost a bottle
     /// (each ingredient at the cheapest shop line, the brew divided by its yield, rounded up). A potion with an
     /// ingredient no shop sells is left alone. Returns the lines raised.

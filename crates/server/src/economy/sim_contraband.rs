@@ -535,7 +535,8 @@ fn prices(s: &Sim, vendors: &VendorCatalogRes, t: &SmugglerTable, item: &str, no
     let lb = super::living_value(Some(&s.market), item, base, now, t.min_trades, t.no_history_frac);
     let ls = super::living_value(Some(&s.market), item, base, now, t.min_trades, 1.0);
     let sell = contraband::sell_unit(t, ls, asks(&s.market, item), heat);
-    (contraband::buy_unit(t, base, lb, vendors.sold_by_any(item), heat).min(sell.saturating_sub(1)).max(1), sell)
+    let pay = super::stock::resale_cap(contraband::buy_unit(t, base, lb, vendors.sold_by_any(item), heat), vendors.cheapest_now(item, Some(&s.shops)), t.now_cap);
+    (pay.min(sell.saturating_sub(1)).max(1), sell)
 }
 
 /// A curfew catch: the weekly ladder's fine and the seizure under `rule`.

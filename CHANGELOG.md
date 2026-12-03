@@ -18,6 +18,10 @@ topic tags) is described in `site/README.md`.
 - [dungeons] Dungeon caches and Overland chests can hold gear trait recipes again, now that the Loom can weave them.
 - [economy] Five new Year 3 castle requests take the Diricawl, Hippogriff, Graphorn, Niffler and Giant Purple Toad by-products that kept beasts grow, which only the Loom's house project used before. They pay what any daily task pays.
 
+### Fixed
+
+- [economy] The poacher fence and the night smuggler no longer pay more for an item than the cheapest shop asks for it right now (the fence at most 1 ×, the smuggler at most 0.95 × that price; `vivarium.fence.now_cap`, `contraband.smuggler.now_cap`), so buying from an overstocked shop and selling to them never makes gold. Their pay at normal shop stock is unchanged.
+
 ## [1.0.1] - 2026-12-02
 
 ### Added

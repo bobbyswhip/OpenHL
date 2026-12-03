@@ -7,6 +7,8 @@
 //!
 //! - [`no_shop_loop`]: no shop pays more for a unit than any shop asks for it (living lines at their extremes, a
 //!   market event's multiplier on both sides; fixed lines: HL's sell price under the buy price).
+//! - [`no_fence_loop`]: neither the poacher fence nor the night smuggler pays more for a unit than a shop just charged
+//!   for it, at any stock or market event; at normal stock their pay is what it was before the cap.
 //! - [`every_input_and_recipe_has_a_source`]: each potion ingredient can be bought, grown or found; each potion can
 //!   be learned (no lock, a class, an exam award or a card a shop sells); the priced lines nothing uses are listed.
 //! - [`craft_margins`]: buy the ingredients → brew → sell back, at the shops' resting stock: never a machine for a
@@ -139,6 +141,95 @@ fn no_shop_loop() {
         assert_eq!(w.sell(e.id, true), w.sell(shared::inventory::base_item(e.id), true), "{}", e.id);
     }
     println!("no_shop_loop: {checked} priced lines checked; break-even at the extremes (1 g floors): {}", even.join(", "));
+}
+
+/// Neither the poacher fence nor the night smuggler pays more for a unit than a shop just charged for it: every item
+/// either buys that a shop sells, each shop line of it at every stock it can hold (1 unit to `economy.stock_max_mul`
+/// × its target, the rest at rest) under every market event's price multiplier, one unit bought and sold at once at
+/// the buyer's dearest (a washed Exchange median, or the fence's static escape rule; no heat). At normal stock the
+/// pay is exactly what it was before the cap (`vivarium.fence.now_cap`,`contraband.smuggler.now_cap`), for every living
+/// value and heat (the escape's 1.5 × the shop price was itself a loop at normal stock, and is capped too).
+#[test]
+fn no_fence_loop() {
+    use crate::{contraband::buy_unit, economy::stock::resale_cap, vivarium::fence_unit};
+    let Some(db) = game_db() else {
+        println!("no_fence_loop: no HL data on this machine; skipped");
+        return;
+    };
+    let mut w = world_of(&db);
+    let mut shops = std::mem::take(&mut w.shops);
+    let (ft, st) = (crate::vivarium::FENCE.get().0, contraband::SMUGGLER.get().0);
+    let fenced = w.cat.byproducts().into_iter().filter(|i| !contraband::smuggler_only(i)).map(|i| (true, i.to_owned()));
+    let smuggled = contraband::ITEMS.get().into_iter().map(|i| (false, i));
+    let sold: Vec<(bool, String)> = fenced.chain(smuggled).filter(|(_, i)| w.vendors.sold_by_any(i)).collect();
+    assert!(!sold.is_empty(), "some by-product or contraband is sold by a shop");
+    // Pay before the cap at living value `v` (`None`: the fence's `OPENHL_FENCE_LIVING=0` rule) and heat `h`; after it.
+    let before = |fence: bool, item: &str, v: Option<u32>, h: u32| {
+        let shop = w.items.buy_price(item);
+        if fence { fence_unit(shop, v) } else { buy_unit(&st, shop.max(1), v.unwrap_or(u32::MAX / 4), true, h) }
+    };
+    let after = |fence: bool, item: &str, v: Option<u32>, h: u32, shops: &ShopStock| {
+        resale_cap(before(fence, item, v, h), w.vendors.cheapest_now(item, Some(shops)), if fence { ft.now_cap } else { st.now_cap })
+    };
+    let rest = |shops: &mut ShopStock, item: &str, mul: f32| {
+        for ((_, i), l) in shops.lines.iter_mut() {
+            if i == item {
+                (l.stock, l.mul) = (l.target as f32, mul);
+            }
+        }
+    };
+    let dearest = Some(u32::MAX / 4);
+    // Worst margin a unit (before the cap, after it) by buyer.
+    let mut worst: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    let mut states = 0u32;
+    let mut note = |k: &'static str, b: i64, a: i64| {
+        let e = worst.entry(k).or_insert((i64::MIN, i64::MIN));
+        *e = (e.0.max(b), e.1.max(a));
+        states += 1;
+    };
+    for (fence, item) in &sold {
+        let who = if *fence { "fence" } else { "smuggler" };
+        // Normal stock: pay unchanged for every living value and heat.
+        rest(&mut shops, item, 1.0);
+        let shop = w.items.buy_price(item);
+        let heats = if *fence { 0..1 } else { 0..st.lie_low_at };
+        for h in heats {
+            for v in (0..=shop * 2 + 2).map(Some) {
+                assert_eq!(after(*fence, item, v, h, &shops), before(*fence, item, v, h), "{who}, {item} at normal stock, living {v:?}, heat {h}");
+            }
+        }
+        println!("no_fence_loop: {who} {item}: shop {shop} g, cheapest now {:?} g, pays at most {} g at normal stock", w.vendors.cheapest_now(item, Some(&shops)), after(*fence, item, dearest, 0, &shops));
+        // Every stock state and market event: buy one unit, sell it at once.
+        let keys: Vec<(String, String)> = shops.lines.keys().filter(|(_, i)| i == item).cloned().collect();
+        for m in [1.0f32, 1.5] {
+            for k in &keys {
+                let top = (shops.lines[k].target as f32 * STOCK_MAX_MUL.get()) as u32;
+                for s in 1..=top {
+                    rest(&mut shops, item, m);
+                    shops.lines.get_mut(k).unwrap().stock = s as f32;
+                    let cost = shops.lines[k].cost(1).unwrap() as i64;
+                    for v in [dearest, None] {
+                        if !*fence && v.is_none() {
+                            continue;
+                        }
+                        let (b, a) = (before(*fence, item, v, 0) as i64 - cost, after(*fence, item, v, 0, &shops) as i64 - cost);
+                        assert!(a <= 0, "{who}, {item}: bought at {} for {cost} g (stock {s}, x{m}) and sold for {a:+} g", k.0);
+                        note(if !*fence { "smuggler" } else if v.is_some() { "fence" } else { "fence (OPENHL_FENCE_LIVING=0)" }, b, a);
+                    }
+                }
+            }
+        }
+        // Lines with a fixed price.
+        for (v, p) in w.listed(item).into_iter().filter(|(v, _)| !keys.iter().any(|k| k.0 == *v)) {
+            rest(&mut shops, item, 1.0);
+            let a = after(*fence, item, dearest, 0, &shops) as i64 - p as i64;
+            assert!(a <= 0, "{who}, {item}: bought at {v} for {p} g and sold for {a:+} g");
+            note(if *fence { "fence" } else { "smuggler" }, before(*fence, item, dearest, 0) as i64 - p as i64, a);
+        }
+        rest(&mut shops, item, 1.0);
+    }
+    drop(note);
+    println!("no_fence_loop: {} items, {states} buy-then-sell states; worst margin a unit (before the cap, after): {worst:?}", sold.len());
 }
 
 // ---------------------------------------------------------------------------
