@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::release::{Archive, FileEntry, MANIFEST_NAME, Manifest, check_path, sha256_file, sha256_reader};
+use crate::release::{Archive, FileEntry, MANIFEST_NAME, MAX_NOTES, Manifest, check_path, sha256_file, sha256_reader};
 
 /// The bundle's own `manifest.json` (only what the release needs).
 #[derive(Deserialize)]
@@ -22,9 +22,28 @@ struct Bundle {
     files: Vec<FileEntry>,
 }
 
+/// The release notes from `--notes <file>` (UTF-8 Markdown): line ends made `\n`, trimmed, at most
+/// [`MAX_NOTES`] bytes of whole lines.
+pub fn notes(text: &str) -> String {
+    let mut out = String::new();
+    for l in text.trim_start_matches('\u{feff}').trim().lines() {
+        let l = l.trim_end();
+        if out.len() + l.len() + 1 > MAX_NOTES {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+    }
+    out.trim_end().to_owned()
+}
+
 /// Writes the assets into `out` (which must be empty or new); `setup` is the installer exe to
-/// publish (default: this one). Returns the manifest.
-pub fn pack(bundle: &Path, out: &Path, setup: Option<&Path>) -> Result<Manifest> {
+/// publish (default: this one); `notes` the release notes ([`notes`]). Returns the manifest.
+pub fn pack(bundle: &Path, out: &Path, setup: Option<&Path>, notes_file: Option<&Path>) -> Result<Manifest> {
+    let notes = match notes_file {
+        Some(p) => notes(&fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?),
+        None => String::new(),
+    };
     let b: Bundle = serde_json::from_slice(&fs::read(bundle.join("manifest.json")).with_context(|| format!("reading {}", bundle.join("manifest.json").display()))?)
         .context("bundle manifest.json")?;
     let player = bundle.join("player");
@@ -77,6 +96,7 @@ pub fn pack(bundle: &Path, out: &Path, setup: Option<&Path>) -> Result<Manifest>
         archive: Archive { name: zip_name.clone(), size: zip_size, sha256: zip_hash },
         setup: Some(Archive { name: crate::install::SELF_NAME.into(), size: setup_size, sha256: setup_hash }),
         files,
+        notes,
     };
     m.check()?;
 
@@ -140,22 +160,40 @@ mod tests {
         let fake_setup = t.0.join("setup.exe");
         fs::write(&fake_setup, "setup").unwrap();
         let out = t.0.join("out");
-        let m = pack(&b, &out, Some(&fake_setup)).unwrap();
+        let m = pack(&b, &out, Some(&fake_setup), None).unwrap();
         assert_eq!(m.tag, "v0.9.0");
         assert_eq!(m.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["assets/a.ron", "openhl.exe"]);
         assert_eq!(Manifest::parse(&fs::read(out.join(MANIFEST_NAME)).unwrap()).unwrap(), m);
+        assert!(!String::from_utf8(fs::read(out.join(MANIFEST_NAME)).unwrap()).unwrap().contains("\"notes\""), "no notes: no field");
         let sums = fs::read_to_string(out.join("SHA256SUMS.txt")).unwrap();
         assert!(sums.contains("  OpenHL-Setup.exe\n") && sums.contains("  OpenHL-0.9.0-windows-x64-player.zip\n") && sums.contains("  OpenHL-windows-x64.json\n"), "{sums}");
-        assert!(pack(&b, &out, Some(&fake_setup)).is_err(), "never writes into a non-empty folder");
+        assert!(pack(&b, &out, Some(&fake_setup), None).is_err(), "never writes into a non-empty folder");
+        // `--notes`: the CHANGELOG section, in the manifest (the SHA256SUMS line follows it).
+        let notes_file = t.0.join("notes.md");
+        fs::write(&notes_file, "\u{feff}\r\n### Added\r\n\r\n- Wallets \u{2014} one click\r\n\r\n").unwrap();
+        let out2 = t.0.join("out2");
+        let m = pack(&b, &out2, Some(&fake_setup), Some(&notes_file)).unwrap();
+        assert_eq!(m.notes, "### Added\n\n- Wallets \u{2014} one click");
+        let bytes = fs::read(out2.join(MANIFEST_NAME)).unwrap();
+        assert_eq!(Manifest::parse(&bytes).unwrap(), m);
+        assert!(fs::read_to_string(out2.join("SHA256SUMS.txt")).unwrap().contains(&format!("{}  OpenHL-windows-x64.json\n", sha256_reader(bytes.as_slice()).unwrap().0)));
+    }
+
+    #[test]
+    fn notes_are_bounded_by_whole_lines() {
+        let long = format!("### Added\n{}", "- a line of notes\n".repeat(2000));
+        let n = notes(&long);
+        assert!(n.len() <= MAX_NOTES && n.starts_with("### Added\n- a line") && n.ends_with("- a line of notes"));
+        assert_eq!(notes("  \n\n"), "");
     }
 
     #[test]
     fn refuses_a_zip_that_disagrees() {
         let t = Tmp::new("packbad");
         let b = bundle(&t.0, &[("player/openhl.exe", "exe")], &[("openhl.exe", "EXE")]);
-        assert!(pack(&b, &t.0.join("out"), Some(&b.join("manifest.json"))).is_err());
+        assert!(pack(&b, &t.0.join("out"), Some(&b.join("manifest.json")), None).is_err());
         let t2 = Tmp::new("packextra");
         let b2 = bundle(&t2.0, &[("player/openhl.exe", "exe")], &[("openhl.exe", "exe"), ("../evil.dll", "x")]);
-        assert!(pack(&b2, &t2.0.join("out"), Some(&b2.join("manifest.json"))).is_err());
+        assert!(pack(&b2, &t2.0.join("out"), Some(&b2.join("manifest.json")), None).is_err());
     }
 }

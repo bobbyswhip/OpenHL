@@ -257,13 +257,6 @@ impl CentralAccount {
         self.with_token("/v1/account/email/verify", json!({ "code": code })).map(|_| ())
     }
 
-    /// `POST /v1/account/delete`; this PC is signed out.
-    pub fn delete(&self, password: &str) -> Result<(), ServiceError> {
-        self.with_token("/v1/account/delete", json!({ "password": password }))?;
-        forget();
-        Ok(())
-    }
-
     /// `POST /v1/login/approval`: asks the player to sign `text` (1 to 200 printable characters) with their
     /// wallet, in the browser. The service writes the exact message; [`Approval::page`] is the page to open.
     pub fn approval_start(&self, text: &str) -> Result<Approval, ServiceError> {

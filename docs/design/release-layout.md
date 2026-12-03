@@ -57,6 +57,8 @@ Flat names (GitHub assets have no folders):
 - The archive is fetched from `<base>/download/<tag>/<archive.name>`.
 - `setup` (optional): the release's installer, fetched the same way when the installed copy differs,
   so the copy the game runs for "Update OpenHL" is never older than the release.
+- `notes` (optional, after `files`): the version's CHANGELOG.md section (Markdown, at most 8 KiB),
+  which `release-layout.ps1` passes as `--pack ... --notes <file>`; the game's update popup shows it.
 
 A path is refused (the whole manifest is) if it is empty, absolute, has a drive letter or `:`,
 a `\`, an empty, `.` or `..` component, a component ending in `.` or space, a control character,

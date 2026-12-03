@@ -2,7 +2,8 @@
 //! account screen's themed stand-in (HL's own widgets draw it once they're in: `hl_screens::account`).
 //!
 //! The main menu is one short column under the OpenHL lockup: PLAY, Servers, Character, Settings,
-//! Quit, HL's own menu buttons at one width. While PLAY works, its place shows one line (the
+//! Quit, HL's own menu buttons at one width; a newer OpenHL's glowing update button sits right under
+//! PLAY (after a crash: above it). While PLAY works, its place shows one line (the
 //! realm's state, updated in place every frame: [`flow_line`]) and Cancel; a failure shows one
 //! sentence and the one button that fixes it.
 
@@ -118,7 +119,7 @@ fn status_line(commands: &mut Commands, parent: Entity, st: &LauncherState, them
 }
 
 pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherState, theme: &UiTheme, s: f32) {
-    if st.recovery_shown.is_some() || st.server_confirm.is_some() {
+    if st.recovery_shown.is_some() || st.server_confirm.is_some() || st.update.asking() {
         // A modal is up (`modal`): the menu waits under it, not through it.
         return;
     }
@@ -127,21 +128,24 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
         p if p.busy() => {
             status_line(commands, col, st, theme, s);
             btn(commands, col, theme, "Cancel", Act::CancelPlay, Btn::Normal, PLAY_W * s, PLAY_H * s, s);
+            update_slot(commands, col, st, theme, s);
         }
         Phase::Failed(f) => {
             status_line(commands, col, st, theme, s);
             let label = if f.action() == super::flow::FailAction::Update && !super::flow::can_update() { "Try again" } else { f.action_label() };
             btn(commands, col, theme, label, Act::FailAction, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
+            update_slot(commands, col, st, theme, s);
         }
         // A newer OpenHL after a session that ended badly (`launcher::update`): the update first,
         // Play still one click away.
         _ if st.update.first() => {
             let line = st.update.line().unwrap_or_default();
-            btn(commands, col, theme, &line, Act::UpdateNow, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
+            update_btn(commands, col, theme, &line, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
             btn(commands, col, theme, "Play", Act::Play, Btn::Normal, MENU_W * s, MENU_H * s, s);
         }
         _ => {
             btn(commands, col, theme, "Play", Act::Play, Btn::Primary, PLAY_W * s, PLAY_H * s, s);
+            update_slot(commands, col, st, theme, s);
         }
     }
     // A breath between PLAY and the rest.
@@ -152,18 +156,84 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
     if !st.status.is_empty() {
         commands.spawn((theme.text(st.status.clone(), 15.0 * s, theme.error, FontRole::Body), ChildOf(col)));
     }
-    // A newer OpenHL (`launcher::update`): one row as wide as the menu, "Update to X" and Later
-    // ("Updating…" once pressed).
-    if let Some(line) = st.update.line().filter(|_| !st.update.first()) {
-        if st.update.updating {
-            commands.spawn((theme.text(line, 16.0 * s, theme.gold, FontRole::Body), ChildOf(col)));
-        } else {
-            const LATER_W: f32 = 90.0;
-            let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(10.0 * s), ..default() }, ChildOf(col))).id();
-            btn(commands, row, theme, &line, Act::UpdateNow, Btn::Normal, (MENU_W - 10.0 - LATER_W) * s, MENU_H * s, s);
-            btn(commands, row, theme, "Later", Act::UpdateLater, Btn::Normal, LATER_W * s, MENU_H * s, s);
+}
+
+/// Under PLAY, a newer OpenHL (`launcher::update`): "Update to X", glowing; "Updating…" once pressed.
+fn update_slot(commands: &mut Commands, col: Entity, st: &LauncherState, theme: &UiTheme, s: f32) {
+    let Some(line) = st.update.line() else { return };
+    if st.update.updating {
+        commands.spawn((theme.text(line, 16.0 * s, theme.gold, FontRole::Body), ChildOf(col)));
+    } else {
+        update_btn(commands, col, theme, &line, Btn::Normal, MENU_W * s, MENU_H * s, s);
+    }
+}
+
+/// The update button: opens its popup ([`update_modal`]); a soft gold glow ([`update_glow`]).
+fn update_btn(commands: &mut Commands, col: Entity, theme: &UiTheme, label: &str, kind: Btn, w: f32, h: f32, s: f32) {
+    let b = btn(commands, col, theme, label, Act::UpdateOpen, kind, w, h, s);
+    commands.entity(b).insert((UpdateGlow, BoxShadow::new(theme.gold.with_alpha(GLOW.0), px(0), px(0), px(1.0 * s), px(16.0 * s))));
+}
+
+/// The update button's glow: gold breathing between these alphas every [`GLOW_S`]; brighter hovered.
+#[derive(Component)]
+pub(super) struct UpdateGlow;
+const GLOW: (f32, f32) = (0.18, 0.42);
+const GLOW_HOT: f32 = 0.6;
+const GLOW_S: f32 = 2.0;
+
+fn glow_alpha(t: f32, hot: bool) -> f32 {
+    if hot {
+        return GLOW_HOT;
+    }
+    let k = 0.5 - 0.5 * (t * std::f32::consts::TAU / GLOW_S).cos();
+    GLOW.0 + (GLOW.1 - GLOW.0) * k
+}
+
+/// Breathes [`UpdateGlow`]'s shadow (only its colour: [`btn_visuals`] keeps the button's own looks).
+pub(super) fn update_glow(time: Res<Time>, theme: Res<UiTheme>, mut q: Query<(&Interaction, &mut BoxShadow), With<UpdateGlow>>) {
+    for (i, mut sh) in &mut q {
+        let c = theme.gold.with_alpha(glow_alpha(time.elapsed_secs(), matches!(i, Interaction::Hovered | Interaction::Pressed)));
+        for st in &mut sh.0 {
+            st.color = c;
         }
     }
+}
+
+/// The notes' height before they scroll (px at scale 1).
+const NOTES_H: f32 = 250.0;
+
+/// The update's popup: "OpenHL <version>", the release's notes (scrolling when long), Update / Later.
+pub(super) fn update_modal(commands: &mut Commands, theme: &UiTheme, r: &super::update::Release, top: f32, s: f32) {
+    use super::update::NoteLine;
+    let p = modal_panel(commands, theme, &format!("OpenHL {}", r.version), top, s);
+    let lines = super::update::note_lines(&r.notes);
+    if !lines.is_empty() {
+        let list = commands
+            .spawn((
+                super::shell::ScrollList,
+                Interaction::default(),
+                Node { flex_direction: FlexDirection::Column, row_gap: px(6.0 * s), width: percent(100), max_height: px(NOTES_H * s), min_height: px(0), overflow: Overflow::scroll_y(), ..default() },
+                ScrollPosition::default(),
+                ChildOf(p),
+            ))
+            .id();
+        for (i, l) in lines.into_iter().enumerate() {
+            match l {
+                NoteLine::Head(h) => {
+                    commands.spawn((theme.text(h, 17.0 * s, theme.gold, FontRole::Header), Node { margin: UiRect::top(px(if i > 0 { 8.0 * s } else { 0.0 })), ..default() }, ChildOf(list)));
+                }
+                NoteLine::Item(t) => {
+                    let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(8.0 * s), width: percent(100), ..default() }, ChildOf(list))).id();
+                    commands.spawn((theme.text("•", 15.0 * s, theme.gold, FontRole::Body), ChildOf(row)));
+                    commands.spawn((theme.text(t, 15.0 * s, theme.text, FontRole::Body), Node { flex_grow: 1.0, flex_shrink: 1.0, min_width: px(0), ..default() }, ChildOf(row)));
+                }
+                NoteLine::Text(t) => {
+                    commands.spawn((theme.text(t, 15.0 * s, theme.text, FontRole::Body), ChildOf(list)));
+                }
+            }
+        }
+    }
+    modal_buttons(commands, p, &[("Update", Act::UpdateNow, true), ("Later", Act::UpdateLater, false)], s);
 }
 
 /// A modal over the launcher: a dim scrim, one plain panel with a title, the body lines (the first
@@ -582,8 +652,130 @@ mod tests {
     fn flow_line_initialises() {
         let mut world = World::new();
         let mut sch = Schedule::default();
-        sch.add_systems((flow_line, btn_visuals, nav_visuals));
+        sch.add_systems((flow_line, btn_visuals, update_glow, nav_visuals));
         sch.initialize(&mut world).unwrap();
+    }
+
+    fn test_theme() -> UiTheme {
+        let mut w = World::new();
+        w.init_resource::<UiTheme>();
+        w.remove_resource::<UiTheme>().unwrap()
+    }
+
+    /// The main menu's column, in order: (act, kind, glows); `None` for text.
+    fn menu_rows(st: &LauncherState) -> Vec<Option<(Act, Btn, bool)>> {
+        let theme = test_theme();
+        let mut world = World::new();
+        let panel = world.spawn(Node::default()).id();
+        let mut q = bevy::ecs::world::CommandQueue::default();
+        main_menu(&mut Commands::new(&mut q, &world), panel, st, &theme, 1.0);
+        q.apply(&mut world);
+        let Some(col) = world.get::<Children>(panel).map(|c| c[0]) else { return vec![] };
+        let kids: Vec<Entity> = world.get::<Children>(col).unwrap().to_vec();
+        kids.into_iter().filter(|e| world.get::<Text>(*e).is_some() || world.get::<Act>(*e).is_some()).map(|e| world.get::<Act>(e).map(|a| (a.clone(), *world.get::<Btn>(e).unwrap(), world.get::<UpdateGlow>(e).is_some()))).collect()
+    }
+
+    fn labels(rows: &[Option<(Act, Btn, bool)>]) -> Vec<String> {
+        rows.iter().map(|r| r.as_ref().map_or("text".into(), |(a, _, g)| format!("{a:?}{}", if *g { "*" } else { "" }))).collect()
+    }
+
+    fn release(notes: &str) -> Option<super::super::update::Release> {
+        Some(super::super::update::Release { version: "1.0.5".into(), tag: "v1.0.5".into(), setup: None, notes: notes.into() })
+    }
+
+    /// Owner: "the update button ... should be near the play button and visible with a slight glow".
+    /// It follows PLAY directly (before Servers), glows, and is the menu's only update button.
+    #[test]
+    fn the_update_button_sits_under_play() {
+        let mut st = LauncherState::new(Screen::Main, super::super::Settings::default(), None);
+        assert_eq!(labels(&menu_rows(&st)), ["Play", "Tab(Servers)", "Tab(Character)", "Tab(Settings)", "Quit"]);
+        st.update.release = release("");
+        let rows = menu_rows(&st);
+        assert_eq!(labels(&rows), ["Play", "UpdateOpen*", "Tab(Servers)", "Tab(Character)", "Tab(Settings)", "Quit"]);
+        assert_eq!(rows[1].as_ref().unwrap().1, Btn::Normal);
+        // After a crash: the update first (PLAY's look), Play second.
+        st.update.after_crash = true;
+        let rows = menu_rows(&st);
+        assert_eq!(labels(&rows), ["UpdateOpen*", "Play", "Tab(Servers)", "Tab(Character)", "Tab(Settings)", "Quit"]);
+        assert_eq!(rows[0].as_ref().unwrap().1, Btn::Primary);
+        // Updating…: its place shows the line.
+        st.update.after_crash = false;
+        st.update.updating = true;
+        assert_eq!(labels(&menu_rows(&st)), ["Play", "text", "Tab(Servers)", "Tab(Character)", "Tab(Settings)", "Quit"]);
+        st.update.updating = false;
+        st.update.dismiss();
+        assert_eq!(labels(&menu_rows(&st)), ["Play", "Tab(Servers)", "Tab(Character)", "Tab(Settings)", "Quit"], "Later: gone for the session");
+    }
+
+    /// The glow breathes between its two alphas over GLOW_S and brightens on hover.
+    #[test]
+    fn the_glow_breathes() {
+        assert!((glow_alpha(0.0, false) - GLOW.0).abs() < 1e-4);
+        assert!((glow_alpha(GLOW_S / 2.0, false) - GLOW.1).abs() < 1e-4);
+        assert!((glow_alpha(GLOW_S, false) - GLOW.0).abs() < 1e-4);
+        assert!((0.0..=1.0).contains(&GLOW.0) && GLOW.0 < GLOW.1 && GLOW.1 < GLOW_HOT);
+        assert_eq!(glow_alpha(0.3, true), GLOW_HOT);
+    }
+
+    /// Pressing the update button opens its popup and starts nothing; Esc closes it (still offered);
+    /// Later dismisses; the popup's Update starts the update (against a closed local port: never the
+    /// release host).
+    #[test]
+    fn the_update_asks_first() {
+        let mut st = LauncherState::new(Screen::Main, super::super::Settings::default(), None);
+        st.update.release = release("### Fixed\n\n- [fixes] One thing.");
+        super::super::ui::run(&Act::UpdateOpen, &mut st);
+        assert!(st.update.asking() && !st.update.updating && st.job.is_none() && st.request.is_none(), "nothing started");
+        assert!(menu_rows(&st).is_empty(), "the menu waits under the popup");
+        // The popup: title, the notes, Update / Later.
+        let theme = test_theme();
+        let mut world = World::new();
+        let mut q = bevy::ecs::world::CommandQueue::default();
+        update_modal(&mut Commands::new(&mut q, &world), &theme, st.update.release.as_ref().unwrap(), 0.0, 1.0);
+        q.apply(&mut world);
+        let texts: Vec<String> = world.query::<&Text>().iter(&world).map(|t| t.0.clone()).collect();
+        for want in ["OpenHL 1.0.5", "Fixed", "•", "One thing."] {
+            assert!(texts.iter().any(|t| t == want), "{want:?} in {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t.contains('#') || t.contains('[')), "{texts:?}");
+        assert_eq!(world.query::<&super::super::shell::ScrollList>().iter(&world).count(), 1, "long notes scroll");
+        // (HL's buttons: slots materialised later.)
+        let slots: Vec<(String, bool)> = world.query::<&super::super::menu_button::MenuButtonSlot>().iter(&world).map(|b| (b.label.clone(), b.primary)).collect();
+        assert_eq!(slots, [("Update".to_owned(), true), ("Later".to_owned(), false)]);
+        // No notes: the title and the buttons only.
+        let mut world = World::new();
+        let mut q = bevy::ecs::world::CommandQueue::default();
+        update_modal(&mut Commands::new(&mut q, &world), &theme, release("").as_ref().unwrap(), 0.0, 1.0);
+        q.apply(&mut world);
+        assert_eq!(world.query::<&super::super::shell::ScrollList>().iter(&world).count(), 0);
+        // Esc: closed, still offered.
+        let mut w = World::new();
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::Escape);
+        w.insert_resource(keys);
+        w.insert_resource(st);
+        bevy::ecs::system::RunSystemOnce::run_system_once(&mut w, super::super::ui::escape_back).unwrap();
+        let mut st = w.remove_resource::<LauncherState>().unwrap();
+        assert!(!st.update.asking() && st.update.line().is_some() && st.screen == Screen::Main);
+        // Later.
+        super::super::ui::run(&Act::UpdateOpen, &mut st);
+        super::super::ui::run(&Act::UpdateLater, &mut st);
+        assert!(!st.update.asking() && st.update.line().is_none() && !st.update.updating);
+        // Update: the release's setup, downloaded (from a closed local port) in the background.
+        if super::super::flow::setup_exe().is_some() {
+            return;
+        }
+        let _g = crate::net::account::PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // SAFETY: test-only env under PIN_ENV_LOCK.
+        unsafe { std::env::set_var("OPENHL_RELEASE_URL", format!("http://127.0.0.1:{port}/releases")) };
+        let mut st = LauncherState::new(Screen::Main, super::super::Settings::default(), None);
+        st.update.release = release("");
+        st.update.release.as_mut().unwrap().setup = Some(super::super::update::Asset { name: "OpenHL-Setup.exe".into(), size: 5, sha256: "ab".repeat(32) });
+        super::super::ui::run(&Act::UpdateOpen, &mut st);
+        super::super::ui::run(&Act::UpdateNow, &mut st);
+        unsafe { std::env::remove_var("OPENHL_RELEASE_URL") };
+        assert!(st.update.updating && st.job.is_some() && !st.update.asking());
     }
 
     /// F4: nothing typed or remembered for one server is offered on another server's form.

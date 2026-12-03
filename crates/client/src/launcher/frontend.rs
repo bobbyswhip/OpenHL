@@ -234,7 +234,7 @@ impl Plugin for FrontEndPlugin {
             .add_systems(Update, (menu_budget.before(TierSystems), menu_frames, cursor_policy))
             .add_systems(
                 Update,
-                (ui::link_handoff, ui::poll_jobs, super::shell::tick, ui::escape_back, ui::keyboard, ui::clicks, ui::scroll_list, ui::hl_watch, ui::redraw, super::menu::flow_line, super::menu::btn_visuals, super::menu::nav_visuals, super::shell::row_visuals, super::shell::reveal)
+                (ui::link_handoff, ui::poll_jobs, super::shell::tick, ui::escape_back, ui::keyboard, ui::clicks, ui::scroll_list, ui::hl_watch, ui::redraw, super::menu::flow_line, super::menu::btn_visuals, super::menu::update_glow, super::menu::nav_visuals, super::shell::row_visuals, super::shell::reveal)
                     .chain()
                     .after(launcher_root)
                     .before(handle_requests)
@@ -2475,7 +2475,7 @@ fn tour_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, f
 }
 
 /// The `--launcher-test sheet` stops: (shot name, settle s).
-const SHEET: [(&str, f32); 29] = [
+const SHEET: [(&str, f32); 30] = [
     ("account-create", 3.0),
     ("account-create-typed", 1.5),
     ("account-waking", 1.5),
@@ -2486,6 +2486,8 @@ const SHEET: [(&str, f32); 29] = [
     ("main-update", 1.5),
     // 1.0.4: the same after a session that ended badly: the update before Play.
     ("main-update-after-crash", 1.5),
+    // The update button's popup: the release's notes, Update / Later.
+    ("main-update-notes", 1.5),
     ("main-finding", 1.0),
     ("main-waking", 1.5),
     ("main-connecting", 1.0),
@@ -2559,12 +2561,18 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
         "main" => ls.screen = Screen::Main,
         "main-update" => {
             ls.screen = Screen::Main;
-            ls.update.release = Some(super::update::Release { version: "1.0.2".into(), tag: "v1.0.2".into(), setup: None });
+            ls.update.release = Some(super::update::Release { version: "1.0.2".into(), tag: "v1.0.2".into(), setup: None, notes: String::new() });
         }
         "main-update-after-crash" => {
             ls.screen = Screen::Main;
-            ls.update.release = Some(super::update::Release { version: "1.0.4".into(), tag: "v1.0.4".into(), setup: None });
+            ls.update.release = Some(super::update::Release { version: "1.0.4".into(), tag: "v1.0.4".into(), setup: None, notes: String::new() });
             ls.update.after_crash = true;
+        }
+        "main-update-notes" => {
+            ls.screen = Screen::Main;
+            let notes = "### Added\n\n- [installer] A version that crashes can fix itself: OpenHL looks for a newer version every time it starts and offers it on the main menu.\n\n### Fixed\n\n- [fixes] The website's **Show my characters** opens OpenHL by itself, and the page updates once you confirm in the game.\n- [performance] PCs with 16 GB of RAM no longer close the game while it loads.";
+            ls.update.release = Some(super::update::Release { version: "1.0.2".into(), tag: "v1.0.2".into(), setup: None, notes: notes.into() });
+            ls.update.popup = true;
         }
         "main-finding" => ls.flow.machine.force(now, Phase::Finding, None),
         "main-waking" => ls.flow.machine.force(now, Phase::Waking { name: realm }, Some(134.0)),
@@ -3062,9 +3070,12 @@ mod tests {
         assert!(!ls.update.first());
         sheet_apply(at("main-update-after-crash"), &mut ls);
         assert_eq!((ls.screen, ls.update.line().as_deref(), ls.update.first()), (Screen::Main, Some("Update to 1.0.4"), true));
+        assert!(!ls.update.asking());
+        sheet_apply(at("main-update-notes"), &mut ls);
+        assert!(ls.update.asking() && !super::super::update::note_lines(&ls.update.release.as_ref().unwrap().notes).is_empty());
         sheet_apply(at("main"), &mut ls);
         assert_eq!(ls.update.line(), None, "the next stop starts without it");
-        assert!(!ls.update.after_crash);
+        assert!(!ls.update.after_crash && !ls.update.popup);
     }
 
     /// Startup safety: the systems added or changed for the menus' bar, the post-Play loading

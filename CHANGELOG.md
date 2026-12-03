@@ -8,6 +8,18 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.5] - 2026-12-03
+
+### Changed
+
+- [installer] The update button sits right under Play with a soft glow, and pressing it shows what is new in that version before you confirm.
+- [security] Signing in to the game from a browser that is already signed in on openhl.app needs no second click, and a browser that signed in with email, Google or X signs in again by itself when its session has ended.
+- [security] Accounts are deleted on request (email openhl@agentmail.to): the Delete account buttons are gone from the launcher and the website, so nobody loses their progress by accident. Settings > Account shows the account, its page on openhl.app and Sign out.
+
+### Fixed
+
+- [fixes] Play on the official realm no longer asks for a username and password after you signed in through the browser: the realm now takes your OpenHL sign-in. A name that already had an account on the realm asks for that account's old password once, to claim its characters.
+
 ## [1.0.4] - 2026-12-03
 
 ### Added

@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 const USAGE: &str = "usage: OpenHL-Setup.exe [--update] [--uninstall] [--quiet] [--source <url>] [--dir <folder>]
                         [--no-launch] [--no-shortcuts] [--start-menu <folder>] [--desktop <folder>] [--reg-key <HKCU subkey>]
                         [--classes-key <HKCU subkey>]
-       OpenHL-Setup.exe --pack <bundle folder> --out <folder> [--setup <exe>]
+       OpenHL-Setup.exe --pack <bundle folder> --out <folder> [--setup <exe>] [--notes <file.md>]
 See docs/design/release-layout.md.";
 
 #[derive(Default)]
@@ -41,6 +41,7 @@ struct Args {
     pack: Option<PathBuf>,
     out: Option<PathBuf>,
     setup: Option<PathBuf>,
+    notes: Option<PathBuf>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
@@ -62,6 +63,7 @@ fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
             "--pack" => a.pack = Some(value()?.into()),
             "--out" => a.out = Some(value()?.into()),
             "--setup" => a.setup = Some(value()?.into()),
+            "--notes" => a.notes = Some(value()?.into()),
             _ => bail!("unknown argument {arg}"),
         }
     }
@@ -118,7 +120,7 @@ fn main() {
             eprintln!("--pack needs --out\n{USAGE}");
             std::process::exit(2);
         };
-        match pack::pack(bundle, out, args.setup.as_deref()) {
+        match pack::pack(bundle, out, args.setup.as_deref(), args.notes.as_deref()) {
             Ok(m) => println!("release {} ({} files, archive {} bytes) written to {}", m.version, m.files.len(), m.archive.size, out.display()),
             Err(e) => {
                 eprintln!("pack failed: {e:#}");

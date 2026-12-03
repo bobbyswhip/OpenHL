@@ -52,7 +52,13 @@ pub struct Manifest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<Archive>,
     pub files: Vec<FileEntry>,
+    /// The release's CHANGELOG.md section (Markdown, [`MAX_NOTES`]); the game's update popup shows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
+
+/// Largest release notes written (bytes; whole lines).
+pub const MAX_NOTES: usize = 8 << 10;
 
 /// A downloadable asset: name, size, SHA-256.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -234,6 +240,7 @@ pub mod tests {
                 FileEntry { path: "openhl.exe".into(), size: 3, sha256: h("exe") },
                 FileEntry { path: "assets/a.ron".into(), size: 1, sha256: h("a") },
             ],
+            notes: String::new(),
         }
     }
 

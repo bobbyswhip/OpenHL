@@ -569,6 +569,7 @@ pub mod tests {
             archive: Archive { name: name.clone(), size: zipped.len() as u64, sha256: sha256_reader(zipped.as_slice()).unwrap().0 },
             setup: None,
             files: files.iter().map(|(p, c)| FileEntry { path: (*p).into(), size: c.len() as u64, sha256: sha256_reader(c.as_bytes()).unwrap().0 }).collect(),
+            notes: String::new(),
         };
         let s = Source::new(BASE).unwrap();
         let mut f = mem.files.lock().unwrap();

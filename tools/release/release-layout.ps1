@@ -6,8 +6,9 @@
 .DESCRIPTION
   1. builds OpenHL-Setup.exe (`cargo build --release --locked -p installer`, target\agents), unless
      -Setup names an exe or -SkipBuild;
-  2. runs `OpenHL-Setup.exe --pack <Bundle> --out <Out>`, which checks every staged file and the
-     player zip against the bundle's manifest.json and writes, flat:
+  2. runs `OpenHL-Setup.exe --pack <Bundle> --out <Out> --notes <CHANGELOG.md's section for the
+     version>`, which checks every staged file and the player zip against the bundle's
+     manifest.json and writes, flat:
        OpenHL-windows-x64.json, OpenHL-<version>-windows-x64-player.zip,
        OpenHL-<version>-windows-x64-server.zip, OpenHL-Setup.exe, SHA256SUMS.txt
   Upload those files to the GitHub release tagged v<version> (or copy them to
@@ -58,8 +59,26 @@ if (-not $Setup) {
 }
 if (-not (Test-Path $Setup)) { throw "missing $Setup" }
 
+# The manifest's `notes`: CHANGELOG.md's `## [<version>]` section, without its heading (UTF-8 both ways).
+$version = (ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path $Bundle 'manifest.json')))).version
+$changelog = [IO.File]::ReadAllText((Join-Path $Repo 'CHANGELOG.md'), [Text.Encoding]::UTF8)
+$m = [regex]::Match($changelog, '(?ms)^## \[' + [regex]::Escape($version) + '\][^\n]*\n(.*?)(?=^## \[|\z)')
+$notesArgs = @()
+$notesFile = $null
+if ($m.Success -and $m.Groups[1].Value.Trim()) {
+    $notesFile = Join-Path ([IO.Path]::GetTempPath()) ("openhl-notes-{0}.md" -f [guid]::NewGuid())
+    [IO.File]::WriteAllText($notesFile, $m.Groups[1].Value, (New-Object Text.UTF8Encoding $false))
+    $notesArgs = @('--notes', $notesFile)
+} else {
+    Say "CHANGELOG.md has no [$version] section: no release notes"
+}
+
 Say "packing $Bundle -> $Out"
 # Piped: OpenHL-Setup.exe is a windowed exe, which PowerShell would not wait for otherwise.
-& $Setup --pack $Bundle --out $Out --setup $Setup | ForEach-Object { Say $_ }
-if ($LASTEXITCODE -ne 0) { throw "OpenHL-Setup --pack failed (exit $LASTEXITCODE)" }
+try {
+    & $Setup --pack $Bundle --out $Out --setup $Setup @notesArgs | ForEach-Object { Say $_ }
+    if ($LASTEXITCODE -ne 0) { throw "OpenHL-Setup --pack failed (exit $LASTEXITCODE)" }
+} finally {
+    if ($notesFile) { Remove-Item -LiteralPath $notesFile -ErrorAction SilentlyContinue }
+}
 Get-ChildItem -LiteralPath $Out | ForEach-Object { Say ("  {0,-48} {1,12:N0} bytes" -f $_.Name, $_.Length) }

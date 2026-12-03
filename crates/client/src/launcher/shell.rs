@@ -1270,11 +1270,19 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
 }
 
 /// Settings > Account for the OpenHL account: its name; the email (Add email, then the emailed code and
-/// Verify); the current password (it confirms a new password, an email and Delete account) and a new one.
+/// Verify); the current password (it confirms a new password and an email) and a new one. With browser
+/// sign-in the account has no password here: its name, its page on openhl.app, Sign out.
 fn openhl_account(commands: &mut Commands, body: Entity, st: &LauncherState, theme: &UiTheme, name: &str, rw: f32, s: f32) {
     let fw = rw.min(400.0 * s);
     let busy = st.job.is_some();
     vrow(commands, body, theme, "Account", name.to_owned(), None, rw, s);
+    if st.browser_login {
+        let r = rowbox(commands, body, 8.0 * s);
+        commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), column_gap: px(8.0 * s), flex_wrap: FlexWrap::Wrap, ..default() });
+        button(commands, r, theme, "Account page", Act::OpenHlPage, false, s);
+        button(commands, r, theme, "Sign out", Act::OpenHlSignOut, false, s);
+        return;
+    }
     let gap = |commands: &mut Commands| {
         commands.spawn((Node { height: px(10.0 * s), ..default() }, ChildOf(body)));
     };
@@ -1295,7 +1303,6 @@ fn openhl_account(commands: &mut Commands, body: Entity, st: &LauncherState, the
     button(commands, r, theme, if busy { wait } else { "Change password" }, Act::ChangePassword, false, s);
     button(commands, r, theme, if st.email_pending { "Verify" } else { "Add email" }, Act::OpenHlEmail, false, s);
     button(commands, r, theme, "Sign out", Act::OpenHlSignOut, false, s);
-    button(commands, r, theme, if st.confirm_delete_account { "Really delete" } else { "Delete account" }, Act::OpenHlDelete, false, s);
 }
 
 // ---------------------------------------------------------------------------

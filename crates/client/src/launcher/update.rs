@@ -1,7 +1,8 @@
 //! "Update available": the launcher checks the release the installer would install
 //! (`<source>/latest/download/OpenHL-windows-x64.json`, the same manifest `OpenHL-Setup.exe` reads)
 //! on a background thread at every start, then every [`CHECK_EVERY_S`] while OpenHL stays open,
-//! and the main menu offers a NEWER version with one button (docs/design/release-layout.md). The
+//! and the main menu offers a NEWER version with one glowing button under Play; it opens the
+//! release's notes with Update / Later (docs/design/release-layout.md). The
 //! last answer (`<home>/update-check.json`) stands in when the host can't be reached, and answers
 //! relaunches within [`FRESH_S`].
 //!
@@ -11,7 +12,7 @@
 //! launcher loads anything ([`before_menu`]) and a plain Yes / No box offers the update. A crash's
 //! own message box offers a newer version this PC already heard of ([`known_newer`]).
 //!
-//! One click is the approval: [`route`] picks how. `OpenHL-Setup.exe` beside the game runs with
+//! The popup's Update is the approval: [`route`] picks how. `OpenHL-Setup.exe` beside the game runs with
 //! `--update` (it waits for the launcher to close, updates, starts the game again), exactly as the
 //! out-of-date server's "Update OpenHL". Without it (a zip install) the release's own setup is
 //! downloaded and checked against the manifest's SHA-256, then run with `--update --dir <this
@@ -144,6 +145,79 @@ pub struct Release {
     /// The release's `OpenHL-Setup.exe` (name, size, SHA-256), if the manifest lists it.
     #[serde(default)]
     pub setup: Option<Asset>,
+    /// The release's CHANGELOG.md section (Markdown, cleaned: [`clean_notes`]); empty in older manifests.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+}
+
+/// The release notes kept: at most this many characters and lines.
+const NOTES_MAX: usize = 8 << 10;
+const NOTES_LINES: usize = 200;
+
+/// Release notes from the network: hidden characters dropped, each line's whitespace collapsed,
+/// bounded ([`NOTES_MAX`], [`NOTES_LINES`]).
+pub fn clean_notes(s: &str) -> String {
+    shared::untrusted::display_block(s, NOTES_MAX, NOTES_LINES)
+}
+
+/// One line of the update popup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoteLine {
+    Head(String),
+    Item(String),
+    Text(String),
+}
+
+/// The release notes as the popup draws them: `### X` a header, `- x` a bullet, other text as is;
+/// links keep their text, emphasis and code marks and an entry's leading `[topic]` tag are dropped.
+pub fn note_lines(notes: &str) -> Vec<NoteLine> {
+    notes
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim();
+            if let Some(h) = l.strip_prefix('#') {
+                let h = inline(h.trim_start_matches('#'));
+                return (!h.is_empty()).then_some(NoteLine::Head(h));
+            }
+            if let Some(i) = l.strip_prefix(['-', '*', '+']).filter(|r| r.is_empty() || r.starts_with(' ')) {
+                let i = i.trim_start();
+                let i = match i.strip_prefix('[').and_then(|r| r.split_once(']')) {
+                    Some((tag, rest)) if !rest.starts_with('(') && !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') => rest,
+                    _ => i,
+                };
+                let i = inline(i);
+                return (!i.is_empty()).then_some(NoteLine::Item(i));
+            }
+            // (A rule, `---` / `===`, is no text.)
+            let t = inline(l);
+            (!t.chars().all(|c| matches!(c, '-' | '='))).then_some(NoteLine::Text(t))
+        })
+        .collect()
+}
+
+/// Inline Markdown to plain text: `[text](url)` / `![alt](url)` to their text, `*`, `__` and `` ` `` dropped.
+fn inline(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('[') {
+        let (before, after) = rest.split_at(i);
+        out.push_str(before.strip_suffix('!').unwrap_or(before));
+        match after[1..].split_once("](").and_then(|(text, tail)| tail.split_once(')').map(|(_, t)| (text, t))) {
+            Some((text, tail)) if !text.contains('[') => {
+                out.push_str(text);
+                rest = tail;
+            }
+            _ => {
+                if before.ends_with('!') {
+                    out.push('!');
+                }
+                out.push('[');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out.replace("__", "").chars().filter(|c| !matches!(c, '*' | '`')).collect::<String>().trim().to_owned()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,11 +228,13 @@ pub struct Asset {
 }
 
 impl Release {
-    /// From the manifest's JSON (only these fields; the installer checks the rest).
+    /// From the manifest's JSON (only these fields; the installer checks the rest). The notes are
+    /// cleaned, never a reason to refuse.
     pub fn from_manifest(bytes: &[u8]) -> Option<Release> {
-        let r: Release = serde_json::from_slice(bytes).ok()?;
+        let mut r: Release = serde_json::from_slice(bytes).ok()?;
         let safe_name = |n: &str| !n.is_empty() && n.len() <= 100 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
         let ok = Version::parse(&r.version).is_some() && safe_name(&r.tag) && r.setup.as_ref().is_none_or(|s| safe_name(&s.name) && s.sha256.len() == 64 && s.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
+        r.notes = clean_notes(&r.notes);
         ok.then_some(r)
     }
 }
@@ -180,7 +256,11 @@ impl CheckState {
     }
 
     pub fn load(home: &Path) -> CheckState {
-        std::fs::read(Self::path(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut st: CheckState = std::fs::read(Self::path(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if let Some(r) = &mut st.latest {
+            r.notes = clean_notes(&r.notes);
+        }
+        st
     }
 
     pub fn save(&self, home: &Path) {
@@ -339,6 +419,8 @@ pub struct Notice {
     pub updating: bool,
     /// The last session ended badly (`release::session`): the update is the menu's first button.
     pub after_crash: bool,
+    /// The update button was pressed: its popup (the release notes, Update / Later) is up.
+    pub popup: bool,
 }
 
 impl Notice {
@@ -352,9 +434,15 @@ impl Notice {
         self.release.as_ref().filter(|_| !self.dismissed).map(|r| if self.updating { "Updating…".to_owned() } else { format!("Update to {}", r.version) })
     }
 
+    /// The popup is up (a release to show, not dismissed, not already updating).
+    pub fn asking(&self) -> bool {
+        self.popup && !self.updating && self.line().is_some()
+    }
+
     /// "Later": hidden for this session.
     pub fn dismiss(&mut self) {
         self.dismissed = true;
+        self.popup = false;
     }
 }
 
@@ -448,6 +536,48 @@ mod tests {
         assert!(Release::from_manifest(&serde_json::to_vec(&bad).unwrap()).is_none(), "a tag goes into a URL");
     }
 
+    /// `notes` is optional; from the network it is cleaned and bounded, never a reason to refuse.
+    #[test]
+    fn manifest_notes() {
+        assert_eq!(Release::from_manifest(&manifest("1.2.0", true)).unwrap().notes, "", "an older manifest");
+        let mut m: serde_json::Value = serde_json::from_slice(&manifest("1.2.0", true)).unwrap();
+        m["notes"] = "### Added\n\n- One\u{202e}\u{1b}[31m thing\r\n".into();
+        let r = Release::from_manifest(&serde_json::to_vec(&m).unwrap()).unwrap();
+        assert_eq!(r.notes, "### Added\n\n- One[31m thing");
+        m["notes"] = format!("{}\n", "- x\n".repeat(5000) + &"y".repeat(100_000)).into();
+        let r = Release::from_manifest(&serde_json::to_vec(&m).unwrap()).unwrap();
+        assert!(r.notes.chars().count() <= NOTES_MAX && r.notes.lines().count() <= NOTES_LINES, "bounded");
+        m["notes"] = 5.into();
+        assert!(Release::from_manifest(&serde_json::to_vec(&m).unwrap()).is_none(), "a manifest that isn't one");
+        // Kept in update-check.json; the old file (no notes) still loads.
+        let home = scratch_home("notes");
+        std::fs::write(home.join(STATE_FILE), br#"{"checked_at":1,"latest":{"version":"1.2.0","tag":"v1.2.0","notes":"a\u0007b"}}"#).unwrap();
+        assert_eq!(CheckState::load(&home).latest.unwrap().notes, "ab");
+        std::fs::write(home.join(STATE_FILE), br#"{"checked_at":1,"latest":{"version":"1.2.0","tag":"v1.2.0","setup":null}}"#).unwrap();
+        assert_eq!(CheckState::load(&home).latest.unwrap().notes, "");
+        let _ = std::fs::remove_file(home.join(STATE_FILE));
+        let _ = std::fs::remove_dir(&home);
+    }
+
+    #[test]
+    fn notes_to_lines() {
+        use NoteLine::*;
+        let md = "### Added\n\n- [security] Sign in with a **wallet**: see [the guide](https://x.example/a) and `docs/login.md`.\n* [Link](https://y) first\n  continued __text__\n#\n- \n![img](p.png) after";
+        assert_eq!(
+            note_lines(md),
+            vec![
+                Head("Added".into()),
+                Item("Sign in with a wallet: see the guide and docs/login.md.".into()),
+                Item("Link first".into()),
+                Text("continued text".into()),
+                Text("img after".into()),
+            ]
+        );
+        assert_eq!(note_lines("- [a] [b"), vec![Item("[b".into())]);
+        assert_eq!(note_lines("a [b] c"), vec![Text("a [b] c".into())], "a tag only leads an entry");
+        assert!(note_lines("").is_empty() && note_lines("---\n***\n- ").is_empty(), "rules and empty items");
+    }
+
     fn scratch_home(tag: &str) -> PathBuf {
         let home = std::env::temp_dir().join(format!("openhl-update-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
@@ -524,9 +654,14 @@ mod tests {
         n.updating = true;
         assert!(!n.first(), "Updating…: Play is first again");
         n.updating = false;
+        n.popup = true;
+        assert!(n.asking());
+        n.updating = true;
+        assert!(!n.asking(), "Updating…: no popup");
+        n.updating = false;
         n.dismiss();
         assert_eq!(n.line(), None, "dismissed for this session");
-        assert!(!n.first());
+        assert!(!n.first() && !n.asking() && !n.popup);
         assert!(!Notice { after_crash: true, ..Default::default() }.first(), "nothing newer: nothing new");
     }
 

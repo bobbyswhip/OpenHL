@@ -336,11 +336,10 @@ pub(super) struct LauncherState {
     pub game_root: Option<PathBuf>,
     pub restart_needed: bool,
     /// The OpenHL account: the email typed (Create account, Settings), Settings' emailed code, whether one is
-    /// waiting, Delete account pressed once.
+    /// waiting.
     pub email_typed: String,
     pub code_typed: String,
     pub email_pending: bool,
-    pub confirm_delete_account: bool,
     /// What continues after the OpenHL sign-in (or a claim).
     pub resume: Option<Resume>,
     /// The form PLAY's next "needs an account" opens.
@@ -424,7 +423,6 @@ impl LauncherState {
             email_typed: String::new(),
             code_typed: String::new(),
             email_pending: false,
-            confirm_delete_account: false,
             resume: None,
             need: Need::Local,
             claim_name: String::new(),
@@ -1529,9 +1527,11 @@ pub(super) enum Act {
     ToggleMute,
     ToggleSubtitles,
     ErrorReportsCycle,
-    /// "Update" on the main menu's notice (one click = approval).
+    /// The main menu's "Update to X": opens its popup (the release notes).
+    UpdateOpen,
+    /// The popup's "Update" (the approval).
     UpdateNow,
-    /// "Later": the notice is hidden for this session.
+    /// The popup's "Later": the notice is hidden for this session.
     UpdateLater,
     ToggleVsync,
     FpsCycle,
@@ -1563,13 +1563,14 @@ pub(super) enum Act {
     BrowseGameFolder,
     Relaunch,
     // The OpenHL account (`net::openhl`): the email fields, Send code (Forgot password), Settings' Add email /
-    // Verify, Sign out and Delete account.
+    // Verify, Sign out and the account's page.
     FocusEmail,
     FocusEmailCode,
     SendRecoveryCode,
     OpenHlEmail,
     OpenHlSignOut,
-    OpenHlDelete,
+    /// The account's page on openhl.app (its wallets live there).
+    OpenHlPage,
 }
 
 pub(super) fn clicks(buttons: Query<(&Interaction, &Act), Changed<Interaction>>, mut state: ResMut<LauncherState>) {
@@ -1694,29 +1695,8 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 state.characters.clear();
             }
             state.email_pending = false;
-            state.confirm_delete_account = false;
         }
-        Act::OpenHlDelete => {
-            let Some(central) = crate::net::openhl::current() else { return };
-            if state.job.is_some() {
-                return;
-            }
-            if state.old_password.is_empty() {
-                state.status = "Enter your current password to delete the account.".into();
-                state.focus = Focus::OldPassword;
-            } else if !state.confirm_delete_account {
-                state.confirm_delete_account = true;
-                state.status = "Press Delete account again to delete it for good.".into();
-            } else {
-                state.confirm_delete_account = false;
-                let password = std::mem::take(&mut state.old_password);
-                state.focus = Focus::None;
-                state.start_job("Deleting…", move || match central.delete(&password) {
-                    Ok(()) => JobDone::OpenHlDone("Your OpenHL account was deleted.".into()),
-                    Err(e) => JobDone::service(e),
-                });
-            }
-        }
+        Act::OpenHlPage => open_url(&format!("{}/account/", crate::net::openhl::site_url())),
         Act::UseDevLogin | Act::UseAccountLogin => {
             state.account_mode = matches!(act, Act::UseAccountLogin);
             state.settings.account_login = state.account_mode;
@@ -1974,7 +1954,11 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
             state.request = Some(Request::Play);
         }
         Act::Quit => state.request = Some(Request::Quit),
-        Act::UpdateNow => start_update(state),
+        Act::UpdateOpen => state.update.popup = true,
+        Act::UpdateNow => {
+            state.update.popup = false;
+            start_update(state);
+        }
         Act::UpdateLater => {
             state.update.dismiss();
             state.dirty = true;
@@ -2625,6 +2609,12 @@ pub(super) fn escape_back(keys: Res<ButtonInput<KeyCode>>, mut state: ResMut<Lau
         state.dirty = true;
         return;
     }
+    // The update's popup closes; the update stays offered.
+    if state.update.popup {
+        state.update.popup = false;
+        state.dirty = true;
+        return;
+    }
     if state.v3 {
         // RC83: Esc is Back on every sub-screen (the account screen too); on the main menu it
         // closes a failure PLAY left up.
@@ -3037,6 +3027,9 @@ pub(super) fn redraw(
         Screen::Main => {
             super::menu::main_menu(&mut commands, panel, &state, &theme, s);
             account_modals(&mut commands, &state, &theme, top, s);
+            if let Some(r) = state.update.release.as_ref().filter(|_| state.update.asking() && state.recovery_shown.is_none() && state.server_confirm.is_none()) {
+                super::menu::update_modal(&mut commands, &theme, r, top, s);
+            }
         }
         Screen::Login if state.v3 => {
             super::menu::account(&mut commands, panel, &state, &theme, s);
