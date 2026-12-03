@@ -555,13 +555,28 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
   fluff or Mooncalf fur, Year 3; Professor Hecat: Troll Mucus, Year 3). Item census (`sim_census::no_new_dead_ends`):
   the Diricawl, Graphorn, Hippogriff, Niffler and Giant Purple Toad by-products kept beasts grow at launch had no use
   but the Loom's house project (one term in four), so five Year 3 requests take them (Professor Howin: Diricawl or
-  Hippogriff; Professor Sharp: Graphorn; Professor Ronen: Niffler; Nurse Blainey: toad). At most `quests.daily_requests` (1) of the 3
+  Hippogriff; Professor Sharp: Graphorn; Professor Ronen: Niffler; Nurse Blainey: toad). By-product pass: outside the Loom
+  only the night smuggler took a keeper's shed hair, so Professor Howin asks for 1 Unicorn hair (Year 4) and 1 Thestral
+  hair (Year 5), the years the books teach those beasts. At most `quests.daily_requests` (1) of the 3
   dailies is a request, so two always need nothing in the bag. `/deliver` in the room (or within `quests.request_m`
   of HL's point) hands them in, partial hand-ins welcome, whether the member of staff is there or not. The goods are
   destroyed (audit kind `request`). No new gold: each pays a generic daily's Galleons (20-25 g hand-written, scaled
   by `quests.repeat_gold_scale`) under the same once-per-account-per-day rule; their average is at or below the
   generic dailies' at every Year and the best day's three tasks pay what they did
   (`requests::tests::requests_add_no_gold`).
+- **The standing order** (by-product pass, `quests/requests.rs` `STANDING`). Kept beasts grow by-products every cycle,
+  but the Loom's kits are finished once and a request asks for 1-2 units a day, so almost all of a keeper's growth went
+  to the shops' capped buy-back, the fence and the smuggler. "Lining the Pens" is a weekly task every Year 3+ student
+  has, outside the drawn pools (`Catalog::standing`): bring `quests.standing_units` (100) of any mix of
+  `quests.standing_items` (every kept beast's by-product, shed hair too) to the Beasts classroom with `/deliver`, partial
+  hand-ins welcome, for `quests.standing_hp` (15) house points. It pays no Galleons, so no gold check moves; a student
+  with no beasts buys the units from a keeper (gold changes hands, the Exchange takes its tax). Goods handed to one task
+  count for it alone (`Book::apply_to`), and a day's request at the same room is served first. Measured
+  (`economy::sim_byproducts`, one keeper of 4 licence-free beasts in 10 students, a 4-hour session, the Loom aside):
+  kept beasts grow 2.62 by-products an active player-hour; the castle requests and the board took 0.22 (8 %), and with
+  the standing order the world takes 2.79 (106 %). Task Galleons a student-day, hand-written: 56.02 before the two hair
+  requests, 55.89 after. Launch world at 20 players: 62.7 g a player-hour before and after (the gold sims don't model
+  hand-ins; the standing order pays none and the requests pay the generic dailies' rate).
 
 ### 7.3 Events that move markets
 

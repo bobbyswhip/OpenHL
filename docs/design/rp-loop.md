@@ -165,8 +165,10 @@ played before this pass get their progress (and any tiers they had already earne
   plain-task translations are used.
 - NPC quest givers: givers are named in the journal; there's no dialogue to accept from an NPC yet
   (accept from the journal).
-- Gear upgrade, breeding, Ancient Magic hotspot, landing platform and Hogwarts Secrets challenges wait
-  for those systems.
+- Breeding, landing platform and Hogwarts Secrets challenges wait for those systems. Gear upgrades work: the
+  Enchanted Loom stands at Gladrags Wizardwear while the Room of Requirement is closed (`economy/loom.rs`), but HL's
+  `FGC_Increase_Gear_Stats` stays locked until the Room opens. Ancient Magic hotspots are built behind
+  `hotspots.enabled` (off by default, `quests/hotspots.rs`).
 - The WIT 0.2 event batch, then moving `quests` into a first-party `openhl-quests` plugin.
 
 ## 11. Verification (2026-10-20)

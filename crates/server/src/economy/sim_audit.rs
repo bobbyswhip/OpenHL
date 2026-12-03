@@ -1102,12 +1102,18 @@ fn orders() -> Vec<(String, String)> {
     orders
 }
 
-/// Every item the launch world asks players for outside a recipe: [`orders`], the house projects, the castle requests
-/// and the beast feed (the census checks each has a source).
+/// By-product pass: what the Beasts classroom's standing order takes (none while it is off).
+pub(super) fn standing_items() -> Vec<String> {
+    if crate::quests::tuning::STANDING_UNITS.get() == 0 { vec![] } else { crate::quests::tuning::STANDING_ITEMS.get() }
+}
+
+/// Every item the launch world asks players for outside a recipe: [`orders`], the house projects, the castle requests,
+/// the standing order and the beast feed (the census checks each has a source).
 pub(super) fn demanded() -> BTreeSet<String> {
     let mut d: BTreeSet<String> = orders().into_iter().map(|o| o.1).collect();
     d.extend(crate::school::house::parse_projects(&crate::school::house::PROJECTS.get()).into_iter().flat_map(|p| p.needs.into_iter().map(|n| n.0)));
     d.extend(crate::quests::requests::REQUESTS.iter().map(|r| r.item.to_owned()));
+    d.extend(standing_items());
     d.extend(crate::vivarium::FEED_ITEMS.get());
     d
 }
@@ -1131,6 +1137,9 @@ pub(super) fn uses(w: &World, item: &str) -> Vec<String> {
     v.extend(vendors.into_iter().map(|vendor| format!("order {vendor}")));
     for r in crate::quests::requests::REQUESTS.iter().filter(|r| r.item == item) {
         v.push(format!("request {}", r.id));
+    }
+    if standing_items().iter().any(|i| i == item) {
+        v.push(format!("standing order {}", crate::quests::requests::STANDING));
     }
     if crate::vivarium::FEED_ITEMS.get().iter().any(|f| f == item) {
         v.push("beast feed".into());

@@ -8,8 +8,12 @@
 //!   the member of staff is there, so nobody is stranded by a timetable. Partial hand-ins count.
 //! - The goods are destroyed (audit kind [`KIND`]). The task pays a generic daily's Galleons under the same
 //!   rules (once per account per day, `quests.repeat_gold_scale`): no new gold.
+//! - By-product pass: the Beasts classroom's **standing order** ([`STANDING`]) is a weekly task every Year 3+ student
+//!   has, outside the drawn pools: `quests.standing_units` of any kept beast's by-products, handed in the same way,
+//!   paid in house points only (`quests.standing_hp`). Kept beasts grow by-products every cycle; this takes them
+//!   every week.
 //!
-//! Off: `quests.daily_requests = 0`.
+//! Off: `quests.daily_requests = 0`; the standing order `quests.standing_units = 0`.
 
 use std::sync::Mutex;
 
@@ -71,7 +75,40 @@ pub const REQUESTS: &[Request] = &[
     r("req_sharp_graphorn", "Professor Sharp", "HOG_Class_Potions", "the Potions classroom", "Graphorn_Byproduct", 1, "from a kept Graphorn", 3, 20, "Something Stronger", "Professor Sharp's sixth years are on to the harder brews, and the cupboard is out of Graphorn."),
     r("req_ronen_niffler", "Professor Ronen", "HOG_Class_Charms", "the Charms classroom", "Niffler_Byproduct", 2, "from a kept Niffler", 3, 20, "Finders, Keepers", "Professor Ronen wants Niffler fur for a lesson on charms that find lost things."),
     r("req_nurse_toad", "Nurse Blainey", "HOG_HospitalWing", "the Hospital Wing", "Toad_Byproduct", 1, "from a kept purple toad", 3, 20, "An Old Remedy", "Nurse Blainey still makes her grandmother's poultice for stings, and it starts with a toad."),
+    // By-product pass: outside the Loom only the night smuggler took a keeper's shed hair. Unicorns are taught in the
+    // fourth year, Thestrals in the fifth.
+    r("req_howin_unicorn", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Unicorn_Byproduct", 1, "shed by a kept Unicorn", 4, 20, "Shed, Not Taken", "Professor Howin teaches her fourth years to tell shed unicorn hair from a poacher's."),
+    r("req_howin_thestral", "Professor Howin", "HOG_Class_Beasts", "the Beasts classroom", "Thestral_Byproduct", 1, "shed by a kept Thestral", 5, 20, "Seen by Few", "Professor Howin's fifth years study Thestrals. Not all of them can see one."),
 ];
+
+/// By-product pass: the Beasts classroom's standing order, a weekly task for every Year 3+ student.
+pub const STANDING: &str = "req_howin_pens";
+/// Where the standing order is handed in, and how players name it.
+pub const STANDING_PLACE: &str = "HOG_Class_Beasts";
+pub const STANDING_ROOM: &str = "the Beasts classroom";
+pub const STANDING_YEAR: u8 = 3;
+
+/// The standing order's line.
+pub fn standing_text(units: u32) -> String {
+    format!("Bring {units} by-products, from kept beasts, to {STANDING_ROOM} (/deliver)")
+}
+
+/// The standing order as a weekly task: any mix of `quests.standing_items`, `quests.standing_units` a week, paid in
+/// house points only. None: off (`quests.standing_units` 0) or no Beasts classroom in this world.
+pub fn standing_def(f: &WorldFacts) -> Option<QuestDef> {
+    let (units, items) = (super::STANDING_UNITS.get(), super::STANDING_ITEMS.get());
+    if units == 0 || items.is_empty() || !f.places.contains_key(STANDING_PLACE) {
+        return None;
+    }
+    let mut q = QuestDef::new(STANDING, QuestKind::Weekly, Txt::en("Lining the Pens"), Txt::en("Professor Howin lines the castle's pens with what kept beasts shed."));
+    q.giver = Some("Professor Howin".into());
+    q.min_year = STANDING_YEAR;
+    q.auto = true;
+    q.repeat = Repeat::Weekly;
+    q.objectives = vec![ObjDef::new(Matcher::HandIn { items, place: STANDING_PLACE.into() }, units, standing_text(units)).at(f.places.get(STANDING_PLACE).copied())];
+    q.rewards = vec![Reward::HousePoints(super::STANDING_HP.get() as i32)];
+    Some(q)
+}
 
 /// The request named `id`.
 pub fn row(id: &str) -> Option<&'static Request> {
@@ -103,30 +140,38 @@ pub fn defs(f: &WorldFacts) -> Vec<QuestDef> {
             q.min_year = r.year;
             q.auto = true;
             q.repeat = Repeat::Daily;
-            q.objectives = vec![ObjDef::new(Matcher::HandIn { item: r.item.into(), place: r.place.into() }, r.qty, objective_text(r)).at(f.places.get(r.place).copied())];
+            q.objectives = vec![ObjDef::new(Matcher::HandIn { items: vec![r.item.into()], place: r.place.into() }, r.qty, objective_text(r)).at(f.places.get(r.place).copied())];
             q.rewards = vec![Reward::Gold(r.gold)];
             q
         })
         .collect()
 }
 
-/// An open request in `book`: (instance, its row, HL location, HL item, units still wanted).
+/// An open request or standing order in `book`: instance, HL items, HL location, units still wanted, what it asks for
+/// by name and the room it goes to.
 struct Open<'a> {
     inst: &'a str,
-    row: &'static Request,
-    item: &'a str,
+    items: &'a [String],
     place: &'a str,
     left: u32,
+    what: String,
+    room: &'static str,
+    standing: bool,
 }
 
 fn open<'a>(cat: &'a Catalog, book: &'a Book) -> impl Iterator<Item = Open<'a>> {
     book.entries.iter().filter(|(_, e)| e.state == QuestState::Active).filter_map(move |(inst, e)| {
         let def = cat.quest(&e.def)?;
-        let row = row(&def.id)?;
+        let standing = def.id == STANDING;
+        let (what, room) = match row(&def.id) {
+            Some(r) => (super::model::item_label(r.item), r.room),
+            None if standing => ("by-products".to_owned(), STANDING_ROOM),
+            None => return None,
+        };
         def.objectives.iter().enumerate().find_map(|(i, o)| {
-            let Matcher::HandIn { item, place } = &o.matcher else { return None };
+            let Matcher::HandIn { items, place } = &o.matcher else { return None };
             let left = o.need.saturating_sub(e.counts.get(i).copied().unwrap_or(0));
-            (left > 0).then_some(Open { inst: inst.as_str(), row, item: item.as_str(), place: place.as_str(), left })
+            (left > 0).then(|| Open { inst: inst.as_str(), items: items.as_slice(), place: place.as_str(), left, what: what.clone(), room, standing })
         })
     })
 }
@@ -140,8 +185,8 @@ pub fn claims(cat: &Catalog, book: &Book, inst: &str) -> bool {
 /// What a `/deliver` does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Plan {
-    /// Hand `units` of `item` in at `place`.
-    Take { inst: String, item: String, place: String, units: u32, left: u32, what: String },
+    /// Hand `items` (HL item, units) in at `place`.
+    Take { inst: String, items: Vec<(String, u32)>, place: String, left: u32, what: String },
     /// Nothing handed in; tell the student why.
     Refuse(String),
     /// Not a request here: the shops' `/deliver` takes it.
@@ -150,19 +195,29 @@ pub enum Plan {
 
 /// The pure rule behind [`hand_in`]: `carried` units of an item, `here` = the student stands at that HL location.
 pub fn plan(cat: &Catalog, book: &Book, inst: &str, carried: impl Fn(&str) -> u32, here: impl Fn(&str) -> bool) -> Plan {
-    let mine: Vec<Open> = open(cat, book).filter(|o| inst.is_empty() || o.inst == inst).collect();
+    let mut mine: Vec<Open> = open(cat, book).filter(|o| inst.is_empty() || o.inst == inst).collect();
+    // A day's request before the standing order.
+    mine.sort_by_key(|o| o.standing);
     let Some(first) = mine.first() else {
         return if inst.is_empty() { Plan::Pass } else { Plan::Refuse("That request isn't open.".into()) };
     };
     let at: Vec<&Open> = mine.iter().filter(|o| here(o.place)).collect();
-    if let Some(o) = at.iter().find(|o| carried(o.item) > 0) {
-        let units = carried(o.item).min(o.left);
-        return Plan::Take { inst: o.inst.to_owned(), item: o.item.to_owned(), place: o.place.to_owned(), units, left: o.left - units, what: super::model::item_label(o.item) };
+    if let Some(o) = at.iter().find(|o| o.items.iter().any(|i| carried(i) > 0)) {
+        let (mut left, mut items) = (o.left, Vec::<(String, u32)>::new());
+        for i in o.items {
+            let units = carried(i).min(left);
+            if units > 0 && !items.iter().any(|(x, _)| x == i) {
+                items.push((i.clone(), units));
+                left -= units;
+            }
+        }
+        let what = if let [(i, _)] = items.as_slice() { super::model::item_label(i) } else { o.what.clone() };
+        return Plan::Take { inst: o.inst.to_owned(), items, place: o.place.to_owned(), left, what };
     }
     match at.first() {
-        Some(o) => Plan::Refuse(format!("You carry no {} for this request.", super::model::item_label(o.row.item))),
+        Some(o) => Plan::Refuse(format!("You carry no {} for this request.", o.what)),
         None if inst.is_empty() => Plan::Pass,
-        None => Plan::Refuse(format!("Bring the {} to {}.", super::model::item_label(first.row.item), first.row.room)),
+        None => Plan::Refuse(format!("Bring the {} to {}.", first.what, first.room)),
     }
 }
 
@@ -209,7 +264,7 @@ pub fn hand_in(
             continue;
         }
         let feet = crate::wardrobe::overland_feet(Some(pos), world);
-        let (inst, item, place, units, left, what) = match plan(cat, &qs.book, &inst, |i| inv.qty(i), |p| at_place(school.as_deref(), p, feet)) {
+        let (inst, items, place, left, what) = match plan(cat, &qs.book, &inst, |i| inv.qty(i), |p| at_place(school.as_deref(), p, feet)) {
             Plan::Pass => {
                 super::commissions::queue_delivery(&who, inst);
                 continue;
@@ -218,7 +273,7 @@ pub fn hand_in(
                 tell(&mut fx, why);
                 continue;
             }
-            Plan::Take { inst, item, place, units, left, what } => (inst, item, place, units, left, what),
+            Plan::Take { inst, items, place, left, what } => (inst, items, place, left, what),
         };
         if fx.store.as_deref().is_some_and(|s| s.ledgers_closed()) {
             tell(&mut fx, crate::store::LEDGERS_CLOSED.into());
@@ -230,7 +285,10 @@ pub fn hand_in(
         }
         // The goods leave the bag, audited as handed in (earlier changes first under their own kinds).
         let pre = persisted.as_deref_mut().and_then(|p| crate::persist::take_inventory_change_as(p, &inv, None));
-        inv.take(&item, units);
+        for (item, units) in &items {
+            inv.take(item, *units);
+        }
+        let units: u32 = items.iter().map(|x| x.1).sum();
         if let Some(p) = persisted.as_deref_mut() {
             let change = crate::persist::take_inventory_change(p, &inv, KIND);
             let mut audit = pre.as_ref().map(|c| c.1.clone()).unwrap_or_default();
@@ -253,11 +311,11 @@ pub fn hand_in(
         if let Ok(mut tx) = inv_tx.get_mut(link) {
             tx.send::<ReliableChannel>(inv.sync());
         }
-        info!("quests: {who} handed in {units} x {item} at {place} for {inst} ({left} left)");
+        info!("quests: {who} handed in {items:?} at {place} for {inst} ({left} left)");
         tell(&mut fx, handed_text(units, left, &what));
         let year = student.as_deref().filter(|s| s.loaded).map_or(1, |s| s.year);
         let ctx = Ctx { year, now: crate::store::now(), character: qs.ids.map_or(e.to_bits() as i64, |i| i.1), own_room: None, dungeon: None };
-        let outcomes = qs.book.apply(cat, &ctx, &Ev::HandIn { item, qty: units, place });
+        let outcomes: Vec<Outcome> = items.into_iter().flat_map(|(item, qty)| qs.book.apply_to(cat, &ctx, &Ev::HandIn { item, qty, place: place.clone() }, Some(&inst))).collect();
         super::settle(&mut fx, cat, e, link, &name.0, student.as_deref_mut(), &outcomes, &[], false);
         for o in &outcomes {
             match o {
@@ -293,7 +351,7 @@ mod tests {
     /// places this world has.
     #[test]
     fn request_pool_and_year_gating() {
-        assert!((8..=16).contains(&REQUESTS.len()));
+        assert!((8..=20).contains(&REQUESTS.len()));
         let (cat, _) = content::build_with(None, &facts(), 1.0, 1.0);
         let reqs: Vec<&QuestDef> = cat.daily_pool.iter().filter_map(|i| cat.quest(i)).filter(|q| q.is_request()).collect();
         assert_eq!(reqs.len(), REQUESTS.len(), "every request is in the daily pool");
@@ -407,6 +465,80 @@ mod tests {
         assert_eq!(gold(half.quest("req_nurse_wiggenweld").unwrap()), content::scale_one_time(20, 0.5));
     }
 
+    /// By-product pass: the standing order is a weekly task outside the pools, for Year 3 and up, paying house points
+    /// only; every student who fits gets it each week, and last week's unfinished one expires.
+    #[test]
+    fn the_standing_order_is_a_weekly_task_for_house_points() {
+        let (cat, _) = content::build(None, &facts());
+        let q = cat.quest(STANDING).expect("the standing order");
+        assert_eq!(cat.standing, vec![STANDING.to_owned()]);
+        assert!(![&cat.daily_pool, &cat.weekly_pool, &cat.house_pool].iter().any(|p| p.contains(&q.id)), "never drawn");
+        assert_eq!((q.kind, q.repeat, q.auto, q.min_year), (QuestKind::Weekly, Repeat::Weekly, true, STANDING_YEAR));
+        assert!(q.rewards.iter().all(|r| matches!(r, Reward::HousePoints(_))), "never Galleons: {:?}", q.rewards);
+        assert_eq!(q.objectives[0].need, super::super::STANDING_UNITS.get());
+        assert_eq!(q.objectives[0].matcher, Matcher::HandIn { items: super::super::STANDING_ITEMS.get(), place: STANDING_PLACE.into() });
+        assert_eq!(q.objectives[0].text.en, standing_text(super::super::STANDING_UNITS.get()));
+        assert!(super::super::STANDING_ITEMS.get().iter().any(|i| i == "Unicorn_Byproduct") && super::super::STANDING_ITEMS.get().iter().any(|i| i == "Thestral_Byproduct"));
+        // Offered every week to a Year 3, never to a Year 2; the dailies are unchanged.
+        let week = 7 * 86_400;
+        let at = |year, now| Ctx { year, now, character: 9, own_room: None, dungeon: None };
+        let mut b = Book::default();
+        let offered = Book::offered(&cat, &at(2, 1_760_000_000), "Hufflepuff", 3, 0, 0);
+        b.refresh(&cat, &at(2, 1_760_000_000), &offered);
+        assert!(!b.entries.values().any(|e| e.def == STANDING), "Year 2: none");
+        let mut b = Book::default();
+        let offered = Book::offered(&cat, &at(3, 1_760_000_000), "Hufflepuff", 3, 0, 0);
+        assert_eq!(offered.len(), 3, "not one of the drawn tasks");
+        let out = b.refresh(&cat, &at(3, 1_760_000_000), &offered);
+        let first = inst_id(STANDING, &period_of(Repeat::Weekly, 1_760_000_000));
+        assert!(out.contains(&Outcome::Started { inst: first.clone() }), "{out:?}");
+        let out = b.refresh(&cat, &at(3, 1_760_000_000 + week), &offered);
+        assert!(out.contains(&Outcome::Expired { inst: first.clone() }) && b.entries.keys().any(|k| k.starts_with(STANDING) && *k != first), "{out:?}");
+        // Off: no standing order.
+        let mut f = facts();
+        f.places.remove(STANDING_PLACE);
+        assert!(standing_def(&f).is_none() && content::build(None, &f).0.standing.is_empty());
+    }
+
+    /// By-product pass: one `/deliver` hands in any mix of by-products up to what the week still wants; a day's request
+    /// at the same room is served first; the week completes once.
+    #[test]
+    fn the_standing_order_takes_any_mix_of_by_products() {
+        let (cat, _) = content::build(None, &facts());
+        let units = super::super::STANDING_UNITS.get();
+        let at_beasts = |p: &str| p == STANDING_PLACE;
+        let mut book = active(&cat, &[STANDING]);
+        assert_eq!(plan(&cat, &book, "", |_| 0, at_beasts), Plan::Refuse("You carry no by-products for this request.".into()));
+        assert_eq!(plan(&cat, &book, "", |_| 9, |_| false), Plan::Pass, "elsewhere, the shops'");
+        assert_eq!(plan(&cat, &book, &format!("{STANDING}@d1"), |_| 0, |_| false), Plan::Refuse("Bring the by-products to the Beasts classroom.".into()));
+        let carried = |i: &str| match i {
+            "Mooncalf_Byproduct" => units / 2 + 5,
+            "Puffskein_Byproduct" => units,
+            "Wolf_Byproduct" => 50,
+            _ => 0,
+        };
+        let Plan::Take { items, left, what, .. } = plan(&cat, &book, "", carried, at_beasts) else { panic!() };
+        assert_eq!(items, vec![("Mooncalf_Byproduct".to_owned(), units / 2 + 5), ("Puffskein_Byproduct".to_owned(), units - (units / 2 + 5))], "never Wolf hair, never more than the week wants");
+        assert_eq!((left, what.as_str()), (0, "by-products"));
+        let ctx = Ctx { year: 3, now: 86_400 + 10, character: 1, own_room: None, dungeon: None };
+        let out: Vec<Outcome> = items.into_iter().flat_map(|(item, qty)| book.apply(&cat, &ctx, &Ev::HandIn { item, qty, place: STANDING_PLACE.into() })).collect();
+        assert_eq!(out.iter().filter(|o| matches!(o, Outcome::Completed { .. })).count(), 1, "{out:?}");
+        assert!(!claims(&cat, &book, ""), "the week is in");
+        // One kind carried: named by its own name.
+        let book = active(&cat, &[STANDING]);
+        let Plan::Take { what, .. } = plan(&cat, &book, "", |i| if i == "Kneazle_Byproduct" { 3 } else { 0 }, at_beasts) else { panic!() };
+        assert_eq!(what, crate::quests::model::item_label("Kneazle_Byproduct"));
+        // Professor Howin's request for Mooncalf fur that day takes the fur first.
+        let mut book = active(&cat, &[STANDING, "req_howin_mooncalf"]);
+        let Plan::Take { inst, items, place, .. } = plan(&cat, &book, "", carried, at_beasts) else { panic!() };
+        assert_eq!((inst.as_str(), items.clone()), ("req_howin_mooncalf@d1", vec![("Mooncalf_Byproduct".to_owned(), 2)]));
+        // Handed to the request, the fur counts for it alone.
+        let (item, qty) = items[0].clone();
+        book.apply_to(&cat, &ctx, &Ev::HandIn { item, qty, place }, Some(&inst));
+        assert_eq!(book.entries[&inst].state, QuestState::Completed);
+        assert_eq!(book.entries[&format!("{STANDING}@d1")].counts, vec![0], "not counted twice");
+    }
+
     fn active(cat: &Catalog, ids: &[&str]) -> Book {
         let mut b = Book::default();
         for id in ids {
@@ -433,10 +565,11 @@ mod tests {
         let mut completed = 0;
         for left in [1, 0] {
             match plan(&cat, &book, "", |i| bag.qty(i), at_potions) {
-                Plan::Take { item, place, units, left: l, .. } => {
+                Plan::Take { items, place, left: l, .. } => {
                     assert_eq!(l, left);
-                    bag.take(&item, units);
-                    let out = book.apply(&cat, &ctx, &Ev::HandIn { item, qty: units, place });
+                    let [(item, units)] = items.as_slice() else { panic!("{items:?}") };
+                    bag.take(item, *units);
+                    let out = book.apply(&cat, &ctx, &Ev::HandIn { item: item.clone(), qty: *units, place });
                     completed += out.iter().filter(|o| matches!(o, Outcome::Completed { .. })).count();
                 }
                 other => panic!("{other:?}"),

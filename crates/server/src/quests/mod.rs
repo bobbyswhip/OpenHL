@@ -91,6 +91,32 @@ pub mod tuning {
         /// How close to a request's HL location (or inside its volume) a student hands the goods in (m).
         #[prop(unit = "m", min = 1.0, max = 100.0)]
         pub static REQUEST_M: f32 = 15.0;
+        /// By-product pass: kept beasts' by-products the Beasts classroom's standing order takes from a Year 3+ student
+        /// a week (any mix of `quests.standing_items`). 100: with one keeper of four beasts in ten students, the world
+        /// takes what kept beasts grow (`economy::sim_byproducts`). 0: no standing order.
+        #[prop(min = 0.0, max = 1000.0, reload = Restart)]
+        pub static STANDING_UNITS: u32 = 100;
+        /// House points the standing order pays when a week's units are in. Never Galleons.
+        #[prop(min = 0.0, max = 100.0, reload = Restart)]
+        pub static STANDING_HP: u32 = 15;
+        /// The by-products the standing order takes (HL item ids): every kept beast's.
+        #[prop(reload = Restart)]
+        pub static STANDING_ITEMS: Vec<String> = [
+            "Mooncalf_Byproduct",
+            "Puffskein_Byproduct",
+            "Kneazle_Byproduct",
+            "Niffler_Byproduct",
+            "Fwooper_Byproduct",
+            "Jobberknoll_Byproduct",
+            "Diricawl_Byproduct",
+            "Hippogriff_Byproduct",
+            "Graphorn_Byproduct",
+            "Toad_Byproduct",
+            "Unicorn_Byproduct",
+            "Thestral_Byproduct",
+        ]
+        .map(str::to_owned)
+        .to_vec();
         /// The same two players' knock-outs count as a duel win for quests at most once per this long (s).
         #[prop(unit = "s", min = 0.0)]
         pub static DUEL_REPEAT_S: f32 = 3600.0;
@@ -1561,7 +1587,7 @@ fn sample_event(m: &Matcher) -> Option<Ev> {
         Matcher::QuestDone(_) => return None,
         Matcher::Detention => Ev::Detention,
         Matcher::Deliver { item, commission } => Ev::Deliver { item: item.clone(), qty: 1, commission: commission.clone().unwrap_or_default() },
-        Matcher::HandIn { item, place } => Ev::HandIn { item: item.clone(), qty: 1, place: place.clone() },
+        Matcher::HandIn { items, place } => Ev::HandIn { item: items.first().cloned().unwrap_or_default(), qty: 1, place: place.clone() },
     })
 }
 

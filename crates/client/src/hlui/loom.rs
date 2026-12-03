@@ -6,9 +6,9 @@
 //! - **Net** ([`LoomNetPlugin`], also headless): sends the [`CraftsRequest`]s queued by chat lines
 //!   and bot steps ([`command`]: `/loom ...`, `/craft ...`, `/project ...`), keeps the server's last
 //!   [`CraftsSync`] ([`CraftsView`]) and logs each one (the bot harness reads it).
-//! - **Screen** (windowed, opened by `/loom` in the Room of Requirement): click a piece; `Tab`
-//!   switches offence / defence, `Enter` weaves the next level, `Esc` closes. Refusals show in HL's
-//!   warning box.
+//! - **Screen** (windowed, opened by `/loom` where the Loom works: the Room of Requirement, or Gladrags while
+//!   the Room is closed; elsewhere one chat line says where it is): click a piece; `Tab` switches offence /
+//!   defence, `Enter` weaves the next level, `Esc` closes. Refusals show in the upgrade panel's footer.
 
 use std::sync::Mutex;
 
@@ -21,8 +21,7 @@ use shared::{
 };
 
 use super::HlUi;
-use super::anim::HlAnimPlayer;
-use super::build::{HlInstance, desired_size, set_image, set_shown, set_text, spawn_widget};
+use super::build::{HlInstance, desired_size, set_image, set_shown, set_text, set_tint, spawn_widget};
 use super::vendor::{ICON_BUTTON, LEGEND_ITEM, bind_icon};
 use crate::camera::InputBlocked;
 use crate::net::NetClient;
@@ -30,6 +29,8 @@ use crate::ui_theme::UiTheme;
 
 pub const LOOM: &str = "UI_BP_Loom";
 const STRIDE: usize = 4;
+/// Between the pieces' tiles (design px).
+const GAP: f32 = 8.0;
 const WIDGETS: [&str; 3] = [LOOM, ICON_BUTTON, LEGEND_ITEM];
 
 static OUT: Mutex<Vec<CraftsRequest>> = Mutex::new(Vec::new());
@@ -114,6 +115,8 @@ pub struct HlLoomUi {
     key: u64,
     built_scale: f32,
     error_shown_at: f32,
+    /// The piece and stat a refusal on show answered: picking another clears it.
+    refused_on: Option<(Option<GearRef>, Option<GearStat>)>,
 }
 
 #[derive(Component)]
@@ -123,7 +126,57 @@ struct LoomRoot;
 struct Pick(GearRef);
 
 pub fn register(app: &mut App) {
-    app.init_resource::<HlLoomUi>().init_resource::<CraftsView>().add_systems(Update, (keys, build, refresh, clicks, error_box, chat_reply).chain().in_set(crate::net::NetSet));
+    app.init_resource::<HlLoomUi>().init_resource::<CraftsView>().add_systems(Update, (gate, keys, build, refresh, clicks, error_box, chat_reply).chain().in_set(crate::net::NetSet));
+}
+
+/// The shopkeeper who keeps the Loom while the Room of Requirement is closed (`server::economy::loom::SHOP`).
+const SHOP: &str = "AugustusHill";
+/// How near his shop counts as at Gladrags (`server::quests::commissions::CLOSED_SHOP_M`).
+const SHOP_M: f32 = 25.0;
+
+/// Where the Loom works, as the server's `economy::loom::place` decides with its default tuning: the Room of
+/// Requirement, or Gladrags while the Room is closed. `None` here; else the line saying where it is.
+fn away_from_loom(room_open: bool, in_room: bool, at_shop: bool) -> Option<&'static str> {
+    if in_room || (!room_open && at_shop) {
+        None
+    } else if room_open {
+        Some("The Enchanted Loom is in the Room of Requirement")
+    } else {
+        Some("The Enchanted Loom is at Gladrags Wizardwear in Hogsmeade")
+    }
+}
+
+/// `/loom` away from the Loom: no screen, one chat line saying where it is (the server would refuse every job).
+#[allow(clippy::too_many_arguments)]
+fn gate(
+    mut view: ResMut<CraftsView>,
+    mut was_open: Local<bool>,
+    world: Option<Res<crate::dungeons::travel::CurrentWorld>>,
+    me: Query<&GlobalTransform, With<crate::camera::LocalPlayer>>,
+    npcs: Query<(&GlobalTransform, &shared::net::Npc)>,
+    counters: Query<(&GlobalTransform, &super::vendor::ShopCounter)>,
+    chat: Option<ResMut<super::chat::HlChat>>,
+    time: Res<Time<Real>>,
+) {
+    let opened = view.open && !*was_open;
+    *was_open = view.open;
+    if !opened {
+        return;
+    }
+    let world = world.as_deref().cloned().unwrap_or_default();
+    let in_room = matches!(&world, crate::dungeons::travel::CurrentWorld::Dungeon(k) if crate::dungeons::data::is_room_of_requirement(k));
+    let near = me.single().ok().map(|m| m.translation()).and_then(|at| {
+        let shop = npcs.iter().filter(|(_, n)| n.character == SHOP).map(|(t, _)| t.translation()).chain(counters.iter().filter(|(_, c)| c.id == SHOP).map(|(t, _)| t.translation()));
+        shop.map(|p| p.distance(at)).min_by(f32::total_cmp)
+    });
+    let at_shop = super::vendor::vendor_dev_override() || (world == crate::dungeons::travel::CurrentWorld::Overland && near.is_some_and(|d| d <= SHOP_M));
+    let Some(line) = away_from_loom(shared::ror::enabled(), in_room, at_shop) else { return };
+    info!("loom: not at the Loom ({world:?}, Gladrags {near:?} m): {line}");
+    view.open = false;
+    *was_open = false;
+    if let Some(mut chat) = chat {
+        chat.system_line(line.to_owned(), time.elapsed_secs());
+    }
 }
 
 /// The server's words with item ids as the game names them (`Jobberknoll_Byproduct` -> "Jobberknoll Feather"); a
@@ -247,16 +300,31 @@ fn build(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLoom
         .spawn((LoomRoot, Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), ..default() }, GlobalZIndex(500), Name::new("HL Loom screen")))
         .id();
     let Some((holder, inst)) = spawn_widget(&mut commands, &ui, &theme, LOOM, Some(root), None, scale, phys) else { return };
-    let mut player = HlAnimPlayer::default();
-    for a in ["showDetails", "showUpgradePanel"] {
-        player.play(&inst, a, false);
+    // The pieces and the upgrade panel side by side. HL's `showUpgradePanel` slides the pieces off screen and
+    // fades them out (its pick-then-upgrade flow), so the panel is shown without it.
+    if let Some(e) = inst.get("upgradePanel") {
+        set_shown(&mut commands, e, true);
     }
-    commands.entity(holder).insert(player);
-    // No helper text: the title, the pieces, the panel.
-    for hide in ["loomDescription", "comparePanel", "traitListBorder", "traitCostPanel", "loomDetails", "WarningBox", "upgradePanel/upgradeLegend"] {
+    // No helper text: the title, the pieces, the panel. The panel's footer shows only a refusal (`error_box`).
+    for hide in ["loomDescription", "comparePanel", "traitListBorder", "traitCostPanel", "loomDetails", "WarningBox", "upgradePanel/upgradeLegend", "upgradePanel/detailsLegendBar"] {
         if let Some(e) = inst.get(hide) {
             set_shown(&mut commands, e, false);
         }
+    }
+    // HL sizes the pieces' scroll box from code (the blueprint's slot is 100 x 30): four tiles across, as the
+    // inventory's gear grid.
+    if let Some(sb) = inst.get("gearScrollBox/UI_BP_SimpleScrollBox") {
+        let cell = desired_size(&ui, ICON_BUTTON).max(Vec2::splat(64.0));
+        let (w, h) = ((cell.x * STRIDE as f32 + GAP * (STRIDE as f32 - 1.0) + 20.0) * scale, 650.0 * scale);
+        commands.queue(move |world: &mut World| {
+            let parent = world.get::<ChildOf>(sb).map(|c| c.parent());
+            for e in [Some(sb), parent].into_iter().flatten() {
+                if let Some(mut n) = world.get_mut::<Node>(e) {
+                    n.width = px(w);
+                    n.height = px(h);
+                }
+            }
+        });
     }
     if let Some(panel) = inst.get("ScreenLegend/ParentLegendPanel") {
         let entries: [(&[&str], &str); 3] = [(&["Tab"], "Offence / Defence"), (&["Enter"], "Upgrade"), (&["Esc"], ui.loc("Menu_Back").unwrap_or("Back"))];
@@ -270,6 +338,14 @@ fn build(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLoom
     state.inst = Some((holder, inst));
     state.built_scale = scale;
     state.key = 0;
+    state.refused_on = None;
+}
+
+/// HL's colour for an ingredient count (`UI_BP_Loom_Ingredient`'s `HasIngredientsColor` / `NotEnoughColor`).
+fn count_color(defaults: &serde_json::Value, enough: bool) -> Option<Color> {
+    let c = defaults.get(if enough { "HasIngredientsColor" } else { "NotEnoughColor" })?.get("SpecifiedColor")?.as_array()?;
+    let c: Vec<f32> = c.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect();
+    (c.len() == 4).then(|| Color::linear_rgba(c[0], c[1], c[2], c[3]))
 }
 
 fn hash_of(h: impl std::hash::Hash) -> u64 {
@@ -314,7 +390,7 @@ fn refresh(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLo
     if let Some(list) = content_of(&inst, "gearScrollBox") {
         commands.entity(list).despawn_children();
         let cell = desired_size(&ui, ICON_BUTTON).max(Vec2::splat(64.0));
-        let gap = 8.0;
+        let gap = GAP;
         let grid = commands
             .spawn((
                 Node {
@@ -381,6 +457,12 @@ fn refresh(mut commands: Commands, view: Res<CraftsView>, mut state: ResMut<HlLo
         }
         if let Some(e) = inst.get(&format!("{base}/inventoryCount")) {
             set_text(&mut commands, e, have.to_string());
+            let defaults = inst.classes.iter().find(|(p, _)| *p == format!("{base}/")).map(|(_, bp)| &bp.defaults);
+            let enough = have >= need;
+            let short = if enough { None } else { Some(theme.error) };
+            if let Some(c) = defaults.and_then(|d| count_color(d, enough)).or(short) {
+                set_tint(&mut commands, e, c);
+            }
         }
         if let Some(e) = inst.get(&format!("{base}/requiredCount")) {
             set_text(&mut commands, e, need.to_string());
@@ -399,25 +481,31 @@ fn clicks(q: Query<(&Interaction, &Pick), Changed<Interaction>>, mut state: ResM
     }
 }
 
-/// A refusal shows in HL's warning box (`WarningBox` + `ShowErrorMessage`).
-fn error_box(mut commands: Commands, mut state: ResMut<HlLoomUi>, view: Res<CraftsView>, ui: Res<HlUi>, mut players: Query<&mut HlAnimPlayer>) {
-    let Some((holder, inst)) = state.inst.clone() else { return };
-    let Some(s) = view.sync.as_ref() else { return };
-    if view.at <= state.error_shown_at {
-        return;
+/// A refusal shows in the upgrade panel's footer, HL's place for "not enough ingredients"
+/// (`upgradeLegend/missingIngredientsMessage`), until the next answer or another piece or stat. HL's screen-centre
+/// `WarningBox` covered the ingredient rows, and its `ShowErrorMessage` fade is bound to a widget the blueprint no
+/// longer has, so it never left.
+fn error_box(mut commands: Commands, mut state: ResMut<HlLoomUi>, view: Res<CraftsView>, ui: Res<HlUi>) {
+    let Some((_, inst)) = state.inst.clone() else { return };
+    let on = (state.selected.clone(), state.stat);
+    let mut show = None;
+    if let Some(s) = view.sync.as_ref().filter(|_| view.at > state.error_shown_at) {
+        state.error_shown_at = view.at;
+        show = Some(!s.ok && !s.text.is_empty());
+        if show == Some(true)
+            && let Some(e) = inst.get("upgradePanel/missingIngredientsMessage")
+        {
+            set_text(&mut commands, e, readable(&s.text, |id| item_word(&ui, id)));
+        }
+    } else if state.refused_on.as_ref().is_some_and(|r| *r != on) {
+        show = Some(false);
     }
-    state.error_shown_at = view.at;
-    if let Some(e) = inst.get("WarningBox") {
-        set_shown(&mut commands, e, !s.ok && !s.text.is_empty());
-    }
-    if s.ok || s.text.is_empty() {
-        return;
-    }
-    if let Some(e) = inst.get("ErrorMessageText") {
-        set_text(&mut commands, e, readable(&s.text, |id| item_word(&ui, id)));
-    }
-    if let Ok(mut p) = players.get_mut(holder) {
-        p.play(&inst, "ShowErrorMessage", false);
+    let Some(show) = show else { return };
+    state.refused_on = show.then_some(on);
+    for n in ["upgradePanel/upgradeLegend", "upgradePanel/missingIngredientsMessage"] {
+        if let Some(e) = inst.get(n) {
+            set_shown(&mut commands, e, show);
+        }
     }
 }
 
@@ -438,8 +526,45 @@ mod tests {
     fn systems_initialise() {
         let mut world = World::new();
         let mut s = Schedule::default();
-        s.add_systems((net_io, keys, build, refresh, clicks, error_box, chat_reply));
+        s.add_systems((net_io, gate, keys, build, refresh, clicks, error_box, chat_reply));
         s.initialize(&mut world).unwrap();
+    }
+
+    /// The Loom works in the Room, or at Gladrags while the Room is closed; elsewhere the line says where it is.
+    #[test]
+    fn the_loom_is_where_the_server_works_it() {
+        assert_eq!(away_from_loom(false, false, true), None, "Gladrags while the Room is closed");
+        assert_eq!(away_from_loom(true, true, false), None, "in the Room");
+        assert_eq!(away_from_loom(false, false, false), Some("The Enchanted Loom is at Gladrags Wizardwear in Hogsmeade"));
+        assert_eq!(away_from_loom(true, false, true), Some("The Enchanted Loom is in the Room of Requirement"), "Gladrags only while the Room is closed");
+    }
+
+    /// `/loom` away from Gladrags: no screen, one chat line.
+    #[test]
+    fn opening_away_from_the_loom_answers_in_chat() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).init_resource::<super::super::chat::HlChat>().insert_resource(CraftsView { open: true, ..default() }).add_systems(Update, gate);
+        app.world_mut().spawn((crate::camera::LocalPlayer, GlobalTransform::from_translation(Vec3::new(0.0, 0.0, 0.0))));
+        let keeper = app.world_mut().spawn((super::super::vendor::ShopCounter { id: SHOP.into(), name: "Augustus Hill".into() }, GlobalTransform::from_translation(Vec3::new(400.0, 0.0, 0.0)))).id();
+        app.update();
+        assert!(!app.world().resource::<CraftsView>().open);
+        assert_eq!(app.world().resource::<super::super::chat::HlChat>().last_text(), Some("The Enchanted Loom is at Gladrags Wizardwear in Hogsmeade"));
+        app.world_mut().entity_mut(keeper).insert(GlobalTransform::from_translation(Vec3::new(SHOP_M - 1.0, 0.0, 0.0)));
+        app.world_mut().resource_mut::<CraftsView>().open = true;
+        app.update();
+        assert!(app.world().resource::<CraftsView>().open, "at Gladrags it opens");
+    }
+
+    /// Counts read in HL's colours: green with enough, red when short.
+    #[test]
+    fn short_counts_read_red() {
+        let d = serde_json::json!({
+            "HasIngredientsColor": { "SpecifiedColor": [0.16, 0.97, 0.0, 1.0] },
+            "NotEnoughColor": { "SpecifiedColor": [0.97, 0.04, 0.03, 1.0] },
+        });
+        assert_eq!(count_color(&d, true), Some(Color::linear_rgba(0.16, 0.97, 0.0, 1.0)));
+        assert_eq!(count_color(&d, false), Some(Color::linear_rgba(0.97, 0.04, 0.03, 1.0)));
+        assert_eq!(count_color(&serde_json::json!({}), false), None, "no colour: the theme's error red stands in");
     }
 
     /// Item ids read as names; punctuation and other words stay.

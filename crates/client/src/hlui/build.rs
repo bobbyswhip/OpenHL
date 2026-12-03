@@ -479,7 +479,15 @@ impl Builder<'_> {
                 let o = c.offsets;
                 let mut wrap = Node { position_type: PositionType::Absolute, display: Display::Flex, flex_direction: FlexDirection::Column, ..default() };
                 let mut translate = Vec2::ZERO;
-                let flow = if dbg("NOFLOW") { None } else { in_flow(&c) };
+                // A content-sized child filling a canvas that sizes to its content: in flow, so the
+                // canvas grows with it (a list whose rows are shown after build).
+                let flow = if dbg("NOFLOW") {
+                    None
+                } else if fills_canvas(&c) && !(pdef.0 && pdef.1) {
+                    Some((Edge::Stretch, Edge::Stretch))
+                } else {
+                    in_flow(&c)
+                };
                 if let Some((ex, ey)) = flow {
                     // Anchored where it is aligned (a corner, an edge's middle or the centre): in
                     // flow, so the canvas measures it (UMG's canvas desired size) and grows with
@@ -492,11 +500,13 @@ impl Builder<'_> {
                         Edge::Start => JustifySelf::Start,
                         Edge::Center => JustifySelf::Center,
                         Edge::End => JustifySelf::End,
+                        Edge::Stretch => JustifySelf::Stretch,
                     };
                     wrap.align_self = match ey {
                         Edge::Start => AlignSelf::Start,
                         Edge::Center => AlignSelf::Center,
                         Edge::End => AlignSelf::End,
+                        Edge::Stretch => AlignSelf::Stretch,
                     };
                     match ex {
                         Edge::Start if o.left >= 0.0 => wrap.margin.left = px(o.left * s),
@@ -509,8 +519,8 @@ impl Builder<'_> {
                         _ => wrap.top = px(o.top * s),
                     }
                     if c.auto_size {
-                        sx = false;
-                        sy = false;
+                        sx = ex == Edge::Stretch;
+                        sy = ey == Edge::Stretch;
                     } else {
                         wrap.width = px(o.right * s);
                         wrap.height = px(o.bottom * s);
@@ -1038,6 +1048,8 @@ impl Builder<'_> {
                             _ => None,
                         };
                         let cdef = match child_parent_kind {
+                            // A filling child has the canvas's own size (none where it sizes to content).
+                            Parent::Canvas if bp.widgets[c].slot.as_ref().and_then(|s| s.canvas).is_some_and(|l| fills_canvas(&l)) => own_def,
                             Parent::Canvas => (true, true),
                             Parent::Scroll => (mydef.0, false),
                             Parent::Grid | Parent::Wrap => (false, false),
@@ -1086,12 +1098,20 @@ fn in_flow(c: &hlassets::decode::umg::CanvasLayout) -> Option<(Edge, Edge)> {
     Some((axis(0)?, axis(1)?))
 }
 
-/// Where an in-flow canvas child sits on an axis (its anchor = its alignment).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A canvas child sized to its content and anchored to fill the canvas with no insets: UMG's canvas
+/// then takes the child's desired size as its own.
+fn fills_canvas(c: &hlassets::decode::umg::CanvasLayout) -> bool {
+    let o = c.offsets;
+    c.auto_size && c.anchor_min == [0.0; 2] && c.anchor_max == [1.0; 2] && [o.left, o.top, o.right, o.bottom] == [0.0; 4]
+}
+
+/// Where an in-flow canvas child sits on an axis (its anchor = its alignment, or the whole axis).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Edge {
     Start,
     Center,
     End,
+    Stretch,
 }
 
 /// Marks the fill node of a progress bar (width = percent).
@@ -1153,5 +1173,22 @@ pub fn bind_legend(commands: &mut Commands, ui: &HlUi, l: &HlInstance, keys: &[&
     if let Some(t) = l.get("textString") {
         set_text(commands, t, label);
         set_shown(commands, t, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hlassets::decode::umg::{CanvasLayout, Margin};
+
+    /// Only a content-sized child anchored over the whole canvas with no insets fills it (the Loom's ingredient list).
+    #[test]
+    fn a_filling_child_is_recognised() {
+        let full = CanvasLayout { offsets: Margin { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }, anchor_min: [0.0; 2], anchor_max: [1.0; 2], auto_size: true, ..default() };
+        assert!(fills_canvas(&full));
+        assert!(!fills_canvas(&CanvasLayout { auto_size: false, ..full }), "a fixed slot keeps its absolute place");
+        assert!(!fills_canvas(&CanvasLayout { offsets: Margin { left: 10.0, ..full.offsets }, ..full }), "insets keep it absolute");
+        assert!(!fills_canvas(&CanvasLayout { anchor_max: [1.0, 0.0], ..full }));
+        assert!(!fills_canvas(&CanvasLayout::default()));
     }
 }

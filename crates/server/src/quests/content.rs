@@ -607,7 +607,13 @@ pub fn build_with(db: Option<&Path>, f: &WorldFacts, scale: f32, repeat: f32) ->
         c.unavailable = Some("no Ancient Magic hotspots in this world".into());
     }
     let collections = collections(f, hl_enemies, hl_beasts);
-    (Catalog { quests, challenges, collections, daily_pool, weekly_pool, house_pool }, notes)
+    // The Beasts classroom's standing order: every Year 3+ student, every week (`super::requests::standing_def`).
+    let mut standing = vec![];
+    if let Some(q) = super::requests::standing_def(f) {
+        standing.push(q.id.clone());
+        quests.push(q);
+    }
+    (Catalog { quests, challenges, collections, daily_pool, weekly_pool, house_pool, standing }, notes)
 }
 
 pub mod bundle_tuning {

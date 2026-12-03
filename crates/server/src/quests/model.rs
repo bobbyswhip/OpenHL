@@ -150,8 +150,8 @@ pub enum Matcher {
     /// Economy Stage E: units of this HL item delivered to a commission (`crate::quests::commissions`). rc155:
     /// `commission` `Some`: only deliveries to that order count (`None`: any order for the item, rc154).
     Deliver { item: String, commission: Option<String> },
-    /// Units of this HL item handed in at this HL location for a castle request (`super::requests`).
-    HandIn { item: String, place: String },
+    /// Units of any of these HL items handed in at this HL location for a castle request (`super::requests`).
+    HandIn { items: Vec<String>, place: String },
 }
 
 fn eq_ci(a: &str, b: &str) -> bool {
@@ -190,7 +190,7 @@ impl Matcher {
             (Matcher::QuestDone(k), Ev::QuestDone(d)) => yes(k.is_none_or(|w| w == *d)),
             (Matcher::Detention, Ev::Detention) => 1,
             (Matcher::Deliver { item, commission }, Ev::Deliver { item: i, qty, commission: c }) if eq_ci(item, i) && commission.as_deref().is_none_or(|w| w == c) => *qty,
-            (Matcher::HandIn { item, place }, Ev::HandIn { item: i, qty, place: p }) if eq_ci(item, i) && eq_ci(place, p) => *qty,
+            (Matcher::HandIn { items, place }, Ev::HandIn { item: i, qty, place: p }) if items.iter().any(|w| eq_ci(w, i)) && eq_ci(place, p) => *qty,
             _ => 0,
         }
     }
@@ -414,6 +414,8 @@ pub struct Catalog {
     pub daily_pool: Vec<String>,
     pub weekly_pool: Vec<String>,
     pub house_pool: Vec<String>,
+    /// Repeatables every student who fits gets each period, outside the pools (the castle's standing order).
+    pub standing: Vec<String>,
 }
 
 impl Catalog {
@@ -665,7 +667,7 @@ impl Book {
             }
         }
         for def in &cat.quests {
-            if def.repeat != Repeat::Once && !offered.contains(&def.id) {
+            if def.repeat != Repeat::Once && !offered.contains(&def.id) && !cat.standing.contains(&def.id) {
                 continue;
             }
             let period = period_of(def.repeat, ctx.now);
@@ -770,8 +772,14 @@ impl Book {
     /// Applies one event: active quests' objectives, then the counters, challenge tiers and
     /// collection milestones it moves.
     pub fn apply(&mut self, cat: &Catalog, ctx: &Ctx, ev: &Ev) -> Vec<Outcome> {
+        self.apply_to(cat, ctx, ev, None)
+    }
+
+    /// [`Book::apply`] with only the instance `only` moved (`None`: every active one): goods handed to one request
+    /// count for it alone.
+    pub fn apply_to(&mut self, cat: &Catalog, ctx: &Ctx, ev: &Ev, only: Option<&str>) -> Vec<Outcome> {
         let mut out = vec![];
-        let insts: Vec<String> = self.entries.iter().filter(|(_, e)| e.state == QuestState::Active).map(|(k, _)| k.clone()).collect();
+        let insts: Vec<String> = self.entries.iter().filter(|(k, e)| e.state == QuestState::Active && only.is_none_or(|o| o == k.as_str())).map(|(k, _)| k.clone()).collect();
         for inst in insts {
             let Some(e) = self.entries.get(&inst) else { continue };
             let Some(def) = cat.quest(&e.def) else { continue };
@@ -943,6 +951,7 @@ mod tests {
             daily_pool: vec!["d_gob".into()],
             weekly_pool: vec![],
             house_pool: vec![],
+            standing: vec![],
         }
     }
 

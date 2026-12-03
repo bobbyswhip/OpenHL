@@ -63,7 +63,7 @@ pub const INTERACT_M: f32 = 6.0;
 /// `OPENHL_DEV_VENDOR_ANYWHERE=1` (client side of the server's own dev override, `main.rs`'s
 /// posture for `OPENHL_DEV_ANCIENT_FULL`): without it, `J` still sends `VendorOpen` but the
 /// server refuses anyone not standing by the shopkeeper, so it's a no-op for ordinary play.
-fn vendor_dev_override() -> bool {
+pub(crate) fn vendor_dev_override() -> bool {
     static DEV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *DEV.get_or_init(|| std::env::var("OPENHL_DEV_VENDOR_ANYWHERE").is_ok_and(|v| v == "1"))
 }

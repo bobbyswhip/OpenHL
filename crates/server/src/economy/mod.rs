@@ -71,6 +71,9 @@ mod sim_shelves;
 // Loom-sink pass: the Loom's draw on the kept beasts' by-products against one keeper's growth.
 #[cfg(test)]
 mod sim_loom;
+// By-product pass: what kept beasts grow an hour against what the world takes every hour, the Loom aside.
+#[cfg(test)]
+mod sim_byproducts;
 pub mod stock;
 // Lore-loop §3: shop talk on opening a shop.
 pub mod shoptalk;
