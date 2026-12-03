@@ -149,7 +149,7 @@ Potions O) stays its main source.
 | **Gringotts withdrawal fee** | `bank.rs` | 1 % of gold withdrawn, min 1 g; deposits free; vault space 40 stacks free, +20 stacks per 150 g, up to the current 120 | the goblins' handling charge |
 | **Owl Post** | §6.2 | 2 g a letter + 1 g per parcel stack; Cash on Delivery +2 % | the Owlery and the Hogsmeade Post Office (`HM_PostOffice`) |
 | **Floo Powder** | `shared/inventory.rs:302,307` | re-tuned to the new scale: **6 g** a handful at J. Pippin's, **9 g** at Arn's (12/20 today) | unchanged rules (free curfew trip home, free pinch from your own common room) |
-| **Enchanted Loom** | §5.3 | 10 / 25 / 50 g per upgrade level (Rare / Epic / Legendary) + HL's by-product cost | the Loom's thread and Moonstone dust |
+| **Enchanted Loom** | §5.3 | 10 / 25 / 50 g per upgrade level (Rare / Epic / Legendary) + HL's by-product cost × 3 (`loom.byproduct_mul`; shed hair × 1) | the Loom's thread and Moonstone dust |
 | **Vivarium feed** | §4 | 1 per beast per production cycle: a grower's Mallowsweet first, else `CreatureFeed` from `Penny`, **10 g**, at most **10 a day** per account (`vivarium.npc_feed_price`, `vivarium.npc_feed_daily`; 2 g, no limit before the beast-loop pass) | beasts must eat |
 | **Room of Requirement plots** | §3 | weekly rent in **Moonstone** (HL's conjuring material) + gold | the Room conjures what you can pay for |
 | **Licences** (one-off per character) | | Beast-keeping licence 60 g (Year 2+, needed above 4 beasts); Market stall licence 100 g (§6.4) | Ministry's Department for the Regulation and Control of Magical Creatures; Hogsmeade traders |
@@ -361,6 +361,23 @@ HL pieces: `GearStatUpgrade` (38 rows: rarity × stat × level → by-products),
   plain `(id, qty)`. Stage F adds `gear_instances` (instance id, item id, level per stat, trait,
   bound) and stacks of upgraded gear become instances.
 - Enables HL challenge `FGC_Increase_Gear_Stats` (listed as locked today).
+- **Loom-sink pass (2026-12-02).** The Loom stands in the Room of Requirement, which is closed at launch, so
+  nothing used the kept beasts' by-products but a few castle requests, orders and one term's house project; the
+  rest went to the shops, the fence and the smuggler. Now:
+  - **Where.** While the Room is closed the Loom works at Gladrags Wizardwear in Hogsmeade (`loom.outside_room`):
+    by Augustus Hill or within 25 m of the shop's door, day or night. `/loom` as before; `/help` lists it.
+  - **Cost.** HL's `GearStatUpgrade` by-products × 3 (`loom.byproduct_mul`). Hair a beast sheds once a day
+    (Unicorn, Thestral: `vivarium.shed`) stays at HL's count. Fees and Moonstone are unchanged. At HL's counts the
+    Loom took 38-43 by-products a day from the ten students one keeper supplies (a quarter of their gold on it,
+    the launch world's 250 g a player-day) against a 4-beast keeper's 105. At × 3 it takes 114-121.
+  - **Kits** (6 pieces, both stats to level 3): Rare 216 by-products, Epic 312, Legendary 504, each with 204
+    Moonstone; fees 360 / 900 / 1,800 g. A kit costs more gold than a player-day makes, and a Legendary kit takes
+    more by-products than a keeper of all 16 free pens grows in a day (419). One character's three kits take 1,080.
+  - **Traits.** Dungeon caches and Overland chests roll HL's trait recipes again (`dungeon_loot::trait_recipes_roll`).
+  - **Gold.** The Loom destroys what it takes and pays nothing. `FGC_Increase_Gear_Stats` stays locked until the
+    Room opens: its tiers pay Galleons in place of HL's trait recipes. Launch world at 20 players: 62.7 g a
+    player-hour with the Loom shut or open (`sim_launch::launch_world_holds`). Table:
+    `cargo test -p server loom_absorbs_kept_beasts -- --nocapture`.
 
 ---
 

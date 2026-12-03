@@ -754,10 +754,11 @@ pub fn gear_rarity_in(odds: &GearOdds, kind: ChestKind, band: u8, u_piece: f32, 
 pub const TRAIT_RECIPES: &str = "RECIPE_GearTrait";
 
 /// rc147 (`scratch\notes\rc147-econ-protocol.md`): a cache rolls [`TRAIT_RECIPES`] only while a student can weave
-/// one: the Loom is on (`OPENHL_LOOM`) and works outside the Room (`loom.require_room` false) or the Room is open
-/// (`ror.enabled`). Gold and the number of rolls are unchanged. `OPENHL_TRAIT_RECIPES_LOOM_GATE=0`: always (rc146).
+/// one: the Loom is on (`OPENHL_LOOM`) and works outside the Room (`loom.require_room` false, or at Gladrags with
+/// `loom.outside_room`, the loom-sink pass) or the Room is open (`ror.enabled`). Gold and the number of rolls are
+/// unchanged. `OPENHL_TRAIT_RECIPES_LOOM_GATE=0`: always (rc146).
 pub fn trait_recipes_roll() -> bool {
-    !shared::social::env_on("OPENHL_TRAIT_RECIPES_LOOM_GATE") || (crate::economy::loom::enabled() && (!crate::economy::loom::REQUIRE_ROOM.get() || shared::ror::enabled()))
+    !shared::social::env_on("OPENHL_TRAIT_RECIPES_LOOM_GATE") || crate::economy::loom::reachable()
 }
 
 /// Rolls a chest. `pool_roll(category, seed)` resolves a `cat` entry (the server passes
@@ -1096,17 +1097,24 @@ mod tests {
         assert_eq!(none, Roll { gold: 0, items: vec!["Moonstone x1".into()], finds: vec![] });
     }
 
-    /// rc147: with the Loom shut outside the Room (the defaults), a cache rolls no trait recipe; its gold and number of
-    /// rolls are those of the same cache with the trait entry gone.
+    /// rc147: with the Loom shut (the Room closed and `loom.outside_room` off), a cache rolls no trait recipe; its gold
+    /// and number of rolls are those of the same cache with the trait entry gone. Loom-sink pass: by default the Loom
+    /// works at Gladrags while the Room is closed, so caches roll them.
     #[test]
     fn caches_hold_no_trait_recipe_while_the_loom_is_shut() {
-        assert!(!trait_recipes_roll(), "defaults: loom.require_room true, the Room closed");
+        assert_eq!(trait_recipes_roll(), crate::economy::loom::reachable(), "the gate follows the Loom");
         let cfg = LootConfig::default();
         assert!(cfg.cache_bonus.iter().any(|e| e.cat.as_deref() == Some(TRAIT_RECIPES)), "the table keeps the entry");
         let mut without = cfg.clone();
         without.cache_bonus.retain(|e| e.cat.as_deref() != Some(TRAIT_RECIPES));
         let pick = |r: Rarity, _: &str| Some(format!("{}_piece", r.name()));
         let stub = |c: &str, _: &str| vec![format!("{c}_roll x1")];
+        if trait_recipes_roll() {
+            // The Loom works (at Gladrags by default): caches roll trait recipes.
+            let rolled = (0..300).any(|i| roll(&cfg, 4, ChestKind::of(true, true), &format!("c{i}"), stub, pick).items.iter().any(|s| s.starts_with(TRAIT_RECIPES)));
+            assert!(rolled, "a cache rolls a trait recipe while the Loom works");
+            return;
+        }
         for i in 0..300 {
             for kind in [ChestKind::of(true, false), ChestKind::of(true, true)] {
                 let a = roll(&cfg, 4, kind, &format!("c{i}"), stub, pick);

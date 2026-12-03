@@ -68,6 +68,9 @@ mod sim_market;
 // Shelves pass: deliveries stock the shelves, made goods refill slowly, hamlet boards share the budget.
 #[cfg(test)]
 mod sim_shelves;
+// Loom-sink pass: the Loom's draw on the kept beasts' by-products against one keeper's growth.
+#[cfg(test)]
+mod sim_loom;
 pub mod stock;
 // Lore-loop §3: shop talk on opening a shop.
 pub mod shoptalk;

@@ -158,6 +158,8 @@ pub const GAME_COMMANDS: &[(&str, &str)] = &[
 static ROOM_BEASTS: (&str, &str) = ("room", "/room vivarium | feed | brush | release <beast> — your beasts");
 static ROOM_REFINER: (&str, &str) = ("room", "/room conjure|run|take refiner — your Material Refiner");
 static ROOM_COMPOSTER: (&str, &str) = ("room", "/room conjure|run|take composter — your Dung Composter");
+/// Loom-sink pass: `/loom`'s line while the Room is closed and the Loom works at Gladrags (`loom.outside_room`).
+static LOOM_GLADRAGS: (&str, &str) = ("loom", "/loom [open] | up <gear> off|def | trait <gear> <recipe> | assist <name> — the Enchanted Loom at Gladrags Wizardwear in Hogsmeade");
 
 /// `/help`'s list of [`GAME_COMMANDS`] (empty with `OPENHL_HELP_GAME_COMMANDS=0`). rc76 (launch audit A5):
 /// while the Room of Requirement is closed (`ror.enabled` false) its `/room`, `/decor` and `/loom` are left out
@@ -185,6 +187,8 @@ pub fn game_commands() -> Vec<&'static (&'static str, &'static str)> {
         .chain((hide && crate::plots::refiner_outside_room()).then_some(&ROOM_REFINER))
         // Beast-loop pass: and the Dung Composter (`plots.composter_outside_room`).
         .chain((hide && crate::plots::composter_outside_room()).then_some(&ROOM_COMPOSTER))
+        // Loom-sink pass: and the Loom, at Gladrags (`loom.outside_room`).
+        .chain((hide && crate::economy::loom::enabled() && crate::economy::loom::outside_room()).then_some(&LOOM_GLADRAGS))
         .collect()
 }
 
@@ -2438,11 +2442,14 @@ mod tests {
         // rc76 (A5): the Room's commands only while the Room is open.
         for cmd in ["/room ", "/loom ", "/decor "] {
             // rc124: `/room`'s beast line stays while keepers care for their beasts outside the Room.
-            let want = shared::ror::enabled() || (cmd == "/room " && (crate::vivarium::care_outside_room() || crate::plots::refiner_outside_room() || crate::plots::composter_outside_room()));
+            let want = shared::ror::enabled()
+                || (cmd == "/room " && (crate::vivarium::care_outside_room() || crate::plots::refiner_outside_room() || crate::plots::composter_outside_room()))
+                || (cmd == "/loom " && crate::economy::loom::enabled() && crate::economy::loom::outside_room());
             assert_eq!(help.lines().any(|l| l.starts_with(cmd)), want, "{cmd} in /help with the Room open: {}", shared::ror::enabled());
         }
         assert!(shared::ror::enabled() || help.contains("release <beast>") == crate::vivarium::care_outside_room(), "{help}");
         assert!(shared::ror::enabled() || help.contains("take composter") == crate::plots::composter_outside_room(), "{help}");
+        assert!(shared::ror::enabled() || help.contains("Loom at Gladrags") == (crate::economy::loom::enabled() && crate::economy::loom::outside_room()), "{help}");
         for (n, line) in GAME_COMMANDS {
             assert!(line.starts_with(&format!("/{n} ")) && line.contains(" — "), "{line}");
         }

@@ -329,6 +329,27 @@ fn launch_world_holds() {
     assert!(keepers.hair_made() > 0, "the keepers collected");
     assert!(k <= g + 8.0 && k <= 85.0, "keepers with the Room closed: {g:.1} -> {k:.1} g a player-hour");
     assert!((1.0..=1.15).contains(&keepers.ratio()), "created / destroyed {:.3}", keepers.ratio());
+    // Loom-sink pass (`loom.outside_room`): the Loom at Gladrags takes the fighters' hair from the keepers (bought on the
+    // Exchange or at the smuggler's table) and makes no gold: created gold a player-hour no higher than with it shut.
+    c.launch_loom = false;
+    let shut = run(&c, &db);
+    let kind = |o: &Out, k: &str| o.by.get(k).copied().unwrap_or(0) as f64 / o.days as f64;
+    let ls = per_h(&shut);
+    println!(
+        "launch at 20 players, the Loom at Gladrags: {ls:.1} -> {k:.1} g a player-hour ({:+.1}); 4 weeks {:.3} -> {:.3}; keepers' hair held at the end {} -> {} of {} -> {}; smuggler paid {:.0} -> {:.0} g/day, sold {:.0} -> {:.0} g/day",
+        k - ls,
+        shut.ratio(),
+        keepers.ratio(),
+        shut.keeper_hair_held,
+        keepers.keeper_hair_held,
+        shut.hair_made(),
+        keepers.hair_made(),
+        kind(&shut, "smuggler"),
+        kind(&keepers, "smuggler"),
+        -kind(&shut, "smuggler_buy"),
+        -kind(&keepers, "smuggler_buy")
+    );
+    assert!(k <= ls + 1.0, "the Gladrags Loom makes gold no easier: {ls:.1} -> {k:.1} g a player-hour");
     // No order pays more for a shop's goods than the shop's floor (the arbitrage loop is closed).
     let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let items = ItemCatalog::load_with(&conn, Switches::ON);

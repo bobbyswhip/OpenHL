@@ -9,7 +9,8 @@
 //! order, house project, castle request, feed trough or quest step asks for something with no source at launch, when
 //! a house project (one term in four) is an item's only use, or when a hamlet order names its shopkeeper's own stock.
 //!
-//! Uses marked `(Room)` need the Room of Requirement (`ror.enabled` false at launch). The NPC buy-back,
+//! Uses marked `(Room)` need the Room of Requirement (`ror.enabled` false at launch); the Loom's are marked
+//! `(Gladrags)` while it works there (`loom.outside_room`). The NPC buy-back,
 //! the Exchange and the night smuggler are outlets, not uses: an item whose only outlet is a shop's
 //! counter turns straight into gold.
 
@@ -222,6 +223,8 @@ impl Census {
         // ---- Uses ----
         let ids_now: Vec<String> = c.rows.keys().cloned().collect();
         let loom = super::loom::LoomCatalog::load(&conn);
+        // Loom-sink pass: the Loom works at Gladrags while the Room is closed (`loom.outside_room`).
+        let loom_at = if super::loom::outside_room() && super::loom::enabled() { "(Gladrags)" } else { "(Room)" };
         let loom_items: BTreeSet<String> = ids(&conn, "SELECT ItemID FROM GearStatUpgrade").into_iter().collect();
         let mut hand_ins: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for q in &cat.quests {
@@ -277,13 +280,13 @@ impl Census {
                 c.used(&i, "learn a potion");
             }
             if loom.traits.contains_key(&i) {
-                c.used(&i, "Loom trait (Room)");
+                c.used(&i, format!("Loom trait {loom_at}"));
             }
             if loom.traits.values().any(|t| t.components.iter().any(|(x, _)| *x == i)) {
-                c.used(&i, "Loom trait input (Room)");
+                c.used(&i, format!("Loom trait input {loom_at}"));
             }
             if loom_items.contains(&i) {
-                c.used(&i, "Loom upgrade (Room)");
+                c.used(&i, format!("Loom upgrade {loom_at}"));
             }
             if ty == "Recipe_Transfig" {
                 c.used(&i, "decor (Room)");

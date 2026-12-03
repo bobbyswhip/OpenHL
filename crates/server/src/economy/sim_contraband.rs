@@ -153,13 +153,16 @@ pub(super) struct Cfg {
     /// the Year's (1, 2, 3, 4, 4, 5, 5). None: the Stage A assumption, 96 g and 285 g of gear a day.
     pub(super) dungeon: Option<[(u32, u32); 5]>,
     /// rc78 (`sim_launch`): the launch world with the Room of Requirement closed: no Vivarium keepers (they
-    /// grow and forage instead), no Loom (fighters need no hair), no Room plots (a grower works the
+    /// grow and forage instead), no Loom (fighters need no hair; see `launch_loom`), no Room plots (a grower works the
     /// greenhouse's one potting table, [`launch_grow`] of its time, foraging the rest).
     pub(super) launch: bool,
     /// rc124 (`vivarium.care_outside_room`): with the Room closed (`launch`) the keepers still keep their Unicorn and
     /// Thestral in the Overland: fed (own Mallowsweet or Penny's Creature Feed) and collected every cycle, the hair
     /// sold to the smuggler, the buy-back or the Exchange (no Loom). false: they grow and forage like other growers.
     pub(super) launch_keepers: bool,
+    /// Loom-sink pass (`loom.outside_room`): with the Room closed (`launch`) the Loom works at Gladrags, so fighters
+    /// work their gear as in the Room-open worlds (one Unicorn and one Thestral hair every third day). false: no Loom.
+    pub(super) launch_loom: bool,
     /// rc127 (`plots.refiner_outside_room`): with the Room closed (`launch`) each fighter conjures a Material Refiner
     /// once (120 Moonstone, bought) and runs it while it farms: 4 Wolf hair a run beyond [`REFINER_KEEP`], HL's output
     /// (`RONE_Materials`) on HL's timer, a run at a time. false: no refiner (the Room's, closed).
@@ -266,7 +269,7 @@ fn sim_switch(var: &str) -> bool {
 
 impl Cfg {
     pub(super) fn new(label: &'static str, players: usize, contraband: bool, rule: Rule, t: SmugglerTable) -> Self {
-        Cfg { label, players, fun2: true, lore: false, crowd: 0.0, tale: None, dungeon: None, launch: false, launch_keepers: vivarium::CARE_OUTSIDE_ROOM.get(), refiner: crate::plots::REFINER_OUTSIDE_ROOM.get(), drop_chance: crate::combat::tuning::BYPRODUCT_DROP_CHANCE.get(), years: (1, 7), sinks: false, tiers: false, exceptional: false, world_boss: 0, quest_daily: quest_daily_default(), seed_harvests: crate::plots::SEED_HARVESTS.get().0.default.max(1), grow_stock: super::exchange::LISTED_FREE_UNITS.get(), brew_cost_floor: crate::inventory::shop_tuning::BREW_COST_FLOOR.get(), potion_runs: 2, contraband, rule, moonlit_mul: contraband::MOONLIT_MUL.get(), catch_p: 0.2, curfew_share: 0.5, honest_outing: 0.05, arbitrage_at: 0.75, catch_heat: (t.catch_heat, t.haul_heat), raid_heat: t.raid_heat, seed: 0, days: DAYS, shed: vivarium::SHED.get().0, board: crate::quests::commissions::COMMISSIONS.get(), board_hours: crate::quests::commissions::COMMISSION_BOARD_HOURS.get(), roster: None, ref_rule: None, years_of: None, brew_demand: None, loot_potions: None, clear_potions: None, shelves: sim_switch("SIM_SHELVES"), hamlets: sim_switch("SIM_HAMLETS"), t }
+        Cfg { label, players, fun2: true, lore: false, crowd: 0.0, tale: None, dungeon: None, launch: false, launch_keepers: vivarium::CARE_OUTSIDE_ROOM.get(), launch_loom: super::loom::OUTSIDE_ROOM.get() && super::loom::enabled(), refiner: crate::plots::REFINER_OUTSIDE_ROOM.get(), drop_chance: crate::combat::tuning::BYPRODUCT_DROP_CHANCE.get(), years: (1, 7), sinks: false, tiers: false, exceptional: false, world_boss: 0, quest_daily: quest_daily_default(), seed_harvests: crate::plots::SEED_HARVESTS.get().0.default.max(1), grow_stock: super::exchange::LISTED_FREE_UNITS.get(), brew_cost_floor: crate::inventory::shop_tuning::BREW_COST_FLOOR.get(), potion_runs: 2, contraband, rule, moonlit_mul: contraband::MOONLIT_MUL.get(), catch_p: 0.2, curfew_share: 0.5, honest_outing: 0.05, arbitrage_at: 0.75, catch_heat: (t.catch_heat, t.haul_heat), raid_heat: t.raid_heat, seed: 0, days: DAYS, shed: vivarium::SHED.get().0, board: crate::quests::commissions::COMMISSIONS.get(), board_hours: crate::quests::commissions::COMMISSION_BOARD_HOURS.get(), roster: None, ref_rule: None, years_of: None, brew_demand: None, loot_potions: None, clear_potions: None, shelves: sim_switch("SIM_SHELVES"), hamlets: sim_switch("SIM_HAMLETS"), t }
     }
 }
 
@@ -353,7 +356,7 @@ pub(super) struct Out {
     stats: Stats,
     count: BTreeMap<Conduct, usize>,
     hair_median: [Option<u32>; 2],
-    keeper_hair_held: u32,
+    pub(super) keeper_hair_held: u32,
     pub(super) days: i64,
     /// Fun pass 2: happening orders posted and their gold paid; owl-order fees.
     pub(super) fun2_orders: (u32, i64, i64),
@@ -1259,8 +1262,9 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
                     s.bots[b].inv.add(STENCH, 1);
                     flows.add(Role::Fighter, STENCH, "made", 1, 0);
                 }
-                // The Loom: one Unicorn and one Thestral hair every third day (the Exchange first).
-                if (d + b as i64) % 3 == 0 && !cfg.launch {
+                // The Loom: one Unicorn and one Thestral hair every third day (the Exchange first). Shed hair stays at
+                // HL's count (`loom.byproduct_mul` leaves it out).
+                if (d + b as i64) % 3 == 0 && (!cfg.launch || cfg.launch_loom) {
                     x[b].loom_need += 2;
                 }
                 for item in HAIR {

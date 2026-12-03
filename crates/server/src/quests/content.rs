@@ -388,6 +388,9 @@ fn challenge_counter(id: &str) -> (&'static str, Option<&'static str>) {
         // Economy Stage F: the Enchanted Loom (`economy::loom`; `OPENHL_LOOM=0` locks it again).
         // RC63: the Loom stands in the Room (`loom.require_room`), so a closed Room locks it too.
         "FGC_Increase_Gear_Stats" if crate::economy::loom::enabled() && (shared::ror::enabled() || !crate::economy::loom::REQUIRE_ROOM.get()) => ("gear_upgrade", None),
+        // Loom-sink pass: the Loom at Gladrags (`loom.outside_room`) doesn't open the challenge: its tiers pay Galleons
+        // in place of HL's trait recipes, and the Gladrags Loom makes no gold.
+        "FGC_Increase_Gear_Stats" if crate::economy::loom::reachable() => ("", Some("opens with the Room of Requirement")),
         "FGC_Increase_Gear_Stats" => ("", Some("the Enchanted Loom is closed on this server")),
         _ => ("", Some("not tracked yet")),
     }
@@ -900,7 +903,8 @@ mod tests {
         let gear = c.iter().find(|c| c.id == "FGC_Increase_Gear_Stats").unwrap();
         let loom_open = crate::economy::loom::enabled() && (shared::ror::enabled() || !crate::economy::loom::REQUIRE_ROOM.get());
         assert_eq!((gear.counter.as_str(), gear.unavailable.is_none()), if loom_open { ("gear_upgrade", true) } else { ("", false) });
-        assert!(loom_open || gear.unavailable.as_deref() == Some("the Enchanted Loom is closed on this server"));
+        let why = if crate::economy::loom::reachable() { "opens with the Room of Requirement" } else { "the Enchanted Loom is closed on this server" };
+        assert!(loom_open || gear.unavailable.as_deref() == Some(why));
         assert!(c.iter().flat_map(|c| c.tiers.iter()).any(|t| t.2.iter().any(|r| matches!(r, Reward::Item(i, _) if i == "Moonstone"))));
         assert!(!pages.tiers[0].2.iter().any(|r| matches!(r, Reward::Item(i, _) if i == "Moonstone")), "a gear tier keeps its gear only");
     }

@@ -1,8 +1,8 @@
 //! Economy Stage F (docs/design/economy.md §5.3): the **Enchanted Loom**. Gear upgrades and traits
 //! on HL's own tables:
 //!
-//! - `GearStatUpgrade` (38 rows: rarity × stat × level → by-products). Rare, Epic and Legendary gear
-//!   only (HL has no rows for Common or Basic). Each level also costs the Loom's fee
+//! - `GearStatUpgrade` (38 rows: rarity × stat × level → by-products, × [`BYPRODUCT_MUL`]). Rare, Epic and
+//!   Legendary gear only (HL has no rows for Common or Basic). Each level also costs the Loom's fee
 //!   ([`FEE_RARE`] / [`FEE_EPIC`] / [`FEE_LEGENDARY`], a gold sink, §1.4) and Moonstone
 //!   ([`MOONSTONE`], HL's conjuring material: the Loom stands in the Room of Requirement).
 //! - `GearTraitRecipeDefinition` (75 traits): the `Recipe_GearTrait_*` item (dungeon caches and
@@ -15,6 +15,9 @@
 //! Combat effect (ours, the same flat posture as `shared::inventory::GearPower`): each level adds
 //! [`LEVEL_PCT`] × the rarity's step to that stat; a trait adds its tier × [`TRAIT_PCT`] to defence
 //! (HL's `Armor_*` traits) or offence (the rest).
+//!
+//! Where: the Room of Requirement; while the Room is closed, Gladrags Wizardwear in Hogsmeade
+//! ([`OUTSIDE_ROOM`], [`place`]).
 //!
 //! Escapes: `OPENHL_LOOM=0` closes the Loom (no new upgrades or traits; pieces already worked keep
 //! their levels); `OPENHL_GEAR_BINDING=0` stops Epic and Legendary gear binding on equip.
@@ -42,6 +45,12 @@ pub mod tuning {
         /// Galleons per Loom level on a Legendary piece.
         #[prop(unit = "g", min = 0.0)]
         pub static FEE_LEGENDARY: u32 = 50;
+        /// Loom-sink pass: HL's by-products per Loom level (`GearStatUpgrade`) × this, for the by-products a kept
+        /// beast grows every cycle (hair shed once a day, `vivarium.shed`, stays at HL's count). HL's counts are a
+        /// single player's; here one keeper's beasts grow for about ten students, and at × 1 the Loom took 38-43 of
+        /// a 4-beast keeper's 105 a day (`economy::sim_loom`). 1: HL's counts.
+        #[prop(min = 1.0, max = 10.0)]
+        pub static BYPRODUCT_MUL: u32 = 3;
         /// Moonstone per Loom level 1, 2 and 3 (`a,b,c`).
         #[prop()]
         pub static MOONSTONE: String = "2,5,10".to_owned();
@@ -57,6 +66,11 @@ pub mod tuning {
         /// The Loom stands in the Room of Requirement (HL's); off: it works anywhere.
         #[prop()]
         pub static REQUIRE_ROOM: bool = true;
+        /// Loom-sink pass: while the Room of Requirement is closed (`ror.enabled` false), the Loom works at
+        /// Gladrags Wizardwear in Hogsmeade (by its shopkeeper, or within 25 m of its door), so kept beasts'
+        /// by-products have their HL use. false: in the Room only.
+        #[prop()]
+        pub static OUTSIDE_ROOM: bool = true;
         /// How close an assisting Enchanting master must stand.
         #[prop(unit = "m", min = 0.0)]
         pub static ASSIST_M: f32 = 8.0;
@@ -70,6 +84,34 @@ pub use tuning::*;
 /// `OPENHL_LOOM=0`: the Loom is closed (no new upgrades or traits).
 pub fn enabled() -> bool {
     shared::social::env_on("OPENHL_LOOM")
+}
+
+/// Loom-sink pass: the shopkeeper whose shop keeps the Loom while the Room is closed (HL's Gladrags Wizardwear).
+pub const SHOP: &str = "AugustusHill";
+
+/// Loom-sink pass: the Loom works at Gladrags ([`OUTSIDE_ROOM`] while the Room is closed).
+pub fn outside_room() -> bool {
+    !shared::ror::enabled() && OUTSIDE_ROOM.get()
+}
+
+/// The Loom can be worked somewhere on this server: it is on, and the Room is open, or it works outside it.
+pub fn reachable() -> bool {
+    enabled() && (!REQUIRE_ROOM.get() || shared::ror::enabled() || outside_room())
+}
+
+/// Where a Loom job may be done: anywhere when the Room isn't required, in the Room, or at Gladrags while the
+/// Room is closed (`outside`, [`outside_room`]). The refusal says where the Loom is.
+pub fn place(require_room: bool, room_open: bool, outside: bool, in_room: bool, at_shop: bool) -> Result<(), &'static str> {
+    if !require_room || in_room || (outside && at_shop) {
+        return Ok(());
+    }
+    Err(if outside {
+        "the Enchanted Loom is at Gladrags Wizardwear in Hogsmeade"
+    } else if room_open {
+        "the Enchanted Loom is in the Room of Requirement"
+    } else {
+        "the Enchanted Loom is in the Room of Requirement, which is closed on this server"
+    })
 }
 
 /// `OPENHL_GEAR_BINDING=0`: Epic and Legendary gear doesn't bind on equip (progression.md §6.5).
@@ -299,10 +341,15 @@ fn missing(inv: &Inventory, items: &[(String, u32)], gold: u32) -> Option<String
     (!miss.is_empty()).then(|| format!("missing {}", miss.join(", ")))
 }
 
+/// Loom-sink pass: the multiplier on HL's count of `item` ([`BYPRODUCT_MUL`]; 1 for hair a beast sheds once a day).
+pub fn byproduct_mul(item: &str) -> u32 {
+    if crate::vivarium::SHED.get().0.sheds(item) { 1 } else { BYPRODUCT_MUL.get().max(1) }
+}
+
 /// The full cost of one more level of `stat` on a piece of rarity `r` now at `level`.
 pub fn upgrade_cost(loom: &LoomCatalog, r: Rarity, stat: GearStat, level: u8) -> Option<(Vec<(String, u32)>, u32, bool)> {
     let next = level.checked_add(1).filter(|n| *n <= 3)?;
-    let mut items = loom.upgrade_items(r, stat, next)?.to_vec();
+    let mut items: Vec<(String, u32)> = loom.upgrade_items(r, stat, next)?.iter().map(|(i, q)| (i.clone(), q * byproduct_mul(i))).collect();
     let m = moonstone(next);
     if m > 0 {
         items.push(("Moonstone".into(), m));
@@ -479,7 +526,10 @@ pub(crate) mod tests {
     fn costs_and_bonus() {
         let l = hl_rare();
         let (items, gold, master) = upgrade_cost(&l, Rarity::Rare, GearStat::Offence, 2).unwrap();
-        assert_eq!(items, vec![("Diricawl_Byproduct".to_owned(), 1), ("Jobberknoll_Byproduct".to_owned(), 2), ("Moonstone".to_owned(), 10)]);
+        let m = BYPRODUCT_MUL.get();
+        // Shed hair stays at HL's count; what a beast grows every cycle takes the multiplier.
+        assert_eq!((byproduct_mul("Unicorn_Byproduct"), byproduct_mul("Thestral_Byproduct"), byproduct_mul("Mooncalf_Byproduct")), (1, 1, m));
+        assert_eq!(items, vec![("Diricawl_Byproduct".to_owned(), m), ("Jobberknoll_Byproduct".to_owned(), 2 * m), ("Moonstone".to_owned(), 10)]);
         assert_eq!((gold, master), (10, false));
         assert!(upgrade_cost(&l, Rarity::Epic, GearStat::Offence, 2).unwrap().2, "Epic level 3 needs a master");
         assert!(upgrade_cost(&l, Rarity::Rare, GearStat::Offence, 3).is_none());
@@ -488,5 +538,50 @@ pub(crate) mod tests {
         assert_eq!(bonus(&g, Rarity::Rare), (3.0, 3.0));
         let ids: Vec<u64> = (0..100).map(|_| new_iid()).collect();
         assert!(ids.windows(2).all(|w| w[1] > w[0]), "instance ids increase");
+    }
+
+    /// Loom-sink pass: where a Loom job may be done (require_room, room_open, outside, in_room, at_shop).
+    #[test]
+    fn where_the_loom_works() {
+        // The Room open: in the Room only (Gladrags doesn't keep it then).
+        assert!(place(true, true, false, true, false).is_ok());
+        assert_eq!(place(true, true, false, false, true), Err("the Enchanted Loom is in the Room of Requirement"));
+        // The Room closed, the Loom at Gladrags (the default): at the shop only.
+        assert!(place(true, false, true, false, true).is_ok());
+        assert_eq!(place(true, false, true, false, false), Err("the Enchanted Loom is at Gladrags Wizardwear in Hogsmeade"));
+        // The Room closed and `loom.outside_room` off: nowhere.
+        assert!(place(true, false, false, false, true).unwrap_err().contains("closed on this server"));
+        // `loom.require_room` off: anywhere.
+        assert!(place(false, false, false, false, false).is_ok());
+        // The defaults: the Room closed, so the Loom is reachable at Gladrags.
+        if !shared::ror::enabled() && OUTSIDE_ROOM.get() && enabled() {
+            assert!(outside_room() && reachable());
+        }
+    }
+
+    /// Loom-sink pass: the Loom destroys what it takes and pays nothing. A Rare piece worked from nothing to level 3
+    /// in both stats consumes HL's by-products, the Moonstone and the fee, and the gold only goes down.
+    #[test]
+    fn a_full_rare_piece_is_a_sink() {
+        let mut l = hl_rare();
+        // HL's Rare defence 2 and 3 rows (`GearStatUpgrade`), as the server reads them.
+        l.upgrades.insert((Rarity::Rare, GearStat::Defence, 2), vec![("Mooncalf_Byproduct".into(), 2)]);
+        l.upgrades.insert((Rarity::Rare, GearStat::Defence, 3), vec![("Fwooper_Byproduct".into(), 1), ("Mooncalf_Byproduct".into(), 2)]);
+        let mut bp = 0u32;
+        let mut moon = 0u32;
+        let mut gold = 0u32;
+        for stat in [GearStat::Offence, GearStat::Defence] {
+            for level in 0..3u8 {
+                let (items, fee, master) = upgrade_cost(&l, Rarity::Rare, stat, level).unwrap();
+                assert!(!master, "Rare gear never needs a master");
+                for (i, q) in items {
+                    *(if i == "Moonstone" { &mut moon } else { &mut bp }) += q;
+                }
+                gold += fee;
+            }
+        }
+        // HL: 1 + 2 + 3 Jobberknoll / Diricawl and 1 + 2 + 3 Mooncalf / Fwooper (× `loom.byproduct_mul`); 2 + 5 + 10
+        // Moonstone a stat; 10 g a level.
+        assert_eq!((bp, moon, gold), (12 * BYPRODUCT_MUL.get(), 34, 60));
     }
 }

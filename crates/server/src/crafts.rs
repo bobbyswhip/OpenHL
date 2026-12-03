@@ -712,6 +712,15 @@ fn in_room(world: &PlayerWorld) -> bool {
     matches!(world, PlayerWorld::Dungeon(k) if crate::dungeons::is_room_of_requirement(k))
 }
 
+/// Loom-sink pass (`loom.outside_room`): does a player stand at Gladrags Wizardwear? By its shopkeeper, or within
+/// `commissions::CLOSED_SHOP_M` of its door (the Loom stays there while the shopkeeper sleeps), as `/deliver` finds a shop.
+fn at_gladrags(world: &PlayerWorld, pos: &Position, npcs: &[(&shared::net::Npc, Vec3)], pop: Option<&crate::population::Population>, school: Option<&crate::school::SchoolData>) -> bool {
+    use crate::quests::commissions::{CLOSED_SHOP_M, shop};
+    let Some(at) = crate::wardrobe::overland_feet(Some(pos), Some(world)).map(|f| f + Vec3::Y * shared::movement::FLOAT_HEIGHT) else { return false };
+    let door = school.and_then(|s| s.ix.get(shop(loom::SHOP).1).and_then(|&i| s.places.get(i))).map(|pl| pl.feet);
+    crate::inventory::vendor_dev_override() || door.is_some_and(|d| at.distance(d) <= CLOSED_SHOP_M) || crate::inventory::shop_in_reach(loom::SHOP, Some(at), npcs.iter().copied(), pop)
+}
+
 /// The Loom: open, upgrade, weave, assist.
 fn loom_requests(
     mut commands: Commands,
@@ -725,9 +734,13 @@ fn loom_requests(
     mut players: Query<(Entity, &PlayerName, &ServerPlayer, &Position, &PlayerWorld, &mut Inventory, &mut Crafting, Option<&mut Persisted>, &mut GearPower)>,
     mut boxes: Query<&mut CraftsOutbox>,
     mut inv_tx: Query<&mut MessageSender<InventorySync>, With<ClientOf>>,
+    // Loom-sink pass: Gladrags keeps the Loom while the Room is closed.
+    (npcs, pop, school): (Query<(&shared::net::Npc, &Position), Without<ServerPlayer>>, Option<Res<crate::population::Population>>, Option<Res<crate::school::SchoolData>>),
 ) {
     let t = time.elapsed_secs();
     assists.0.retain(|a| a.2 > t);
+    let npc_list: Vec<(&shared::net::Npc, Vec3)> = if jobs.is_empty() { vec![] } else { npcs.iter().map(|(n, p)| (n, p.0)).collect() };
+    let at_shop = |w: &PlayerWorld, p: &Position| at_gladrags(w, p, &npc_list, pop.as_deref(), school.as_deref());
     for job in jobs.read() {
         let res: Result<String, String> = match &job.req {
             CraftsRequest::OpenLoom => Ok(String::new()),
@@ -745,8 +758,8 @@ fn loom_requests(
                     Ok(format!("You offer to work {name}'s next Loom job for {:.0} s.", loom::ASSIST_S.get()))
                 }
             }
-            CraftsRequest::Upgrade { gear: r, stat } => work(&mut players, &assists, job, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, |l, g, inv, who| loom::upgrade(l, g, inv, r, *stat, who), t),
-            CraftsRequest::Trait { gear: r, recipe } => work(&mut players, &assists, job, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, |l, g, inv, who| loom::weave(l, g, inv, r, recipe, who), t),
+            CraftsRequest::Upgrade { gear: r, stat } => work(&mut players, &assists, job, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::upgrade(l, g, inv, r, *stat, who), t),
+            CraftsRequest::Trait { gear: r, recipe } => work(&mut players, &assists, job, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::weave(l, g, inv, r, recipe, who), t),
             _ => continue,
         };
         let (ok, text) = match res {
@@ -781,14 +794,14 @@ fn work(
     store: Option<&Store>,
     bus: Option<&crate::quests::feed::GameBus>,
     inv_tx: &mut Query<&mut MessageSender<InventorySync>, With<ClientOf>>,
+    at_shop: &dyn Fn(&PlayerWorld, &Position) -> bool,
     f: impl FnOnce(&LoomCatalog, &GearCatalog, &mut Inventory, loom::Worker) -> Result<loom::Worked, String>,
     t: f32,
 ) -> Result<String, String> {
     let (Some(lc), Some(gc)) = (loom_cat, gear) else { return Err("the Loom isn't set up on this server".into()) };
     let Ok((_, name, _, pos, world, _, cr, _, _)) = players.get(job.player) else { return Err("not loaded".into()) };
-    if loom::REQUIRE_ROOM.get() && !in_room(world) {
-        return Err(if shared::ror::enabled() { "the Enchanted Loom is in the Room of Requirement" } else { "the Enchanted Loom is in the Room of Requirement, which is closed on this server" }.into());
-    }
+    let outside = loom::outside_room();
+    loom::place(loom::REQUIRE_ROOM.get(), shared::ror::enabled(), outside, in_room(world), outside && at_shop(world, pos))?;
     let own_master = cr.skills.allows(Craft::Enchanting);
     // A master standing by who offered to work this student's gear.
     let at = pos.0;
@@ -1045,10 +1058,11 @@ mod tests {
         assert_eq!(gc.rarity_of(outfit), shared::inventory::Rarity::Rare);
         let mut inv = Inventory { money: 30, ..Default::default() };
         inv.add(outfit, 1);
-        // HL: Rare offence 1 = 1 Jobberknoll; 2 = 2 Jobberknoll; 3 = 2 Jobberknoll + 1 Diricawl.
+        // HL: Rare offence 1 = 1 Jobberknoll; 2 = 2 Jobberknoll; 3 = 2 Jobberknoll + 1 Diricawl (× `loom.byproduct_mul`).
         // The Loom: 2 + 5 + 10 Moonstone and 10 g a level.
-        inv.add("Jobberknoll_Byproduct", 5);
-        inv.add("Diricawl_Byproduct", 1);
+        let m = loom::BYPRODUCT_MUL.get();
+        inv.add("Jobberknoll_Byproduct", 5 * m);
+        inv.add("Diricawl_Byproduct", m);
         inv.add("Moonstone", 17);
         let who = loom::Worker::default();
         let stat = shared::crafts::GearStat::Offence;
@@ -1071,7 +1085,7 @@ mod tests {
         let epic = gc.by_rarity_for_test(shared::inventory::Rarity::Epic).expect("an Epic piece");
         let mut e = Inventory { money: 500, ..Default::default() };
         e.add(&epic, 1);
-        for (i, n) in [("Jobberknoll_Byproduct", 6), ("Niffler_Byproduct", 2), ("Toad_Byproduct", 1), ("Moonstone", 17)] {
+        for (i, n) in [("Jobberknoll_Byproduct", 6 * m), ("Niffler_Byproduct", 2 * m), ("Toad_Byproduct", m), ("Moonstone", 17)] {
             e.add(i, n);
         }
         let w = loom::upgrade(&lc, &gc, &mut e, &GearRef::Carried(epic.clone()), stat, who).unwrap();

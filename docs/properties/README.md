@@ -55,7 +55,7 @@ keys = ["pvp.default"]
 | [jail](jail.md) | 3 |
 | [joinwarm](joinwarm.md) | 2 |
 | [lessons](lessons.md) | 9 |
-| [loom](loom.md) | 10 |
+| [loom](loom.md) | 12 |
 | [market](market.md) | 14 |
 | [movement](movement.md) | 16 |
 | [netstate](netstate.md) | 10 |

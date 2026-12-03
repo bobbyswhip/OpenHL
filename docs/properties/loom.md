@@ -6,11 +6,13 @@
 |---|---|---|---|---|---|---|---|---|
 | `loom.assist_m` | f32 | `8.0` | m | ≥ 0.0 | server | live | How close an assisting Enchanting master must stand. | `crates/server/src/economy/loom.rs` |
 | `loom.assist_s` | f32 | `120.0` | s | ≥ 0.0 | server | live | How long a master's `/loom assist` offer lasts. | `crates/server/src/economy/loom.rs` |
+| `loom.byproduct_mul` | u32 | `3` |  | 1.0 – 10.0 | server | live | Loom-sink pass: HL's by-products per Loom level (`GearStatUpgrade`) × this, for the by-products a kept beast grows every cycle (hair shed once a day, `vivarium.shed`, stays at HL's count). HL's counts are a single player's; here one keeper's beasts grow for about ten students, and at × 1 the Loom took 38-43 of a 4-beast keeper's 105 a day (`economy::sim_loom`). 1: HL's counts. | `crates/server/src/economy/loom.rs` |
 | `loom.fee_epic` | u32 | `25` | g | ≥ 0.0 | server | live | Galleons per Loom level on an Epic piece. | `crates/server/src/economy/loom.rs` |
 | `loom.fee_legendary` | u32 | `50` | g | ≥ 0.0 | server | live | Galleons per Loom level on a Legendary piece. | `crates/server/src/economy/loom.rs` |
 | `loom.fee_rare` | u32 | `10` | g | ≥ 0.0 | server | live | Galleons per Loom level on a Rare piece (economy.md §1.4). | `crates/server/src/economy/loom.rs` |
 | `loom.level_pct` | f32 | `1.0` | % | 0.0 – 10.0 | server | live | Offence or defence % one Loom level adds, × the rarity's step (Rare 1, Epic 1.5, Legendary 2). | `crates/server/src/economy/loom.rs` |
 | `loom.moonstone` | string | `"2,5,10"` |  |  | server | live | Moonstone per Loom level 1, 2 and 3 (`a,b,c`). | `crates/server/src/economy/loom.rs` |
+| `loom.outside_room` | bool | `true` |  |  | server | live | Loom-sink pass: while the Room of Requirement is closed (`ror.enabled` false), the Loom works at Gladrags Wizardwear in Hogsmeade (by its shopkeeper, or within 25 m of its door), so kept beasts' by-products have their HL use. false: in the Room only. | `crates/server/src/economy/loom.rs` |
 | `loom.require_room` | bool | `true` |  |  | server | live | The Loom stands in the Room of Requirement (HL's); off: it works anywhere. | `crates/server/src/economy/loom.rs` |
 | `loom.trait_fee` | u32 | `10` | g | ≥ 0.0 | server | live | Galleons per trait tier to weave a trait in. | `crates/server/src/economy/loom.rs` |
 | `loom.trait_pct` | f32 | `1.0` | % | 0.0 – 10.0 | server | live | Offence or defence % per trait tier (`_1` .. `_3`). | `crates/server/src/economy/loom.rs` |

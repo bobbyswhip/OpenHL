@@ -1227,7 +1227,7 @@ fn pens_per_student() -> f64 {
 /// rc129: what one pen gives a day of `item` (a kept beast's HL by-product), collected every cycle of a `DAY_H`
 /// session (HL's `ByproductProductionTimeSec` and count; shed hair falls each collection of the day). None: no
 /// keepable beast gives it.
-fn pen_day(w: &World, item: &str) -> Option<f64> {
+pub(super) fn pen_day(w: &World, item: &str) -> Option<f64> {
     let row = w.cat.creatures.iter().filter(|(sp, c)| crate::beasts::spec(sp).is_some() && c.byproduct.as_deref() == Some(item)).map(|(_, c)| c).next()?;
     let cycles = (DAY_H as f64 * 3600.0 / row.production_s.max(1) as f64).floor() as u32;
     let shed = crate::vivarium::SHED.get().0;

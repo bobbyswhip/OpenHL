@@ -193,8 +193,10 @@ fn run(stage_f: bool, db: &std::path::Path) -> Run {
                 // Feed (`CreatureFeed` at Penny's, 2 g) for four beasts' day.
                 super::debit(&mut s.bots[b].inv, 40, Reason::Kind("feed"));
             }
-            // Stage F: the Loom (a fighter works a Rare outfit, offence then defence, then a new one).
-            if stage_f && s.bots[b].role == Role::Fighter && !keeper && s.bots[b].inv.money >= 60 {
+            // Stage F: the Loom (a fighter works a Rare outfit, offence then defence, then a new one). Loom-sink pass: from
+            // gold above its reserve, as its other big purchases (the by-products cost `loom.byproduct_mul` x HL's count, so
+            // a fighter working from its last 60 g stopped buying its potions, and their Dittany fell).
+            if stage_f && s.bots[b].role == Role::Fighter && !keeper && s.bots[b].inv.money >= RESERVE + 60 {
                 let target = s.bots[b].inv.gear.iter().find(|g| g.off < 3 || g.def < 3).map(|g| (GearRef::Inst(g.iid), if g.off < 3 { (GearStat::Offence, g.off) } else { (GearStat::Defence, g.def) }));
                 let (r, (stat, level)) = target.unwrap_or_else(|| {
                     s.bots[b].inv.add(OUTFIT, 1);

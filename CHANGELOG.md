@@ -8,8 +8,14 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+### Added
+
+- [gear] The Enchanted Loom works at Gladrags Wizardwear in Hogsmeade while the Room of Requirement is closed: `/loom` there upgrades Rare, Epic and Legendary gear and weaves traits with beast by-products, Moonstone and a fee (`loom.outside_room`).
+
 ### Changed
 
+- [gear] Loom upgrades take three times HL's beast by-products per level (`loom.byproduct_mul`); Unicorn and Thestral hair stay at HL's count. Fees and Moonstone are unchanged.
+- [dungeons] Dungeon caches and Overland chests can hold gear trait recipes again, now that the Loom can weave them.
 - [economy] Five new Year 3 castle requests take the Diricawl, Hippogriff, Graphorn, Niffler and Giant Purple Toad by-products that kept beasts grow, which only the Loom's house project used before. They pay what any daily task pays.
 
 ## [1.0.1] - 2026-12-02
