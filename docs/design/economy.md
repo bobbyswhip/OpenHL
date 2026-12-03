@@ -378,6 +378,16 @@ HL pieces: `GearStatUpgrade` (38 rows: rarity × stat × level → by-products),
     Room opens: its tiers pay Galleons in place of HL's trait recipes. Launch world at 20 players: 62.7 g a
     player-hour with the Loom shut or open (`sim_launch::launch_world_holds`). Table:
     `cargo test -p server loom_absorbs_kept_beasts -- --nocapture`.
+- **Gear pass (2026-12-03): unpicking.** Dungeon gear had no use but being worn and the capped buy-back.
+  `/loom unpick <piece> <gear> off|def` works one level on `<gear>` and unpicks a spare carried `<piece>` (plain gear, not
+  worked or worn, of the worked piece's rarity or finer) into thread: one unit off the by-product that level takes most of
+  among those a beast grows every cycle. Shed hair, Moonstone and the fee stay, so no level costs less gold, and a level of
+  hair alone takes no thread. Spare gear goes from dungeon runners to crafters (unworked gear trades). A piece's thread is
+  worth at most 30 g at the scaled prices, under the cheapest shop piece of its rarity (Rare 60 g, Epic 300 g), so buying
+  gear to unpick never beats buying the by-products; a kit still takes all but one by-product a level (Rare 180 of 216,
+  Epic 276 of 312, Legendary 468 of 504). The client parses no `unpick`, so the line reaches the server as chat and the
+  answer comes back as a Loom reply; no protocol or store change. Common and Basic gear stay as they were. Check:
+  `sim_loom::dungeon_gear_feeds_the_loom`; the census lists "Loom unpick" for every Rare-or-finer piece.
 
 ---
 
@@ -592,6 +602,25 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
   of the sims' students), gold that changes hands and pays the Exchange's tax. No gold is created: the launch world's
   created gold and every gold gate are unchanged (the gold sims don't model hand-ins). A plain `/deliver` in a room whose
   request or standing order is already in for the period answers "You have already handed in what was asked for here."
+  Live check (2026-12-03, rc209 server and client, headless bot, scratch db): a Year 1 character had the task; `/deliver`
+  in the Potions classroom took 40 Spider Fang, 30 Wolf hair, 20 Troll Mucus and 10 Dugbog Pellets (100) and left the
+  10 Stench, the Leech Juice, Dittany and Moonstone; +15 house points, gold unchanged; a second `/deliver` there gave the
+  line above; a plain `/deliver` at Tomes and Scrolls filled its Moonstone order (2 g).
+- **Role pass (2026-12-03).** The board paid the growers most because most orders asked for crops. The launch board
+  (`economy.commissions_room_closed`) keeps its potions and asks J. Pippin for fight drops (13 Spider Fang, 8 Troll Mucus,
+  3 Dugbog Pellets) and Dogweed and Deathcap for the night-picked herbs (2 each of Shrivelfig, Fluxweed and Leaping
+  Toadstool), paid for by the growers' lines (Mallowsweet, Knotgrass, Dittany 1 each) and Moonstone (50 to 30): the same
+  3,510 g of shop value, no more pay at a fresh Exchange. Eddie Thistlewood's hamlet order is Spider Fang for Knotgrass
+  (same value). Spendable g a play-hour, new / mid / late (`sim_audit::roles_stay_even`): Fighter 21.1 / 29.7 / 32.3,
+  Brewer 35.1 / 46.6 / 52.3, Grower 45.1 / 54.5 / 55.0, Forager 36.3 / 35.2 / 32.7; the most-to-least spread 2.98 / 2.31 /
+  2.46 before, 2.13 / 1.83 / 1.70 now. The launch world creates 58.3 g a player-hour (58.6 before), 62.5 at 20 players
+  (62.7). Why not 1.5: orders for drops and wild goods pay out more than crop orders of the same value (crops are scarce
+  and partly unfilled; drops are not), and potion orders carry the brewers' shop-bought ingredients (a sink). Moving more
+  value onto drops broke the gold gates (20-player world up 0.7 g, created / destroyed 1.065 against a 1.052 limit; more
+  hamlet swaps lifted the Room-open world 0.9 g). What remains is outside the board: the Vivarium keepers' hair sales
+  (they count as growers and hold the grower median at 64-71), the night farmers' curfew fines (Year x 5-15 g a catch, so
+  late foragers pay up to 18 g a play-hour), and new fighters buying their potions. The sim now records the night
+  farmers' Fluxweed, Shrivelfig and Leaping Toadstool as made (2.25 / 1.88 / 1.88 a player-hour at 20 players).
 
 ### 7.3 Events that move markets
 

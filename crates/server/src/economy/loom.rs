@@ -358,9 +358,77 @@ pub fn upgrade_cost(loom: &LoomCatalog, r: Rarity, stat: GearStat, level: u8) ->
     Some((items, fee(r), needs_master))
 }
 
+/// Gear pass: [`upgrade_cost`] with a spare piece unpicked into thread: one unit off the by-product the level takes most
+/// of among those a beast grows every cycle. Shed hair, Moonstone and the fee are unchanged.
+pub fn unpick_cost(loom: &LoomCatalog, r: Rarity, stat: GearStat, level: u8) -> Option<(Vec<(String, u32)>, u32, bool)> {
+    let (mut items, gold, needs_master) = upgrade_cost(loom, r, stat, level)?;
+    let most = items.iter().enumerate().filter(|(_, (i, _))| i != "Moonstone" && byproduct_mul(i) > 1).max_by_key(|(k, (_, q))| (*q, std::cmp::Reverse(*k))).map(|(k, _)| k);
+    if let Some(k) = most {
+        items[k].1 -= 1;
+        items.retain(|(_, q)| *q > 0);
+    }
+    Some((items, gold, needs_master))
+}
+
+/// Gear pass: a carried piece the Loom may unpick for work on a piece of rarity `r`: plain gear (not worked or worn) of
+/// that rarity or finer.
+pub fn unpicks(cat: &GearCatalog, piece: &str, r: Rarity) -> Result<(), String> {
+    if cat.slot_of(piece).is_none() {
+        return Err(format!("{piece} isn't gear"));
+    }
+    if cat.rarity_of(piece) < r {
+        return Err(format!("unpick a {} piece or finer for that", r.name()));
+    }
+    Ok(())
+}
+
+/// Gear pass: `/loom unpick <piece> <gear> off|def` as (piece, gear, stat); `Some(Err)` the usage. The client parses no
+/// `unpick`, so the line reaches the server as chat ([`intercept`]).
+pub fn parse_unpick(line: &str) -> Option<Result<(String, GearRef, GearStat), String>> {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    if w.len() < 2 || !w[0].eq_ignore_ascii_case("/loom") || !w[1].eq_ignore_ascii_case("unpick") {
+        return None;
+    }
+    let stat = match w.get(4).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("off" | "offence" | "offense" | "o") => Some(GearStat::Offence),
+        Some("def" | "defence" | "defense" | "d") => Some(GearStat::Defence),
+        _ => None,
+    };
+    Some(match (w.get(2), w.get(3).and_then(|g| GearRef::parse(g)), stat) {
+        (Some(p), Some(g), Some(s)) if w.len() == 5 => Ok(((*p).to_owned(), g, s)),
+        _ => Err("Usage: /loom unpick <piece> <gear> off|def".to_owned()),
+    })
+}
+
+static UNPICKS: std::sync::Mutex<Vec<(bevy::prelude::Entity, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Gear pass: a chat line from `link` (`plugins`' chat route): `/loom unpick ...` is taken (`true`).
+pub fn intercept(link: bevy::prelude::Entity, line: &str) -> bool {
+    if parse_unpick(line).is_none() {
+        return false;
+    }
+    UNPICKS.lock().unwrap_or_else(|e| e.into_inner()).push((link, line.to_owned()));
+    true
+}
+
+/// The `/loom unpick` lines taken since the last call.
+pub fn take_unpicks() -> Vec<(bevy::prelude::Entity, String)> {
+    std::mem::take(&mut *UNPICKS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 /// One more Loom level on one stat: checked, paid (by-products, Moonstone, fee through the ledger),
 /// and the piece made a bound instance.
 pub fn upgrade(loom: &LoomCatalog, cat: &GearCatalog, inv: &mut Inventory, r: &GearRef, stat: GearStat, who: Worker) -> Result<Worked, String> {
+    upgrade_with(loom, cat, inv, r, stat, who, None)
+}
+
+/// Gear pass (`/loom unpick <piece> <gear> off|def`): [`upgrade`] with the carried `piece` unpicked into thread
+/// ([`unpick_cost`]).
+pub fn unpick(loom: &LoomCatalog, cat: &GearCatalog, inv: &mut Inventory, piece: &str, r: &GearRef, stat: GearStat, who: Worker) -> Result<Worked, String> {
+    upgrade_with(loom, cat, inv, r, stat, who, Some(piece))
+}
+
+fn upgrade_with(loom: &LoomCatalog, cat: &GearCatalog, inv: &mut Inventory, r: &GearRef, stat: GearStat, who: Worker, piece: Option<&str>) -> Result<Worked, String> {
     if !enabled() {
         return Err("the Loom is closed".into());
     }
@@ -369,15 +437,30 @@ pub fn upgrade(loom: &LoomCatalog, cat: &GearCatalog, inv: &mut Inventory, r: &G
         return Err(format!("the Loom works Rare, Epic and Legendary gear, not {}", rarity.name()));
     }
     let level = if stat == GearStat::Offence { off } else { def };
-    let (items, gold, needs_master) = upgrade_cost(loom, rarity, stat, level).ok_or("that is already at level 3")?;
+    let cost = if piece.is_some() { unpick_cost(loom, rarity, stat, level) } else { upgrade_cost(loom, rarity, stat, level) };
+    let (items, gold, needs_master) = cost.ok_or("that is already at level 3")?;
     if needs_master && crate::crafts::mastery_on() && !who.master && !who.assisted {
         return Err("level 3 on Epic and Legendary gear needs an Enchanting master (yours, or one who offers: /loom assist <your name>)".into());
+    }
+    if let Some(p) = piece {
+        if upgrade_cost(loom, rarity, stat, level).is_some_and(|full| full.0 == items) {
+            return Err("that level takes no thread".into());
+        }
+        unpicks(cat, p, rarity)?;
+        // The piece being worked, when it is a carried one of the same kind, is not the one unpicked.
+        let keep = u32::from(matches!(r, GearRef::Carried(c) if c == p));
+        if inv.qty(p) <= keep {
+            return Err(format!("you don't carry a spare {p}"));
+        }
     }
     if let Some(m) = missing(inv, &items, gold) {
         return Err(m);
     }
     for (i, q) in &items {
         inv.take(i, *q);
+    }
+    if let Some(p) = piece {
+        inv.take(p, 1);
     }
     if gold > 0 && !crate::economy::debit(inv, gold, crate::economy::Reason::Kind("loom")) {
         return Err("not enough Galleons".into());
@@ -391,7 +474,11 @@ pub fn upgrade(loom: &LoomCatalog, cat: &GearCatalog, inv: &mut Inventory, r: &G
         GearStat::Defence => g.def = next,
     }
     let what = if stat == GearStat::Offence { "offence" } else { "defence" };
-    Ok(Worked { iid: g.iid, text: format!("{id}: {what} level {next}"), difficulty: difficulty(rarity, next) })
+    let text = match piece {
+        Some(p) => format!("{id}: {what} level {next}, {p} unpicked"),
+        None => format!("{id}: {what} level {next}"),
+    };
+    Ok(Worked { iid: g.iid, text, difficulty: difficulty(rarity, next) })
 }
 
 /// Weaves a trait in (replacing any other), consuming its recipe and by-products.
@@ -538,6 +625,63 @@ pub(crate) mod tests {
         assert_eq!(bonus(&g, Rarity::Rare), (3.0, 3.0));
         let ids: Vec<u64> = (0..100).map(|_| new_iid()).collect();
         assert!(ids.windows(2).all(|w| w[1] > w[0]), "instance ids increase");
+    }
+
+    /// Gear pass: a spare piece unpicked pays one unit of the by-product the level takes most of; shed hair, Moonstone
+    /// and the fee stay, so no upgrade costs less gold.
+    #[test]
+    fn unpicked_thread_pays_one_unit() {
+        let mut l = hl_rare();
+        l.upgrades.insert((Rarity::Epic, GearStat::Defence, 3), vec![("Fwooper_Byproduct".into(), 1), ("Mooncalf_Byproduct".into(), 2), ("Thestral_Byproduct".into(), 1)]);
+        l.upgrades.insert((Rarity::Legendary, GearStat::Defence, 1), vec![("Unicorn_Byproduct".into(), 1)]);
+        let m = BYPRODUCT_MUL.get();
+        let (full, fee, _) = upgrade_cost(&l, Rarity::Rare, GearStat::Offence, 0).unwrap();
+        let (thread, fee2, _) = unpick_cost(&l, Rarity::Rare, GearStat::Offence, 0).unwrap();
+        assert_eq!(full, vec![("Jobberknoll_Byproduct".to_owned(), m), ("Moonstone".to_owned(), 2)]);
+        assert_eq!(thread, vec![("Jobberknoll_Byproduct".to_owned(), m - 1), ("Moonstone".to_owned(), 2)].into_iter().filter(|(_, q)| *q > 0).collect::<Vec<_>>());
+        assert_eq!(fee2, fee, "the same fee");
+        let (thread, _, master) = unpick_cost(&l, Rarity::Epic, GearStat::Defence, 2).unwrap();
+        assert!(master);
+        let get = |i: &str| thread.iter().find(|t| t.0 == i).map_or(0, |t| t.1);
+        assert_eq!((get("Fwooper_Byproduct"), get("Mooncalf_Byproduct"), get("Thestral_Byproduct"), get("Moonstone")), (m, 2 * m - 1, 1, 10), "the most-taken by-product; shed hair stays");
+        // A level of hair alone takes no thread.
+        assert_eq!(unpick_cost(&l, Rarity::Legendary, GearStat::Defence, 0).unwrap().0, upgrade_cost(&l, Rarity::Legendary, GearStat::Defence, 0).unwrap().0);
+    }
+
+    /// Gear pass: `/loom unpick <piece> <gear> off|def` takes one spare plain piece of the worked piece's rarity or finer,
+    /// with the thinner by-products and the full fee; it refuses a coarser piece, the piece being worked, or none.
+    #[test]
+    fn unpick_a_spare_piece() {
+        use crate::inventory::GearCatalog;
+        let l = hl_rare();
+        let gc = GearCatalog::for_test(&[("Outfit_1_Rare", GearSlot::Outfit, Rarity::Rare), ("Back_2_Epic", GearSlot::Back, Rarity::Epic), ("Head_3_Common", GearSlot::Head, Rarity::Common)]);
+        let m = BYPRODUCT_MUL.get();
+        let mut inv = Inventory { money: 100, ..Default::default() };
+        for (i, n) in [("Outfit_1_Rare", 1), ("Back_2_Epic", 1), ("Head_3_Common", 1), ("Jobberknoll_Byproduct", m), ("Moonstone", 20)] {
+            inv.add(i, n);
+        }
+        let who = Worker { master: true, ..Default::default() };
+        let rare = GearRef::Carried("Outfit_1_Rare".into());
+        assert_eq!(unpick(&l, &gc, &mut inv, "Head_3_Common", &rare, GearStat::Offence, who).unwrap_err(), "unpick a Rare piece or finer for that");
+        assert_eq!(unpick(&l, &gc, &mut inv, "Outfit_1_Rare", &rare, GearStat::Offence, who).unwrap_err(), "you don't carry a spare Outfit_1_Rare");
+        assert_eq!(unpick(&l, &gc, &mut inv, "Moonstone", &rare, GearStat::Offence, who).unwrap_err(), "Moonstone isn't gear");
+        let w = unpick(&l, &gc, &mut inv, "Back_2_Epic", &rare, GearStat::Offence, who).unwrap();
+        assert_eq!(w.text, "Outfit_1_Rare: offence level 1, Back_2_Epic unpicked");
+        assert_eq!((inv.qty("Back_2_Epic"), inv.qty("Jobberknoll_Byproduct"), inv.qty("Moonstone"), inv.money), (0, 1, 18, 100 - FEE_RARE.get()));
+        assert_eq!(inv.gear[0].off, 1);
+        // Nothing left to unpick.
+        let err = unpick(&l, &gc, &mut inv, "Back_2_Epic", &GearRef::Inst(w.iid), GearStat::Offence, who).unwrap_err();
+        assert_eq!(err, "you don't carry a spare Back_2_Epic");
+    }
+
+    #[test]
+    fn unpick_command() {
+        assert_eq!(parse_unpick("/loom unpick Back_2_Epic @Outfit off"), Some(Ok(("Back_2_Epic".into(), GearRef::Worn(5), GearStat::Offence))));
+        assert_eq!(parse_unpick("/Loom UNPICK Back_2_Epic #42 d"), Some(Ok(("Back_2_Epic".into(), GearRef::Inst(42), GearStat::Defence))));
+        assert!(parse_unpick("/loom unpick Back_2_Epic").is_some_and(|r| r.is_err()), "the usage");
+        assert_eq!(parse_unpick("/loom up #42 off"), None, "the client's own /loom lines are not taken");
+        assert_eq!(parse_unpick("/loomx unpick a b off"), None);
+        assert_eq!(shared::crafts::parse_command("/loom unpick Back_2_Epic @Outfit off"), None, "the client sends it as chat");
     }
 
     /// Loom-sink pass: where a Loom job may be done (require_room, room_open, outside, in_room, at_shop).

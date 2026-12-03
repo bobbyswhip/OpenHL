@@ -997,6 +997,7 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
                             for (it, q) in MOONLIT_PICK {
                                 let bonus = contraband::moonlit_bonus(q, cfg.moonlit_mul);
                                 s.bots[b].inv.add(it, q + bonus);
+                                flows.add(Role::Forager, it, "made", (q + bonus) as i64, 0);
                                 stats.moonlit_bonus += bonus;
                                 haul.push((it.to_owned(), q + bonus));
                             }

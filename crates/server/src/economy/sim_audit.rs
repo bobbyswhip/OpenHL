@@ -737,6 +737,42 @@ fn stage_rows(outs: &[Out]) -> Vec<String> {
         .collect()
 }
 
+/// Role pass: the most one role's median spendable a play-hour may be of another's in a Year band ([`roles_stay_even`]).
+/// e93a820 measured 2.98 / 2.31 / 2.46 (new / mid / late); the board spread over drops and forage 2.13 / 1.83 / 1.70
+/// alone, up to 2.26 beside the suite's other tests (they move process-wide properties while it runs).
+const ROLE_SPREAD: f64 = 2.4;
+/// e93a820's launch world created 58.6 g a player-hour (`stage_rates`, world bosses off).
+const LAUNCH_GOLD_PH: f64 = 58.7;
+
+/// Role pass: in the launch world of [`stage_rates`] (60 players, 3 seeds) no role's median spendable a play-hour is more
+/// than [`ROLE_SPREAD`] x another's in a Year band, the forager's doesn't fall from Years 1-2 to Years 6-7, and the world
+/// creates no more gold than before the board was spread.
+#[test]
+fn roles_stay_even() {
+    let Some(db) = game_db() else {
+        println!("roles_stay_even: no HL data on this machine; skipped");
+        return;
+    };
+    let outs: Vec<Out> = (0..3).map(|s| launch(60, s, 0, &db)).collect();
+    let medians = |lo: u8, hi: u8| {
+        [Role::Fighter, Role::Brewer, Role::Grower, Role::Forager].map(|role| {
+            let mut v: Vec<f64> = outs.iter().flat_map(|o| o.spendable.iter().filter(|(y, r, _)| (lo..=hi).contains(y) && *r == role).map(|t| t.2)).collect();
+            median(&mut v)
+        })
+    };
+    println!("| stage | all | Fighter | Brewer | Grower | Forager |\n|---|---:|---:|---:|---:|---:|\n{}", stage_rows(&outs).join("\n"));
+    for (st, lo, hi) in STAGES {
+        let m = medians(lo, hi);
+        let (min, max) = (m.iter().copied().fold(f64::MAX, f64::min), m.iter().copied().fold(0.0, f64::max));
+        assert!(min > 0.0 && max / min <= ROLE_SPREAD, "{st}: Fighter, Brewer, Grower, Forager {m:.1?} spread {:.2}", max / min);
+    }
+    let (new, late) = (medians(1, 2)[3], medians(6, 7)[3]);
+    assert!(late >= new * 0.8, "the forager falls with Year: {new:.1} -> {late:.1}");
+    let ph = outs.iter().map(per_h).sum::<f64>() / outs.len() as f64;
+    println!("created {ph:.2} g a player-hour");
+    assert!(ph <= LAUNCH_GOLD_PH, "the launch world creates {ph:.1} g a player-hour");
+}
+
 /// rc108: the stage-by-role table at today's defaults and under each recommendation, with the gold created a
 /// player-hour in the launch world (60 players, 3 seeds) and in the contraband gate's world (`contraband_sim_holds`:
 /// the most of 20 / 60 / 150 players x 3 seeds against its 85 g limit). `ROLE_VARIANTS` (comma list of labels) runs

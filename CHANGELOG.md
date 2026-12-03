@@ -14,9 +14,11 @@ topic tags) is described in `site/README.md`.
 - [economy] Lining the Pens: a weekly task for Year 3 and up. Bring 100 by-products from kept beasts, any mix, to the Beasts classroom (`/deliver`) for 15 house points; it pays no Galleons (`quests.standing_units`, `quests.standing_hp`, `quests.standing_items`).
 - [economy] Two new castle requests from Professor Howin: Unicorn hair (Year 4) and Thestral hair (Year 5). They pay what any daily task pays.
 - [economy] Stocking the Stores: a weekly task for every student. Bring 100 fight drops (Spider Fang, Wolf hair, Troll Mucus, Dugbog Pellets, Stench of the Dead), any mix, to the Potions classroom (`/deliver`) for 15 house points; it pays no Galleons (`quests.stores_units`, `quests.stores_hp`, `quests.stores_items`).
+- [gear] `/loom unpick <piece> <gear> off|def` unpicks a spare piece of gear into thread at the Loom: one by-product fewer for that level. Fees and Moonstone are unchanged.
 
 ### Changed
 
+- [economy] Shop orders ask for fewer crops and more fight drops and night-picked herbs: J. Pippin wants Spider Fang, Troll Mucus and Dugbog Pellets, Dogweed and Deathcap Shrivelfig, Fluxweed and Leaping Toadstool, and Eddie Thistlewood Spider Fang. The board pays no more than before.
 - [gear] Loom upgrades take three times HL's beast by-products per level (`loom.byproduct_mul`); Unicorn and Thestral hair stay at HL's count. Fees and Moonstone are unchanged.
 - [dungeons] Dungeon caches and Overland chests can hold gear trait recipes again, now that the Loom can weave them.
 - [economy] Five new Year 3 castle requests take the Diricawl, Hippogriff, Graphorn, Niffler and Giant Purple Toad by-products that kept beasts grow, which only the Loom's house project used before. They pay what any daily task pays.

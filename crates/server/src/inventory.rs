@@ -664,6 +664,11 @@ impl VendorCatalogRes {
         self.0.iter().find(|v| v.id == id)
     }
 
+    /// Gear pass: every shop line of gear, (item, price) (`economy::sim_loom`).
+    pub(crate) fn gear_lines<'a>(&'a self, cat: &'a GearCatalog) -> impl Iterator<Item = (&'a str, u32)> + 'a {
+        self.0.iter().flat_map(|v| v.lines.iter()).filter(|l| cat.slot_of(&l.item_id).is_some()).map(|l| (l.item_id.as_str(), l.price))
+    }
+
     /// rc107: the lowest line price any shop lists `item` at (`None`: no shop sells it).
     pub(crate) fn cheapest(&self, item: &str) -> Option<u32> {
         self.0.iter().filter_map(|v| v.lines.iter().find(|l| l.item_id == item)).map(|l| l.price).min()

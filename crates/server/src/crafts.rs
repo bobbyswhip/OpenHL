@@ -736,11 +736,27 @@ fn loom_requests(
     mut inv_tx: Query<&mut MessageSender<InventorySync>, With<ClientOf>>,
     // Loom-sink pass: Gladrags keeps the Loom while the Room is closed.
     (npcs, pop, school): (Query<(&shared::net::Npc, &Position), Without<ServerPlayer>>, Option<Res<crate::population::Population>>, Option<Res<crate::school::SchoolData>>),
+    infos: Query<&ClientInfo>,
 ) {
     let t = time.elapsed_secs();
     assists.0.retain(|a| a.2 > t);
-    let npc_list: Vec<(&shared::net::Npc, Vec3)> = if jobs.is_empty() { vec![] } else { npcs.iter().map(|(n, p)| (n, p.0)).collect() };
+    // Gear pass: `/loom unpick ...` chat lines (`loom::intercept`).
+    let unpicks: Vec<(Entity, String)> = loom::take_unpicks().into_iter().filter_map(|(link, line)| Some((infos.get(link).ok()?.player?, line))).collect();
+    let npc_list: Vec<(&shared::net::Npc, Vec3)> = if jobs.is_empty() && unpicks.is_empty() { vec![] } else { npcs.iter().map(|(n, p)| (n, p.0)).collect() };
     let at_shop = |w: &PlayerWorld, p: &Position| at_gladrags(w, p, &npc_list, pop.as_deref(), school.as_deref());
+    for (player, line) in unpicks {
+        let res = match loom::parse_unpick(&line) {
+            Some(Ok((piece, r, stat))) => work(&mut players, &assists, player, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::unpick(l, g, inv, &piece, &r, stat, who), t),
+            Some(Err(usage)) => Err(usage),
+            None => continue,
+        };
+        let (ok, text) = match res {
+            Ok(t) => (true, t),
+            Err(e) => (false, e),
+        };
+        info!("loom: {line}: {}{text}", if ok { "" } else { "refused: " });
+        loom_reply(&mut commands, &mut boxes, player, ok, text);
+    }
     for job in jobs.read() {
         let res: Result<String, String> = match &job.req {
             CraftsRequest::OpenLoom => Ok(String::new()),
@@ -758,8 +774,8 @@ fn loom_requests(
                     Ok(format!("You offer to work {name}'s next Loom job for {:.0} s.", loom::ASSIST_S.get()))
                 }
             }
-            CraftsRequest::Upgrade { gear: r, stat } => work(&mut players, &assists, job, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::upgrade(l, g, inv, r, *stat, who), t),
-            CraftsRequest::Trait { gear: r, recipe } => work(&mut players, &assists, job, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::weave(l, g, inv, r, recipe, who), t),
+            CraftsRequest::Upgrade { gear: r, stat } => work(&mut players, &assists, job.player, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::upgrade(l, g, inv, r, *stat, who), t),
+            CraftsRequest::Trait { gear: r, recipe } => work(&mut players, &assists, job.player, loom_cat.as_deref(), gear.as_deref(), store.as_deref(), bus.as_deref(), &mut inv_tx, &at_shop, |l, g, inv, who| loom::weave(l, g, inv, r, recipe, who), t),
             _ => continue,
         };
         let (ok, text) = match res {
@@ -767,18 +783,23 @@ fn loom_requests(
             Err(e) => (false, e),
         };
         info!("loom: {} {:?}: {}{text}", job.name, job.req, if ok { "" } else { "refused: " });
-        match outbox(&mut commands, &mut boxes, job.player) {
-            Some(mut b) => {
-                b.loom = true;
-                if text.is_empty() {
-                    b.send = true;
-                } else {
-                    b.tell(ok, text);
-                }
+        loom_reply(&mut commands, &mut boxes, job.player, ok, text);
+    }
+}
+
+/// A Loom answer in the player's next [`CraftsSync`] (with the Loom's pieces).
+fn loom_reply(commands: &mut Commands, boxes: &mut Query<&mut CraftsOutbox>, player: Entity, ok: bool, text: String) {
+    match outbox(commands, boxes, player) {
+        Some(mut b) => {
+            b.loom = true;
+            if text.is_empty() {
+                b.send = true;
+            } else {
+                b.tell(ok, text);
             }
-            None => {
-                commands.entity(job.player).try_insert(CraftsOutbox { send: true, loom: true, ok, text });
-            }
+        }
+        None => {
+            commands.entity(player).try_insert(CraftsOutbox { send: true, loom: true, ok, text });
         }
     }
 }
@@ -788,7 +809,7 @@ fn loom_requests(
 fn work(
     players: &mut Query<(Entity, &PlayerName, &ServerPlayer, &Position, &PlayerWorld, &mut Inventory, &mut Crafting, Option<&mut Persisted>, &mut GearPower)>,
     assists: &LoomAssists,
-    job: &CraftsJob,
+    player: Entity,
     loom_cat: Option<&LoomCatalog>,
     gear: Option<&GearCatalog>,
     store: Option<&Store>,
@@ -799,7 +820,7 @@ fn work(
     t: f32,
 ) -> Result<String, String> {
     let (Some(lc), Some(gc)) = (loom_cat, gear) else { return Err("the Loom isn't set up on this server".into()) };
-    let Ok((_, name, _, pos, world, _, cr, _, _)) = players.get(job.player) else { return Err("not loaded".into()) };
+    let Ok((_, name, _, pos, world, _, cr, _, _)) = players.get(player) else { return Err("not loaded".into()) };
     let outside = loom::outside_room();
     loom::place(loom::REQUIRE_ROOM.get(), shared::ror::enabled(), outside, in_room(world), outside && at_shop(world, pos))?;
     let own_master = cr.skills.allows(Craft::Enchanting);
@@ -813,7 +834,7 @@ fn work(
     let helper = helping.map(|h| h.0);
     // rc98: the worker's Enchanting 50 (the master standing by, when one works the piece).
     let reweave_cut = helping.map_or(own_cut, |h| h.1);
-    let Ok((_, _, sp, _, _, mut inv, mut cr, mut persisted, mut gp)) = players.get_mut(job.player) else { return Err("not loaded".into()) };
+    let Ok((_, _, sp, _, _, mut inv, mut cr, mut persisted, mut gp)) = players.get_mut(player) else { return Err("not loaded".into()) };
     if !cr.is_ready() || persisted.as_ref().is_some_and(|p| !p.ready_for_craft()) {
         return Err("your character is still loading".into());
     }
@@ -834,7 +855,7 @@ fn work(
     if let Ok(mut tx) = inv_tx.get_mut(sp.link) {
         tx.send::<ReliableChannel>(inv.sync());
     }
-    crate::quests::emit(bus, job.player, crate::quests::model::Ev::GearUpgrade);
+    crate::quests::emit(bus, player, crate::quests::model::Ev::GearUpgrade);
     let mut text = worked.text.clone();
     // The assisting master trains Enchanting.
     if let Some(h) = helper

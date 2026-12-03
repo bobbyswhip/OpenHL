@@ -123,3 +123,65 @@ fn loom_absorbs_kept_beasts() {
     println!("  a Legendary kit takes {legendary} by-products; a {free_pens:.0}-beast keeper grows {keen:.0} a day");
     assert!(legendary as f64 > keen, "a Legendary kit's {legendary} by-products are more than a keen keeper's {keen:.0} a day");
 }
+
+/// Gear pass: every Rare-or-finer piece the dungeons drop now has a taker beyond being worn and the capped buy-back (the
+/// Loom unpicks it into thread for an upgrade of its rarity or coarser), and unpicking makes no upgrade cheaper in gold:
+/// the fee is the same, and no shop sells a piece for less than the by-products it pays for (at their scaled price).
+/// With every level unpicked a kit still takes all but one by-product a level.
+#[test]
+fn dungeon_gear_feeds_the_loom() {
+    let Some(db) = game_db() else {
+        println!("dungeon_gear_feeds_the_loom: no HL data on this machine; skipped");
+        return;
+    };
+    let conn = rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let l = LoomCatalog::load(&conn);
+    let gc = crate::inventory::GearCatalog::load(&conn);
+    let pools = crate::dungeon_loot::GearPools::load(&conn);
+    let w = world_of(&db);
+    let mut vendors = crate::inventory::VendorCatalogRes::load_for_test(&conn, &w.items);
+    vendors.price_gear(&gc);
+    println!("| rarity | dungeon pieces | thread worth at most g | cheapest shop piece g |\n|---|---:|---:|---:|");
+    for (k, r) in crate::dungeon_loot::GEAR_RARITIES.iter().enumerate() {
+        let pieces: Vec<&String> = pools.by[k].iter().flatten().collect();
+        if !l.works(*r) {
+            assert!(pieces.iter().all(|p| loom::unpicks(&gc, p, Rarity::Rare).is_err()), "{r:?} pieces are too coarse for the Loom");
+            continue;
+        }
+        assert!(!pieces.is_empty(), "{r:?}: the dungeons drop pieces");
+        for p in &pieces {
+            loom::unpicks(&gc, p, *r).unwrap_or_else(|e| panic!("{p}: {e}"));
+        }
+        // What a piece's thread saves at the dearest level, against the cheapest shop piece that could stand in for it.
+        let mut worth = 0u32;
+        for stat in [GearStat::Offence, GearStat::Defence] {
+            for level in 0..3u8 {
+                let (Some(full), Some(thread)) = (loom::upgrade_cost(&l, *r, stat, level), loom::unpick_cost(&l, *r, stat, level)) else { continue };
+                assert_eq!(full.1, thread.1, "{r:?} {stat:?} {level}: the same fee");
+                let saved: u32 = full.0.iter().map(|(i, q)| (q - thread.0.iter().find(|t| t.0 == *i).map_or(0, |t| t.1)) * w.items.buy_price(i)).sum();
+                worth = worth.max(saved);
+            }
+        }
+        let shop = vendors.gear_lines(&gc).filter(|(i, _)| gc.rarity_of(i) >= *r).map(|(_, g)| g).min();
+        println!("| {r:?} | {} | {worth} | {} |", pieces.len(), shop.map_or("-".into(), |g| g.to_string()));
+        if let Some(g) = shop {
+            assert!(g >= worth, "{r:?}: a {g} g shop piece pays {worth} g of by-products");
+        }
+    }
+    // The keepers keep their market: what a kit takes with every level unpicked.
+    let slots = GearSlot::ALL.len() as u32;
+    let unpicked = |r: Rarity| {
+        let mut bp = 0;
+        for stat in [GearStat::Offence, GearStat::Defence] {
+            for level in 0..3u8 {
+                bp += loom::unpick_cost(&l, r, stat, level).map_or(0, |c| c.0.iter().filter(|(i, _)| i != "Moonstone").map(|(_, q)| *q).sum::<u32>());
+            }
+        }
+        bp * slots
+    };
+    for r in [Rarity::Rare, Rarity::Epic, Rarity::Legendary] {
+        let (full, thread) = (full_piece(&l, r).0 * slots, unpicked(r));
+        println!("  {r:?} kit: {full} by-products, {thread} with every level unpicked");
+        assert!(thread + 6 * slots >= full, "{r:?}: thread pays at most one by-product a level");
+    }
+}

@@ -134,7 +134,7 @@ pub const GAME_COMMANDS: &[(&str, &str)] = &[
     ("room", "/room plot | vivarium | rent [1|2] | conjure|run|take <generator> | feed | brush | release <beast> | breed <species> | licence | pens <biome> | visit <name> | home | invite <name|group> | uninvite <name> | guests group|invited — your Room of Requirement"),
     ("decor", "/decor | conjure <kind> [style N] [colour C] [spot N|near|here] | move <id> [spot N|near|here] | style <id> <N> [colour] | vanish <id> — decorate your Room of Requirement (Conjuration in the Room)"),
     ("fence", "/fence <item> [qty] — sell beast by-products to a poacher at a camp (risky)"),
-    ("loom", "/loom [open] | up <gear> off|def | trait <gear> <recipe> | assist <name> — the Enchanted Loom in the Room of Requirement"),
+    ("loom", "/loom [open] | up <gear> off|def | trait <gear> <recipe> | unpick <piece> <gear> off|def | assist <name> — the Enchanted Loom in the Room of Requirement"),
     ("craft", "/craft [master|drop <craft>] — your craft skills and masteries"),
     ("project", "/project [donate <item> [qty]] — your house's project (E at your house chest)"),
     ("group", "/group [invite <name> | accept | decline | leave | kick <name> | lead <name>] — your study group (/p to talk to it)"),
@@ -159,7 +159,7 @@ static ROOM_BEASTS: (&str, &str) = ("room", "/room vivarium | feed | brush | rel
 static ROOM_REFINER: (&str, &str) = ("room", "/room conjure|run|take refiner — your Material Refiner");
 static ROOM_COMPOSTER: (&str, &str) = ("room", "/room conjure|run|take composter — your Dung Composter");
 /// Loom-sink pass: `/loom`'s line while the Room is closed and the Loom works at Gladrags (`loom.outside_room`).
-static LOOM_GLADRAGS: (&str, &str) = ("loom", "/loom [open] | up <gear> off|def | trait <gear> <recipe> | assist <name> — the Enchanted Loom at Gladrags Wizardwear in Hogsmeade");
+static LOOM_GLADRAGS: (&str, &str) = ("loom", "/loom [open] | up <gear> off|def | trait <gear> <recipe> | unpick <piece> <gear> off|def | assist <name> — the Enchanted Loom at Gladrags Wizardwear in Hogsmeade");
 
 /// `/help`'s list of [`GAME_COMMANDS`] (empty with `OPENHL_HELP_GAME_COMMANDS=0`). rc76 (launch audit A5):
 /// while the Room of Requirement is closed (`ror.enabled` false) its `/room`, `/decor` and `/loom` are left out
@@ -902,6 +902,10 @@ fn collect(
                         }
                         // rc124: `/room release <beast>` (`crate::vivarium`).
                         if crate::vivarium::intercept(link, &text) {
+                            continue;
+                        }
+                        // Gear pass: `/loom unpick ...` (`crate::economy::loom`).
+                        if crate::economy::loom::intercept(link, &text) {
                             continue;
                         }
                         host.commands.push(PendingCommand { sender: Some(me.id), link: Some(link), line: text });

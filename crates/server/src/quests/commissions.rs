@@ -150,8 +150,12 @@ pub mod tuning {
         /// and Kneazle whiskers and Spintwitches for Fwooper and Jobberknoll feathers. Their 550 g of shop value came
         /// off the growers' lines (Mallowsweet 20 -> 8, Knotgrass 15 -> 8, Mandrake 3 -> 2; Mallowsweet now goes to
         /// keepers as feed), so the board promises what it did.
+        /// Role pass: J. Pippin also buys fight drops (Spider Fang, Troll Mucus, Dugbog Pellets) and Dogweed and Deathcap
+        /// the night-picked herbs (Shrivelfig, Fluxweed, Leaping Toadstool). Their 530 g of shop value came off the
+        /// growers' lines (Mallowsweet, Knotgrass and Dittany 1 each) and Moonstone (50 -> 30), so the board promises
+        /// no more than it did (`economy::sim_audit::roles_stay_even`).
         #[prop()]
-        pub static COMMISSIONS_ROOM_CLOSED: String = "PercivalPippin:Maxima:10,PercivalPippin:AMFillPotion:5,PercivalPippin:AutoDamagePotion:2,PercivalPippin:WoundCleaning:10,TimothyTeasdale:Mallowsweet_Byproduct:8,TimothyTeasdale:Knotgrass_Byproduct:8,FlorenceGreen:Mandrake_Byproduct:2,FlorenceGreen:VenomousTentacula_Byproduct:2,ThomasBrown:Moonstone:50,LeonaPeck:Dittany_Byproduct:6,AlbieWeekes:Wolf_Byproduct:10,LeonaPeck:Puffskein_Byproduct:4,LeonaPeck:Kneazle_Byproduct:2,AlbieWeekes:Fwooper_Byproduct:3,AlbieWeekes:Jobberknoll_Byproduct:4".to_owned();
+        pub static COMMISSIONS_ROOM_CLOSED: String = "PercivalPippin:Maxima:10,PercivalPippin:AMFillPotion:5,PercivalPippin:AutoDamagePotion:2,PercivalPippin:WoundCleaning:10,TimothyTeasdale:Mallowsweet_Byproduct:1,TimothyTeasdale:Knotgrass_Byproduct:1,FlorenceGreen:Mandrake_Byproduct:2,FlorenceGreen:VenomousTentacula_Byproduct:2,ThomasBrown:Moonstone:30,LeonaPeck:Dittany_Byproduct:1,AlbieWeekes:Wolf_Byproduct:10,LeonaPeck:Puffskein_Byproduct:4,LeonaPeck:Kneazle_Byproduct:2,AlbieWeekes:Fwooper_Byproduct:3,AlbieWeekes:Jobberknoll_Byproduct:4,PercivalPippin:Spider_Fang:13,PercivalPippin:TrollMucus:8,PercivalPippin:Dugbog_Pellet:3,FlorenceGreen:Shrivelfig_Byproduct:2,FlorenceGreen:Fluxweed_Byproduct:2,FlorenceGreen:LeapingToadstool_Byproduct:2".to_owned();
         /// rc78: an order for an item a shop sells pays at most this share of the least that shop line ever
         /// asks (its floor, `economy.price_min_mul` x the scaled price), Market Day included, so buying from
         /// the shop to deliver never pays (arbitrage). 0: no cap (rc77).
@@ -169,9 +173,10 @@ pub mod tuning {
         pub static COMMISSION_BREW_MIN_UNITS: u32 = 1;
         /// Hamlet boards: what each hamlet shopkeeper may ask for, as `shopkeeper:HL item:units` (units sized like
         /// the board). A shopkeeper posts one of its entries a day, in turn, and a second when a market event in force
-        /// wants one of them; never what its own shop sells. Empty: no hamlet orders.
+        /// wants one of them; never what its own shop sells. Empty: no hamlet orders. Role pass: Eddie Thistlewood asks
+        /// for Spider Fangs in place of Knotgrass (the same shop value).
         #[prop()]
-        pub static HAMLET_ORDERS: String = "AgnesCoffey:Knotgrass_Byproduct:8,AgnesCoffey:Fwooper_Byproduct:4,BernardNdiaye:WoundCleaning:6,BernardNdiaye:Mandrake_Byproduct:2,ClaireBeaumont:Dittany_Byproduct:8,ClaireBeaumont:Maxima:3,CliffordCromwell:WoundCleaning:6,CliffordCromwell:Puffskein_Byproduct:3,EdgarAdley:Mallowsweet_Byproduct:8,EdgarAdley:StenchOfTheDead:3,EddieThistlewood:Knotgrass_Byproduct:8,EddieThistlewood:Jobberknoll_Byproduct:4,FatimahLawang:Mallowsweet_Byproduct:8,FatimahLawang:Kneazle_Byproduct:2,HermenegildaNavarro:Dittany_Byproduct:8,HermenegildaNavarro:Mooncalf_Byproduct:3,IndiraWolff:WoundCleaning:6,IndiraWolff:InvisibilityPotion:2,JalalSehmi:Mallowsweet_Byproduct:8,JalalSehmi:Mooncalf_Byproduct:3,PadraicHaggarty:Dittany_Byproduct:8,PadraicHaggarty:Edurus:3".to_owned();
+        pub static HAMLET_ORDERS: String = "AgnesCoffey:Knotgrass_Byproduct:8,AgnesCoffey:Fwooper_Byproduct:4,BernardNdiaye:WoundCleaning:6,BernardNdiaye:Mandrake_Byproduct:2,ClaireBeaumont:Dittany_Byproduct:8,ClaireBeaumont:Maxima:3,CliffordCromwell:WoundCleaning:6,CliffordCromwell:Puffskein_Byproduct:3,EdgarAdley:Mallowsweet_Byproduct:8,EdgarAdley:StenchOfTheDead:3,EddieThistlewood:Spider_Fang:24,EddieThistlewood:Jobberknoll_Byproduct:4,FatimahLawang:Mallowsweet_Byproduct:8,FatimahLawang:Kneazle_Byproduct:2,HermenegildaNavarro:Dittany_Byproduct:8,HermenegildaNavarro:Mooncalf_Byproduct:3,IndiraWolff:WoundCleaning:6,IndiraWolff:InvisibilityPotion:2,JalalSehmi:Mallowsweet_Byproduct:8,JalalSehmi:Mooncalf_Byproduct:3,PadraicHaggarty:Dittany_Byproduct:8,PadraicHaggarty:Edurus:3".to_owned();
         /// Hamlet boards: the most of the Hogsmeade board's promised galleons the hamlet orders take (at least one unit
         /// of a Year 1-2 good while the board holds it); the Hogsmeade orders shrink by what they take, so the day
         /// promises no more than before. 0: no hamlet orders.
@@ -1977,18 +1982,18 @@ mod tests {
     }
 
     /// Beast-loop pass: the Room-closed board asks keepers for beast by-products (Brood and Peck's Puffskein fur and
-    /// Kneazle whiskers, Spintwitches' Fwooper and Jobberknoll feathers) and promises what the rc160 board did: the same
-    /// shop value at the scaled prices and the same pay at the living-value rule, so no new gold; any day's budget still
-    /// caps what is posted.
+    /// Kneazle whiskers, Spintwitches' Fwooper and Jobberknoll feathers); the role pass, fighters for their drops and
+    /// night foragers for their herbs. It promises what the rc160 board did: the same shop value at the scaled prices and
+    /// no more pay at the living-value rule, so no new gold; any day's budget still caps what is posted.
     #[test]
     fn the_closed_board_asks_keepers_for_by_products() {
         const RC160: &str = "PercivalPippin:Maxima:10,PercivalPippin:AMFillPotion:5,PercivalPippin:AutoDamagePotion:2,PercivalPippin:WoundCleaning:10,TimothyTeasdale:Mallowsweet_Byproduct:20,TimothyTeasdale:Knotgrass_Byproduct:15,FlorenceGreen:Mandrake_Byproduct:3,FlorenceGreen:VenomousTentacula_Byproduct:2,ThomasBrown:Moonstone:50,LeonaPeck:Dittany_Byproduct:6,AlbieWeekes:Wolf_Byproduct:10";
         // HL `EconomyValue` / 5.
         let shop_price = |i: &str| match i {
             "Moonstone" => 4,
-            "Wolf_Byproduct" => 10,
-            "WoundCleaning" | "Mallowsweet_Byproduct" | "Dittany_Byproduct" => 20,
-            "Knotgrass_Byproduct" | "Puffskein_Byproduct" | "Jobberknoll_Byproduct" => 30,
+            "Wolf_Byproduct" | "Spider_Fang" => 10,
+            "WoundCleaning" | "Mallowsweet_Byproduct" | "Dittany_Byproduct" | "TrollMucus" | "Dugbog_Pellet" => 20,
+            "Knotgrass_Byproduct" | "Puffskein_Byproduct" | "Jobberknoll_Byproduct" | "Shrivelfig_Byproduct" | "Fluxweed_Byproduct" | "LeapingToadstool_Byproduct" => 30,
             "Fwooper_Byproduct" => 50,
             "Maxima" => 60,
             "Kneazle_Byproduct" => 80,
@@ -1998,14 +2003,17 @@ mod tests {
             other => panic!("{other} unpriced"),
         };
         let (old, new) = (parse_board(RC160), parse_board(&COMMISSIONS_ROOM_CLOSED.default_value()));
-        let beasts: Vec<(&str, &str)> = new.iter().filter(|(_, i, _)| !old.iter().any(|o| o.1 == *i)).map(|(v, i, _)| (v.as_str(), i.as_str())).collect();
-        assert_eq!(beasts, [("LeonaPeck", "Puffskein_Byproduct"), ("LeonaPeck", "Kneazle_Byproduct"), ("AlbieWeekes", "Fwooper_Byproduct"), ("AlbieWeekes", "Jobberknoll_Byproduct")]);
-        assert!(beasts.iter().all(|(v, _)| shop(v).0 != shop("").0 && !why(&CommissionRow { vendor: (*v).into(), ..Default::default() }).is_empty()), "named shopkeepers");
+        let added: Vec<(&str, &str)> = new.iter().filter(|(_, i, _)| !old.iter().any(|o| o.1 == *i)).map(|(v, i, _)| (v.as_str(), i.as_str())).collect();
+        let beasts = [("LeonaPeck", "Puffskein_Byproduct"), ("LeonaPeck", "Kneazle_Byproduct"), ("AlbieWeekes", "Fwooper_Byproduct"), ("AlbieWeekes", "Jobberknoll_Byproduct")];
+        let roles = [("PercivalPippin", "Spider_Fang"), ("PercivalPippin", "TrollMucus"), ("PercivalPippin", "Dugbog_Pellet"), ("FlorenceGreen", "Shrivelfig_Byproduct"), ("FlorenceGreen", "Fluxweed_Byproduct"), ("FlorenceGreen", "LeapingToadstool_Byproduct")];
+        assert_eq!(added, beasts.iter().chain(roles.iter()).copied().collect::<Vec<_>>());
+        assert!(added.iter().all(|(v, _)| shop(v).0 != shop("").0 && !why(&CommissionRow { vendor: (*v).into(), ..Default::default() }).is_empty()), "named shopkeepers");
         let value = |b: &[(String, String, u32)], unit: &dyn Fn(&str) -> u32| b.iter().map(|(_, i, q)| unit(i) * q).sum::<u32>();
         assert_eq!(value(&new, &shop_price), value(&old, &shop_price), "the same shop value");
-        // A fresh Exchange: each order pays 1.2 x half the shop price (`pay_basis`); the board promises the same.
+        // A fresh Exchange: each order pays 1.2 x half the shop price (`pay_basis`); the board promises no more (Moonstone's
+        // pay rounds up, and the role pass asks for less of it).
         let pay = |i: &str| unit_pay(shop_price(i) / 2, 1.0, false);
-        assert_eq!(value(&new, &pay), value(&old, &pay), "the same promised gold");
+        assert!(value(&new, &pay) <= value(&old, &pay), "no more promised gold: {} > {}", value(&new, &pay), value(&old, &pay));
         for yesterday_h in [0, 4, 30, 120] {
             let tpl = reserve_board(&scale_board(&new, yesterday_h * 3600));
             let budget = board_budget(budget_for(yesterday_h * 3600));
@@ -2015,7 +2023,27 @@ mod tests {
             }
         }
         let rich = plan(3, 100_000, &new, &[], |i| shop_price(i) / 2, false);
-        assert!(beasts.iter().all(|(_, b)| rich.iter().any(|r| r.item == *b)), "a big budget posts every beast order");
+        assert!(added.iter().all(|(_, b)| rich.iter().any(|r| r.item == *b)), "a big budget posts every new order");
+    }
+
+    /// Role pass: each hamlet entry asks for no more shop value than e93a820's in its place.
+    #[test]
+    fn hamlet_orders_keep_their_value() {
+        const E93A820: &str = "AgnesCoffey:Knotgrass_Byproduct:8,AgnesCoffey:Fwooper_Byproduct:4,BernardNdiaye:WoundCleaning:6,BernardNdiaye:Mandrake_Byproduct:2,ClaireBeaumont:Dittany_Byproduct:8,ClaireBeaumont:Maxima:3,CliffordCromwell:WoundCleaning:6,CliffordCromwell:Puffskein_Byproduct:3,EdgarAdley:Mallowsweet_Byproduct:8,EdgarAdley:StenchOfTheDead:3,EddieThistlewood:Knotgrass_Byproduct:8,EddieThistlewood:Jobberknoll_Byproduct:4,FatimahLawang:Mallowsweet_Byproduct:8,FatimahLawang:Kneazle_Byproduct:2,HermenegildaNavarro:Dittany_Byproduct:8,HermenegildaNavarro:Mooncalf_Byproduct:3,IndiraWolff:WoundCleaning:6,IndiraWolff:InvisibilityPotion:2,JalalSehmi:Mallowsweet_Byproduct:8,JalalSehmi:Mooncalf_Byproduct:3,PadraicHaggarty:Dittany_Byproduct:8,PadraicHaggarty:Edurus:3";
+        let shop_price = |i: &str| match i {
+            "Spider_Fang" => 10,
+            "Knotgrass_Byproduct" => 30,
+            _ => 0,
+        };
+        let (old, new) = (parse_board(E93A820), parse_board(&HAMLET_ORDERS.default_value()));
+        assert_eq!(old.len(), new.len());
+        for (o, n) in old.iter().zip(&new) {
+            assert_eq!(o.0, n.0, "the same shopkeepers in order");
+            if o != n {
+                assert!(shop_price(&n.1) * n.2 <= shop_price(&o.1) * o.2 && shop_price(&n.1) > 0, "{n:?} for {o:?}");
+            }
+        }
+        assert!(new.iter().any(|e| e.1 == "Spider_Fang"), "a hamlet asks for a fight drop");
     }
 
     /// rc153: the board's template as `post_today` builds it (the Room-closed default, Gladrags' gear line, the reserve).

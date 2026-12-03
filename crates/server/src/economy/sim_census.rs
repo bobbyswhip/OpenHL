@@ -265,6 +265,10 @@ impl Census {
             }
             if w.items.is_gear(&i) {
                 c.used(&i, "worn");
+                // Gear pass: a spare Rare-or-finer piece is unpicked into thread at the Loom.
+                if loom.works(gear.rarity_of(&i)) {
+                    c.used(&i, format!("Loom unpick {loom_at}"));
+                }
             }
             let ty = w.items.item_type(&i).unwrap_or_default();
             if ty == "GearAesthetic" {
