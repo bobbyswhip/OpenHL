@@ -446,6 +446,8 @@ fn poll_prep(mut front: ResMut<Front>, mut state: ResMut<LauncherState>, mut loa
                 info!("launcher: prep done in {ms:.0} ms (at {now:.1} s)");
             }
             PrepEvent::Failed(e) => {
+                // A full disk or a missing install is the player's to fix; anything else is offered as a report.
+                crate::release::autoreport::setup_failed(&e);
                 error!("launcher: prep failed: {e}");
                 state.prep_error = Some(e);
                 state.dirty = true;
@@ -464,6 +466,7 @@ fn poll_prep(mut front: ResMut<Front>, mut state: ResMut<LauncherState>, mut loa
                 load.write(crate::world::stream::LoadWorld { dir });
             }
             None => {
+                crate::release::autoreport::setup_failed("no world.json (runtime world or cache)");
                 state.prep_error = Some("no world.json (runtime world or cache)".into());
                 state.dirty = true;
             }
@@ -1979,6 +1982,13 @@ fn loading(
             JoinVerdict::NeverStarted => Some(format!("couldn't start connecting to the server ({since:.0} s)")),
         };
         if let Some(why) = why {
+            // A server that never answers is offline (expected); one that took us in but never placed
+            // the character, or a load that never started connecting, is our bug.
+            if why.starts_with("the server never answered") {
+                crate::release::autoreport::expected(&why);
+            } else {
+                crate::release::autoreport::text(bugreport::Kind::Launch, &why);
+            }
             error!("launcher: {why}");
             commands.insert_resource(crate::net::NetFailure(why));
         }

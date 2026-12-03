@@ -2515,6 +2515,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bugreport"
+version = "1.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2767,7 +2777,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "client"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "ash",
@@ -2776,6 +2786,7 @@ dependencies = [
  "bevy-tnua",
  "bevy-tnua-avian3d",
  "bevy_enhanced_input",
+ "bugreport",
  "console_error_panic_hook",
  "cpal 0.18.2",
  "getrandom 0.2.17",
@@ -2803,6 +2814,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "shared",
  "sysinfo",
  "tracing",
@@ -4662,7 +4674,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hlassets"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "bevy_mikktspace",
@@ -4975,9 +4987,10 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
+ "bugreport",
  "ring",
  "serde",
  "serde_json",
@@ -7092,7 +7105,7 @@ dependencies = [
 
 [[package]]
 name = "packs"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "png",
  "serde",
@@ -7447,7 +7460,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-host"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -8623,7 +8636,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -8698,7 +8711,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "avian3d",
  "base64",

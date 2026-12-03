@@ -964,6 +964,58 @@ impl DownloadOpts {
 /// (`http://` too, for a local test service). HTTP/1.0, so the answer is never chunked. Returns the
 /// status and body.
 pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u16, Vec<u8>), AccountError> {
+    parse_response(&public_exchange(method, url, body, Duration::from_secs(6), Duration::from_secs(15), Duration::from_secs(10), MAX_RESPONSE)?)
+}
+
+/// One JSON POST for the error reporter (`bugreport`): connect within `connect`, everything within
+/// about `total`. Returns the status, `Retry-After` in seconds (if given) and the body; any status
+/// is an `Ok` (the caller judges it by status only).
+pub fn public_post(url: &str, json: &[u8], connect: Duration, total: Duration) -> Result<(u16, Option<u64>, Vec<u8>), AccountError> {
+    let raw = public_exchange("POST", url, Some(json), connect, total, total, MAX_RESPONSE)?;
+    let retry_after = header(&raw, "retry-after").and_then(|v| v.parse::<u64>().ok());
+    let (status, body) = parse_response(&raw)?;
+    Ok((status, retry_after, body))
+}
+
+/// A GET that follows up to 5 redirects (never from https to http), for public downloads such as the
+/// launcher's update check (`launcher::update`; GitHub's release links redirect). Bodies up to `max`
+/// bytes; any status is an `Ok`.
+pub fn public_get(url: &str, connect: Duration, total: Duration, max: usize) -> Result<(u16, Vec<u8>), AccountError> {
+    let mut url = url.to_owned();
+    for _ in 0..6 {
+        let raw = public_exchange("GET", &url, None, connect, total, total, max.saturating_add(64 * 1024))?;
+        let (status, body) = parse_response(&raw)?;
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Ok((status, body));
+        }
+        let loc = header(&raw, "location").ok_or_else(|| AccountError::Protocol(format!("{url}: a redirect without Location")))?;
+        let next = if loc.starts_with("https://") || loc.starts_with("http://") {
+            loc
+        } else if loc.starts_with('/') {
+            let scheme_end = url.find("://").map_or(0, |i| i + 3);
+            let host_end = url[scheme_end..].find('/').map_or(url.len(), |i| scheme_end + i);
+            format!("{}{loc}", &url[..host_end])
+        } else {
+            return Err(AccountError::Protocol(format!("{url}: unusable redirect {loc:?}")));
+        };
+        if url.starts_with("https://") && !next.starts_with("https://") {
+            return Err(AccountError::Tls(format!("{url}: a redirect from https to http was refused")));
+        }
+        url = next;
+    }
+    Err(AccountError::Protocol(format!("{url}: too many redirects")))
+}
+
+/// A response header's value (the first one named `name`, any case), trimmed.
+fn header(raw: &[u8], name: &str) -> Option<String> {
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+    String::from_utf8_lossy(&raw[..end]).split("\r\n").skip(1).filter_map(|l| l.split_once(':')).find(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_owned())
+}
+
+/// Sends one HTTP/1.0 request and reads the raw answer (`connect`, `read` and `write` timeouts; at
+/// most `cap` bytes).
+#[allow(clippy::too_many_arguments)]
+fn public_exchange(method: &str, url: &str, body: Option<&[u8]>, connect: Duration, read: Duration, write: Duration, cap: usize) -> Result<Vec<u8>, AccountError> {
     let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -978,9 +1030,9 @@ pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u
     // service saw, so the ticket request must leave over the same family (docs/design/accounts.md).
     let addrs: Vec<SocketAddr> = with_port.to_socket_addrs().map_err(|e| AccountError::Network(format!("{hostport}: {e}")))?.collect();
     let addr = prefer_ipv4(&addrs).ok_or_else(|| AccountError::Network(format!("{hostport}: no address")))?;
-    let tcp = TcpStream::connect_timeout(&addr, Duration::from_secs(6)).map_err(|e| AccountError::Network(format!("{hostport}: {e}")))?;
-    let _ = tcp.set_read_timeout(Some(Duration::from_secs(15)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(10)));
+    let tcp = TcpStream::connect_timeout(&addr, connect).map_err(|e| AccountError::Network(format!("{hostport}: {e}")))?;
+    let _ = tcp.set_read_timeout(Some(read));
+    let _ = tcp.set_write_timeout(Some(write));
     let body = body.unwrap_or_default();
     let mut req = format!("{method} {path} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: openhl/{}\r\nAccept: application/json\r\nContent-Length: {}\r\n", crate::version::VERSION, body.len()).into_bytes();
     if !body.is_empty() {
@@ -999,13 +1051,13 @@ pub fn public_request(method: &str, url: &str, body: Option<&[u8]>) -> Result<(u
         let conn = rustls::ClientConnection::new(Arc::new(config), name).map_err(|e| AccountError::Tls(e.to_string()))?;
         let mut s = rustls::StreamOwned::new(conn, tcp);
         s.write_all(&req).map_err(|e| AccountError::Tls(e.to_string()))?;
-        read_capped(&mut s, MAX_RESPONSE).map_err(|e| AccountError::Tls(e.to_string()))?
+        read_capped(&mut s, cap).map_err(|e| AccountError::Tls(e.to_string()))?
     } else {
         let mut s = tcp;
         s.write_all(&req).map_err(|e| AccountError::Network(e.to_string()))?;
-        read_capped(&mut s, MAX_RESPONSE).map_err(|e| AccountError::Network(e.to_string()))?
+        read_capped(&mut s, cap).map_err(|e| AccountError::Network(e.to_string()))?
     };
-    parse_response(&raw)
+    Ok(raw)
 }
 
 /// The first IPv4 address, else the first of any family.
@@ -1060,6 +1112,27 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), AccountError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `public_get` follows a relative redirect on a local mock (never a live host) and reads the body.
+    #[test]
+    fn public_get_follows_redirects() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let mut paths = vec![];
+            for answer in ["HTTP/1.1 302 Found\r\nLocation: /real/file.json\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"v\":\"1.0\"}"] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                paths.push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
+                s.write_all(answer.as_bytes()).unwrap();
+            }
+            paths
+        });
+        let (status, body) = public_get(&format!("{base}/latest/download/x.json"), Duration::from_secs(5), Duration::from_secs(10), 1024).unwrap();
+        assert_eq!((status, body.as_slice()), (200, &b"{\"v\":\"1.0\"}"[..]));
+        assert_eq!(server.join().unwrap(), ["GET /latest/download/x.json HTTP/1.0", "GET /real/file.json HTTP/1.0"]);
+    }
 
     /// `ServerInfo.pack` from a hostile server: a bad id, hash or size drops the summary; the
     /// version is display text.

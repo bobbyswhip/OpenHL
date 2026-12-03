@@ -426,6 +426,9 @@ fn main() {
     match std::env::args().nth(1).as_deref() {
         // The exit-notice helper (release.rs): one message box, no GPU lock, no window of ours.
         Some(release::NOTICE_ARG) => return release::notice_main(std::env::args().skip(2)),
+        // The error-report sender (release/autoreport.rs): one dialog, then exit.
+        Some(release::autoreport::SEND_ARG) => return release::autoreport::send_main(std::env::args().skip(2)),
+        Some(release::autoreport::TEST_ARG) => return release::autoreport::test_main(),
         _ => {}
     }
     // A panic that unwinds out of the app (a Bevy system's panic is re-raised on this thread)
@@ -456,6 +459,7 @@ fn run() {
     // that server selected (launcher::link; checked strictly there, never run as a command).
     let link = launcher::link::from_args(&std::env::args().skip(1).collect::<Vec<_>>());
     let cmd = if link.is_some() { None } else { cmd };
+    release::autoreport::set_app(if cmd.is_none() { bugreport::App::Launcher } else { bugreport::App::Client });
     if link.is_some() {
         // Started by Windows from the URL protocol: run from the install folder, as the shortcut does.
         if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
@@ -471,6 +475,8 @@ fn run() {
         Some("play") if play::is_headless(&std::env::args().collect::<Vec<_>>()) => None,
         None | Some(_) => {
             release::set_windowed();
+            // What an earlier run left (a crash, a hard exit) is offered now.
+            release::autoreport::session_start();
             match (&link, gpu_lock_or_busy(link.is_none())) {
                 (_, Ok(f)) => f,
                 // OpenHL is already open: the link goes to its launcher, which selects the server.
@@ -542,6 +548,7 @@ fn run() {
         Some("prepare") => {
             if let Err(e) = release::prepare_main(std::env::args().skip(2)) {
                 eprintln!("prepare: {e:#}");
+                release::autoreport::setup_failed(&format!("{e:#}"));
                 std::process::exit(1);
             }
         }
@@ -638,6 +645,8 @@ fn run() {
             "openhl client\nusage: openhl                    launch the player launcher (point at your Hogwarts Legacy folder and play)\n       openhl prepare [--help] | openhl report | openhl --version | openhl doctor | openhl view <mesh.glb> [--anim <anim.glb>]... | openhl create [--help] | openhl play [--help]"
         ),
     }
+    // The session's error lines (and any panic it survived) are offered once, at exit.
+    release::autoreport::session_end();
 }
 
 /// Only one game window at a time (`gpu_lock_or_busy`): waits for an exclusive lock on

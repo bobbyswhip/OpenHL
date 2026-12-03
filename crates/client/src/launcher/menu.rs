@@ -145,6 +145,16 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
     if !st.status.is_empty() {
         commands.spawn((theme.text(st.status.clone(), 15.0 * s, theme.error, FontRole::Body), ChildOf(col)));
     }
+    // A newer OpenHL (`launcher::update`): one line, Update, Later.
+    if let Some(line) = st.update.line() {
+        commands.spawn((Node { height: px(6.0 * s), ..default() }, ChildOf(col)));
+        commands.spawn((theme.text(line, 16.0 * s, theme.gold, FontRole::Body), ChildOf(col)));
+        if !st.update.updating {
+            let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(10.0 * s), ..default() }, ChildOf(col))).id();
+            btn(commands, row, theme, "Update", Act::UpdateNow, Btn::Primary, MENU_W * s * 0.5, MENU_H * s, s);
+            btn(commands, row, theme, "Later", Act::UpdateLater, Btn::Normal, MENU_W * s * 0.5, MENU_H * s, s);
+        }
+    }
 }
 
 /// A modal over the launcher: a dim scrim, one plain panel with a title, the body lines (the first

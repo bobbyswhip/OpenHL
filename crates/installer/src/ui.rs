@@ -79,6 +79,9 @@ fn set(f: impl FnOnce(&mut Shown)) {
 
 fn fail(e: anyhow::Error, next: Next) {
     app::log(&format!("error: {e:#}"));
+    // Offered as an error report unless it is the player's situation (no network, a full disk, ...).
+    let kind = if matches!(next, Next::PlayAnyway(_)) { bugreport::Kind::Launch } else { bugreport::Kind::Install };
+    crate::report::offer(&e, kind, ui().hwnd.load(Ordering::Relaxed));
     set(|s| {
         s.line = say_of(&e).0.to_owned();
         s.action = "Try again";

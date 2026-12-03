@@ -361,8 +361,14 @@ pub struct NetDeferred;
 #[derive(Resource, Clone, Debug)]
 pub struct NetFailure(pub String);
 
-/// Reports a connection failure: on screen in the launcher, else exits with an error.
-fn fail(commands: &mut Commands, deferred: bool, exit: &mut MessageWriter<AppExit>, why: String) {
+/// Reports a connection failure: on screen in the launcher, else exits with an error. `internal`:
+/// our bug (offered as an error report); otherwise the server or the network (expected).
+fn fail(commands: &mut Commands, deferred: bool, exit: &mut MessageWriter<AppExit>, why: String, internal: bool) {
+    if internal {
+        crate::release::autoreport::text(bugreport::Kind::Launch, &why);
+    } else {
+        crate::release::autoreport::expected(&why);
+    }
     error!("net: {why}");
     if deferred {
         commands.insert_resource(NetFailure(why));
@@ -673,7 +679,7 @@ pub(crate) struct NetClient;
 #[derive(Resource)]
 struct AccountConnect {
     join: AccountJoin,
-    rx: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>>,
+    rx: Option<std::sync::Mutex<std::sync::mpsc::Receiver<Result<Vec<u8>, (bool, String)>>>>,
 }
 
 fn spawn_client(mut commands: Commands, settings: Res<NetSettings>) {
@@ -803,7 +809,7 @@ fn connect_when_ready(
                 let (tx, rx) = std::sync::mpsc::channel();
                 let join = acct.join.clone();
                 std::thread::spawn(move || {
-                    let _ = tx.send(join.session.connect_token(&join.character).map_err(|e| e.to_string()));
+                    let _ = tx.send(join.session.connect_token(&join.character).map_err(|e| (crate::release::autoreport::internal_account(&e), e.to_string())));
                 });
                 acct.rx = Some(std::sync::Mutex::new(rx));
                 info!("net: requesting a connect token for \"{}\"", acct.join.character);
@@ -819,12 +825,12 @@ fn connect_when_ready(
                             commands.remove_resource::<AccountConnect>();
                         }
                         Err(e) => {
-                            fail(&mut commands, deferred.is_some(), &mut exit, format!("the server {} sent an unusable connect token: {e:?}", settings.args.server));
+                            fail(&mut commands, deferred.is_some(), &mut exit, format!("the server {} sent an unusable connect token: {e:?}", settings.args.server), true);
                             commands.remove_resource::<AccountConnect>();
                         }
                     },
-                    Some(Err(e)) => {
-                        fail(&mut commands, deferred.is_some(), &mut exit, format!("couldn't join {}: {e}", settings.args.server));
+                    Some(Err((internal, e))) => {
+                        fail(&mut commands, deferred.is_some(), &mut exit, format!("couldn't join {}: {e}", settings.args.server), internal);
                         commands.remove_resource::<AccountConnect>();
                     }
                 }
@@ -1059,7 +1065,7 @@ fn watch_connection(
         let limit = std::env::var("OPENHL_NET_SILENCE_S").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or(SILENCE_S);
         if silence.silent(time.elapsed_secs(), t.packets_in, limit) {
             let why = format!("lost the connection to {server}: the server stopped answering (nothing received for {limit:.0} s; it shut down, or your network dropped)");
-            fail(&mut commands, deferred.is_some(), &mut exit, why);
+            fail(&mut commands, deferred.is_some(), &mut exit, why, false);
             commands.trigger(Disconnect { entity });
             *done = true;
             return;
@@ -1070,7 +1076,7 @@ fn watch_connection(
             info!("net: disconnect reason {:?}", d.reason);
         }
         let why = format!("lost the connection to {server}: {}", disconnected.map_or_else(|| "no reason was given".to_owned(), |d| disconnect_sentence(&d.reason)));
-        fail(&mut commands, deferred.is_some(), &mut exit, why);
+        fail(&mut commands, deferred.is_some(), &mut exit, why, false);
         *done = true;
     } else if !status.connected && !connected {
         let waited = time.elapsed_secs() - started;
@@ -1089,7 +1095,7 @@ fn watch_connection(
                 waited.min(CONNECT_BUDGET_S),
                 disconnected.map_or(String::new(), |d| format!(": {}", disconnect_sentence(&d.reason)))
             );
-            fail(&mut commands, deferred.is_some(), &mut exit, why);
+            fail(&mut commands, deferred.is_some(), &mut exit, why, false);
             state.1 = true;
         }
     }

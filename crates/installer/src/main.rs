@@ -9,6 +9,7 @@ mod install;
 mod pack;
 mod platform;
 mod release;
+mod report;
 mod source;
 #[cfg(windows)]
 mod ui;

@@ -105,11 +105,16 @@ rtrb = "0.3"
 # diagnostics already link, RAM-only feature set.
 # "disk": free space on the cache drive before first-run preparation (release.rs).
 sysinfo = { version = "0.38", default-features = false, features = ["system", "disk"] }
+# Opt-in automatic error reports (release/autoreport.rs), shared with OpenHL-Setup.exe.
+bugreport = { path = "../bugreport" }
+# The launcher's update check verifies a downloaded OpenHL-Setup.exe (launcher/update.rs); already in the lockfile.
+sha2 = "0.10"
 
 # Thread priority for the voice transcription thread (below normal; docs/design/M9-voice-chat.md).
 [target.'cfg(windows)'.dependencies]
 # Win32_Security_Cryptography: DPAPI for remembered sign-in tokens (net/protect.rs).
-windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Security_Cryptography"] }
+# Win32_Storage_FileSystem + Win32_System_IO: the native-crash marker (release/autoreport.rs).
+windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_IO"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 

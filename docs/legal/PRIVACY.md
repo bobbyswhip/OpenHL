@@ -16,17 +16,18 @@ what data the game, this website and the official realms handle, and who handles
 
 ## No tracking
 
-OpenHL has no telemetry, no analytics, no ads and no automatic crash uploads. Logs and crash files
-stay on your PC unless you send them. This website sets no cookies and stores nothing in your
-browser. A web host may keep ordinary access logs, such as IP addresses and pages requested.
+OpenHL has no telemetry, no analytics and no ads. Logs and crash files stay on your PC unless you
+send them: OpenHL asks before it sends an error report (see Bug reports). This website sets no
+cookies and stores nothing in your browser. A web host may keep ordinary access logs, such as IP addresses and pages requested.
 
 ## What leaves your PC
 
 ### Installing and updating
 
 `OpenHL-Setup.exe` downloads OpenHL from GitHub Releases. GitHub sees your IP address and the
-installer's version, as with any download. OpenHL only updates when you run the installer or
-press **Update OpenHL**.
+installer's version, as with any download. The launcher also reads the latest release's manifest
+from GitHub Releases at most every 6 hours, to show **Update available**; that request carries
+nothing about you. OpenHL only updates when you run the installer or press **Update**.
 
 ### The server list
 
@@ -135,7 +136,8 @@ friends lists, remembered server certificates, sign-in tokens that keep you sign
 to servers (never your password; on Windows they are encrypted so only your Windows account can read
 them), offline characters, the game-file cache, servers' custom content you downloaded (rebuilt by
 OpenHL into its own formats, with a note of which servers sent it; **Clear downloaded content** in
-Settings deletes it), logs (the newest 10) and crash files. None of it is uploaded.
+Settings deletes it), logs (the newest 10) and crash files. None of it is uploaded, except an error report you agreed to
+send (see Bug reports).
 
 ### Bug reports
 
@@ -146,6 +148,27 @@ user folder is shortened to `~`. It does not include your password, sign-in toke
 or certificate list. Account names, character names and server addresses in your settings and logs
 are replaced with placeholders. Read the file before you send it. A report posted in a
 public GitHub issue is public.
+
+### Error reports
+
+When OpenHL, its launcher or `OpenHL-Setup.exe` runs into a problem that is our bug (a crash, a
+failed install or first-run setup, a launch that breaks, an internal error), it asks first: **Send**
+or **Don't send**, with **Don't ask again** to remember the answer. Nothing is sent unless you choose
+Send. Problems that are not bugs, such as no internet, a server that is offline, a wrong password or
+a full disk, are never reported.
+
+- **What is sent** to the OpenHL service: the OpenHL version and build, the Windows version, a
+  one-line summary, the error with its technical details (for a crash, where in OpenHL it happened),
+  your GPU's name and the last 200 lines of that session's log. These are scrubbed like the
+  `make-report.cmd` file: your Windows user folder is shortened to `~`; account names, character
+  names and server addresses are replaced with placeholders; no password, sign-in token, saved
+  character or certificate list is included. It also carries a random id made once on your PC, so
+  repeats of one problem from one PC are counted once; it is not made from your hardware or account.
+- **How often:** the same problem is sent at most once a day (repeats are counted and sent with the
+  next one), at most 5 reports an hour and 20 a day.
+- **To turn it off or on:** Settings > Account > **Error reports**: Ask, Always send or Never. The
+  choice, the random id and the counts are kept in `%LOCALAPPDATA%\OpenHL\error-reports.json`.
+- **How long it is kept:** a problem's reports are deleted 90 days after it was last seen.
 
 ## How long data is kept
 
@@ -164,6 +187,7 @@ public GitHub issue is public.
 - **Backups:** a server keeps 7 nightly backups by default. Backups of the official realms are kept
   for up to 30 days.
 - **Server logs:** see Server logs.
+- **Error reports:** 90 days after the problem was last seen.
 
 ## Security
 

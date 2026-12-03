@@ -21,6 +21,8 @@ sha2 = "0.10"
 zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
 # Ed25519 verification of the release manifest (only when a public key is built in).
 ring = "0.17"
+# Opt-in error reports, shared with openhl.exe (no new crates: serde_json + sha2 + windows-sys).
+bugreport = { path = "../bugreport" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

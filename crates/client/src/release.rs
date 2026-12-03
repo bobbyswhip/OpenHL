@@ -20,6 +20,7 @@ use std::time::{Instant, SystemTime};
 use anyhow::{Context, Result, bail};
 use hlassets::cachecheck::utc_stamp;
 
+pub mod autoreport;
 pub mod scrub;
 
 /// Log files kept (oldest deleted first).
@@ -146,14 +147,17 @@ fn crash_text(crash: Option<&Path>, log: &str) -> String {
     )
 }
 
-/// The process is about to exit after a panic: say so (see [`exit_notice`]).
+/// The process is about to exit after a panic: say so (see [`exit_notice`]) and offer the report.
 pub fn crash_notice() {
+    autoreport::session_end();
     let crash = LAST_CRASH.lock().ok().and_then(|c| c.clone());
     exit_notice("OpenHL crashed", &crash_text(crash.as_deref(), &log_hint()));
 }
 
 /// The launcher (or a game session it started) stopped with an error: say why.
 pub fn launcher_error_notice(e: &anyhow::Error) {
+    autoreport::error(bugreport::Kind::Launch, e);
+    autoreport::session_end();
     exit_notice("OpenHL stopped", &format!("OpenHL stopped because of an error:\n\n{e:#}\n\nLog: {}", log_hint()));
 }
 
@@ -185,7 +189,11 @@ pub fn log_layer(_app: &mut bevy::app::App) -> Option<bevy::log::BoxedLayer> {
     let mut file = std::fs::File::create(&path).ok()?;
     let _ = LOG_PATH.set(path.clone());
     let _ = writeln!(file, "{}\nargs: {:?}\n", shared::version::describe(shared::net::PROTOCOL_ID), std::env::args().collect::<Vec<_>>());
-    Some(Box::new(fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(file))))
+    // Error reports: this session's `error!` lines, and a native crash's marker for the next start.
+    autoreport::install_crash_filter(Some(&path));
+    let file_layer: bevy::log::BoxedLayer = Box::new(fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(file)));
+    let errors: bevy::log::BoxedLayer = Box::new(autoreport::Collector);
+    Some(Box::new(vec![file_layer, errors]))
 }
 
 /// Writes a crash file on panic, then runs the previous hook (the usual stderr output).
@@ -210,8 +218,12 @@ pub fn install_panic_hook() {
                 eprintln!("crash details saved to {} (run `openhl report` to make a file you can send us)", path.display());
                 // For the crash notice main() shows if this panic ends the process.
                 if let Ok(mut last) = LAST_CRASH.lock() {
-                    *last = Some(path);
+                    *last = Some(path.clone());
                 }
+                // The error report (offered at exit, or on the next start if the process dies first).
+                let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_default();
+                let message = info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
+                autoreport::panic(&location, &message, &std::fs::read_to_string(&path).unwrap_or_default());
             }
         }
         prev(info);
@@ -235,12 +247,14 @@ const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 /// The player-facing refusal when the cache drive is nearly full (None: enough room, or unknown).
 pub fn low_disk_message(cache: &Path) -> Option<String> {
     let free = free_space(cache)? as f64 / GB;
-    (free < MIN_FREE_GB).then(|| {
-        format!(
-            "not enough free disk space for OpenHL's cache: {free:.1} GB free on the drive with {} (at least {MIN_FREE_GB:.0} GB needed; free some space, or set OPENHL_HOME to a folder on a bigger drive)",
-            cache.display()
-        )
-    })
+    (free < MIN_FREE_GB).then(|| low_disk_message_text(free, cache))
+}
+
+pub(crate) fn low_disk_message_text(free_gb: f64, cache: &Path) -> String {
+    format!(
+        "not enough free disk space for OpenHL's cache: {free_gb:.1} GB free on the drive with {} (at least {MIN_FREE_GB:.0} GB needed; free some space, or set OPENHL_HOME to a folder on a bigger drive)",
+        cache.display()
+    )
 }
 
 /// The runtime cache dir a launch would use, without creating anything (None: none yet).
@@ -469,13 +483,8 @@ fn ticker(what: &'static str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
     stop
 }
 
-/// Last `max` bytes of a text file (whole lines).
-fn tail(p: &Path, max: usize) -> String {
-    let Ok(b) = std::fs::read(p) else { return String::from("(unreadable)\n") };
-    let start = b.len().saturating_sub(max);
-    let s = String::from_utf8_lossy(&b[start..]).into_owned();
-    if start > 0 { format!("[... {start} earlier bytes cut ...]\n{}", s.split_once('\n').map_or(s.as_str(), |x| x.1)) } else { s }
-}
+// Last `max` bytes of a text file, whole lines (shared with the error reports).
+use bugreport::tail;
 
 const REPORT_USAGE: &str = "usage: openhl report [--out <file>]
   Writes one text file to send with a bug report: version, OS, RAM, GPU, install and cache
@@ -555,11 +564,7 @@ pub fn report_main(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     // Shorten home paths (user names) in everything above.
-    for var in ["USERPROFILE", "HOME"] {
-        if let Some(h) = std::env::var_os(var).map(|h| h.to_string_lossy().into_owned()).filter(|h| h.len() > 3) {
-            r = r.replace(&h, "~").replace(&h.replace('\\', "/"), "~");
-        }
-    }
+    let r = bugreport::shorten_home(&r);
     let out = out.unwrap_or_else(|| home.join("reports").join(format!("openhl-report-{}.txt", utc_stamp(SystemTime::now()))));
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d)?;

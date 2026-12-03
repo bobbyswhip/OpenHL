@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/plugin-host", "crates/installer", "crates/packs"]
+members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server", "crates/oodle_shim", "crates/plugin-host", "crates/installer", "crates/packs", "crates/bugreport"]
 # crates/ttslab is a dev-only prototype with its own lockfile: its ML dependencies stay out of the game's lockfile.
 exclude = ["plugins", "crates/ttslab"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"

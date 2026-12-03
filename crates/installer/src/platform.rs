@@ -196,9 +196,14 @@ pub fn hl_found() -> bool {
     steam_libraries().iter().any(|lib| is_hl_root(&lib.join("steamapps").join("common").join("Hogwarts Legacy"))) || epic_found()
 }
 
+/// The game's data folder (`OPENHL_HOME`, else `%LOCALAPPDATA%\OpenHL`; same rule as `shared::paths`).
+pub fn openhl_home() -> Option<PathBuf> {
+    std::env::var_os("OPENHL_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("OpenHL")))
+}
+
 /// `game_dir: Some("...")` from the game's settings.ron.
 fn settings_game_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("OPENHL_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).or_else(|| std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("OpenHL")))?;
+    let home = openhl_home()?;
     settings_dir_in(&std::fs::read_to_string(home.join("settings.ron")).ok()?)
 }
 

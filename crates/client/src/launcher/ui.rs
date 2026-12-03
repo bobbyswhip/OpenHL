@@ -160,10 +160,29 @@ pub(super) enum JobDone {
     OpenHlReady { recovery: Option<String>, email_pending: bool },
     /// An OpenHL account action finished (Settings, Send code): the sentence.
     OpenHlDone(String),
+    /// The release's setup was downloaded and checked: run it (`launcher::update`).
+    SetupReady(std::path::PathBuf),
+    /// It could not be downloaded or checked: the release page instead.
+    SetupFailed(String, String),
     /// Settings: the 6-digit code went to the new email address.
     EmailSent,
     /// Settings: the emailed code was right; the address is saved.
     EmailVerified,
+}
+
+impl JobDone {
+    /// A failed account call: its sentence on screen; offered as an error report when it is our bug
+    /// (`release::autoreport::account_failed`: not a refused sign-in, no network or a full server).
+    fn account(e: shared::account::AccountError) -> JobDone {
+        crate::release::autoreport::account_failed("account", &e);
+        JobDone::Failed(e.to_string())
+    }
+
+    /// A failed OpenHL-service call (a server error is reported; the rest is the player's situation).
+    fn service(e: crate::net::openhl::ServiceError) -> JobDone {
+        crate::release::autoreport::account_failed("OpenHL service", &e.clone().into_account());
+        JobDone::Failed(e.sentence())
+    }
 }
 
 /// Which sign-in form a server needs.
@@ -229,6 +248,11 @@ pub(super) struct LauncherState {
     pub retry_prep: bool,
     /// Settings changed that the running game applies live (`frontend::apply_settings`).
     pub settings_dirty: bool,
+    /// Settings > Error reports (`<home>/error-reports.json`, shared with the installer).
+    pub error_reports: bugreport::Consent,
+    /// The main menu's "Update available" (`launcher::update`), and this launch's background check.
+    pub update: super::update::Notice,
+    pub update_check: Option<Arc<Mutex<Option<super::update::Release>>>>,
     /// Server content packs: the step between Play and the loading screen, and its prompt.
     pub pack_gate: crate::packs::Gate,
     pub pack_prompt: Option<crate::packs::Prompt>,
@@ -410,6 +434,9 @@ impl LauncherState {
             prep_error: None,
             retry_prep: false,
             settings_dirty: false,
+            error_reports: shared::paths::openhl_home().map(|h| bugreport::consent(&h)).unwrap_or_default(),
+            update: Default::default(),
+            update_check: super::update::start(),
             pack_gate: Default::default(),
             pack_prompt: None,
             test,
@@ -533,7 +560,7 @@ impl LauncherState {
         let entry = CharacterEntry { name: name.to_owned(), appearance: look };
         self.start_job("Saving your character to the server...", move || match session.save_character(&entry).and_then(|_| session.characters()) {
             Ok(list) => JobDone::Characters(list),
-            Err(e) => JobDone::Failed(e.to_string()),
+            Err(e) => JobDone::account(e),
         });
     }
 }
@@ -738,6 +765,22 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
             state.pending_select = None;
             state.status = e;
         }
+        JobDone::SetupReady(exe) => {
+            let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf));
+            match super::update::run_setup(&exe, dir.as_deref()) {
+                Ok(()) => state.request = Some(Request::Quit),
+                Err(e) => {
+                    warn!("launcher: couldn't start {}: {e}", exe.display());
+                    state.update.updating = false;
+                }
+            }
+        }
+        JobDone::SetupFailed(why, page) => {
+            warn!("launcher: update: {why}; opening the release page");
+            state.update.updating = false;
+            state.status.clear();
+            open_url(&page);
+        }
     }
 }
 
@@ -834,6 +877,11 @@ fn trust_in_one_step() -> bool {
 /// v3, once a frame: PLAY's flow (worker answers and timers), its sign-in step, and a redraw when
 /// its phase changes.
 fn flow_tick(state: &mut LauncherState) {
+    if let Some(found) = state.update_check.as_ref().and_then(|c| c.lock().ok().and_then(|mut g| g.take())) {
+        state.update.release = Some(found);
+        state.update_check = None;
+        state.dirty = true;
+    }
     let now = state.now();
     let todo = state.flow.pump(now);
     run_flow(state, todo);
@@ -931,7 +979,7 @@ fn advance_account(state: &mut LauncherState) {
             let Some(acct) = session.account else { return JobDone::Failed("no account session".into()) };
             match acct.characters() {
                 Ok(list) => JobDone::LoggedIn(acct, list),
-                Err(e) => JobDone::Failed(e.to_string()),
+                Err(e) => JobDone::account(e),
             }
         });
         return;
@@ -1031,7 +1079,7 @@ fn openhl_submit(state: &mut LauncherState, register: bool) {
                 crate::net::openhl::set_current(Some(a));
                 JobDone::OpenHlReady { recovery, email_pending }
             }
-            Err(e) => JobDone::Failed(e.sentence()),
+            Err(e) => JobDone::service(e),
         }
     });
 }
@@ -1075,11 +1123,11 @@ fn make_default_character(state: &mut LauncherState, look: Appearance) {
                 Ok(()) => {
                     return match session.characters() {
                         Ok(list) => JobDone::DefaultMade(name, list),
-                        Err(e) => JobDone::Failed(e.to_string()),
+                        Err(e) => JobDone::account(e),
                     };
                 }
                 Err(shared::account::AccountError::Http { status: 409, message, .. }) => why = message,
-                Err(e) => return JobDone::Failed(e.to_string()),
+                Err(e) => return JobDone::account(e),
             }
         }
         JobDone::Failed(why)
@@ -1128,7 +1176,7 @@ fn v3_submit(state: &mut LauncherState, register: bool) {
                 let Some(acct) = session.account else { return JobDone::Failed("no account session".into()) };
                 match acct.characters() {
                     Ok(list) => JobDone::LoggedIn(acct, list),
-                    Err(e) => JobDone::Failed(e.to_string()),
+                    Err(e) => JobDone::account(e),
                 }
             });
         }
@@ -1143,11 +1191,55 @@ fn v3_submit(state: &mut LauncherState, register: bool) {
     }
 }
 
+/// "Update OpenHL" / the main menu's "Update" (`launcher::update::route`): the installer beside
+/// the game (it waits for this exe to close, updates, starts the game again); else the release's
+/// setup, downloaded and checked; else the release page (or `OPENHL_UPDATE_URL`).
+fn start_update(state: &mut LauncherState) {
+    use super::update::{Route, route, run_setup};
+    let beside = super::flow::setup_exe();
+    let r = match (state.update.release.clone(), super::update::source()) {
+        (Some(rel), Some(src)) => route(beside, &rel, &src),
+        _ => match beside {
+            Some(p) => Route::Run(p),
+            None => match super::flow::update_url() {
+                Some(u) => Route::Page(u),
+                None => return,
+            },
+        },
+    };
+    match r {
+        Route::Run(p) => match run_setup(&p, None) {
+            Ok(()) => {
+                state.update.updating = true;
+                state.request = Some(Request::Quit);
+            }
+            Err(e) => warn!("launcher: couldn't start the installer: {e}"),
+        },
+        Route::Download { url, size, sha256 } => {
+            if state.job.is_some() {
+                return;
+            }
+            let page = state.update.release.as_ref().zip(super::update::source()).map(|(rel, src)| format!("{src}/tag/{}", rel.tag)).unwrap_or_default();
+            let dir = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf));
+            state.update.updating = true;
+            state.start_job("", move || match dir.ok_or_else(|| "no install folder".to_owned()).and_then(|d| super::update::download_setup(&url, size, &sha256, &d)) {
+                Ok(exe) => JobDone::SetupReady(exe),
+                Err(why) => JobDone::SetupFailed(why, page),
+            });
+        }
+        Route::Page(u) => open_url(&u),
+    }
+    state.dirty = true;
+}
+
 /// A failed account call: a changed certificate keeps its fingerprint (the re-trust offer).
 fn job_failed(server: &str, e: &anyhow::Error) -> JobDone {
     match e.downcast_ref::<shared::account::AccountError>() {
         Some(shared::account::AccountError::PinMismatch { got, .. }) => JobDone::CertChanged(crate::net::account::normalize_server(server), got.clone(), format!("{e:#}.")),
-        _ => JobDone::Failed(format!("{e:#}")),
+        _ => {
+            crate::release::autoreport::job_failed("account", e);
+            JobDone::Failed(format!("{e:#}"))
+        }
     }
 }
 
@@ -1394,6 +1486,11 @@ pub(super) enum Act {
     DialogueStep(f32),
     ToggleMute,
     ToggleSubtitles,
+    ErrorReportsCycle,
+    /// "Update" on the main menu's notice (one click = approval).
+    UpdateNow,
+    /// "Later": the notice is hidden for this session.
+    UpdateLater,
     ToggleVsync,
     FpsCycle,
     CaptureBind(crate::bindings::Act),
@@ -1512,7 +1609,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 }
                 Some(base) => state.start_job("Sending…", move || match crate::net::openhl::CentralAccount::recover_start(&base, &user) {
                     Ok(()) => JobDone::OpenHlDone("If the account has an email address, a code is on its way.".into()),
-                    Err(e) => JobDone::Failed(e.sentence()),
+                    Err(e) => JobDone::service(e),
                 }),
                 None => state.status = "OpenHL accounts aren't available.".into(),
             }
@@ -1527,7 +1624,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 state.focus = Focus::None;
                 state.start_job("Checking…", move || match central.verify_email(&code) {
                     Ok(()) => JobDone::EmailVerified,
-                    Err(e) => JobDone::Failed(e.sentence()),
+                    Err(e) => JobDone::service(e),
                 });
             } else if state.old_password.is_empty() || state.email_typed.trim().is_empty() {
                 state.status = "Enter your email and your current password.".into();
@@ -1536,7 +1633,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 state.focus = Focus::None;
                 state.start_job("Sending…", move || match central.add_email(&password, &email) {
                     Ok(()) => JobDone::EmailSent,
-                    Err(e) => JobDone::Failed(e.sentence()),
+                    Err(e) => JobDone::service(e),
                 });
             }
         }
@@ -1570,7 +1667,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 state.focus = Focus::None;
                 state.start_job("Deleting…", move || match central.delete(&password) {
                     Ok(()) => JobDone::OpenHlDone("Your OpenHL account was deleted.".into()),
-                    Err(e) => JobDone::Failed(e.sentence()),
+                    Err(e) => JobDone::service(e),
                 });
             }
         }
@@ -1593,7 +1690,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                 let what = if entries.is_empty() { "Skipping the import..." } else { "Importing your local characters..." };
                 state.start_job(what, move || match session.import(entries).and_then(|r| session.characters().map(|l| (r, l))) {
                     Ok((r, l)) => JobDone::Imported(r, l),
-                    Err(e) => JobDone::Failed(e.to_string()),
+                    Err(e) => JobDone::account(e),
                 });
             }
         }
@@ -1837,6 +1934,11 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
             state.request = Some(Request::Play);
         }
         Act::Quit => state.request = Some(Request::Quit),
+        Act::UpdateNow => start_update(state),
+        Act::UpdateLater => {
+            state.update.dismiss();
+            state.dirty = true;
+        }
         // RC83: the top bar's mark and Play tab: the main menu from anywhere.
         Act::Tab(Screen::Main) if state.v3 => to_main(state),
         // v3: the characters live on the realm: sign in first (waking it if it must), then open.
@@ -2035,6 +2137,15 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
             state.settings.subtitles = !state.settings.subtitles;
             state.settings_dirty = true;
         }
+        Act::ErrorReportsCycle => {
+            state.error_reports = state.error_reports.next();
+            if let Some(home) = shared::paths::openhl_home()
+                && let Err(e) = bugreport::set_consent(&home, state.error_reports)
+            {
+                warn!("launcher: couldn't save the error-report choice: {e}");
+            }
+            state.dirty = true;
+        }
         Act::ToggleVsync => {
             state.settings.vsync = !state.settings.vsync;
             state.settings_dirty = true;
@@ -2059,18 +2170,7 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         Act::FailAction => {
             let Phase::Failed(f) = state.flow.machine.phase.clone() else { return };
             match f.action() {
-                super::flow::FailAction::Update if super::flow::can_update() => {
-                    match super::flow::setup_exe().map(|s| std::process::Command::new(s).arg("--update").spawn()) {
-                        // The installer waits for this exe to close, updates, and starts the game.
-                        Some(Ok(_)) => state.request = Some(Request::Quit),
-                        Some(Err(e)) => warn!("launcher: couldn't start the installer: {e}"),
-                        None => {
-                            if let Some(url) = super::flow::update_url() {
-                                open_url(&url);
-                            }
-                        }
-                    }
-                }
+                super::flow::FailAction::Update if super::flow::can_update() || state.update.release.is_some() => start_update(state),
                 super::flow::FailAction::TrustCertificate => {
                     if let super::flow::Fail::CertChanged(name, addr, got) = f {
                         if trust_in_one_step() {
@@ -2246,7 +2346,7 @@ fn delete_character(state: &mut LauncherState, name: &str) {
             let _ = std::fs::remove_file(crate::appearance::character_path(&valid));
             JobDone::Characters(list)
         }
-        Err(e) => JobDone::Failed(e.to_string()),
+        Err(e) => JobDone::account(e),
     });
 }
 
@@ -2296,7 +2396,7 @@ fn do_rename(state: &mut LauncherState) {
     };
     state.start_job("Renaming the character...", move || match session.rename_character(&old, &new).and_then(|_| session.characters()) {
         Ok(list) => JobDone::Renamed(old, new, list),
-        Err(e) => JobDone::Failed(e.to_string()),
+        Err(e) => JobDone::account(e),
     });
 }
 
@@ -2513,7 +2613,7 @@ fn do_recover(state: &mut LauncherState) {
         };
         match acct.characters() {
             Ok(list) => JobDone::LoggedIn(acct, list),
-            Err(e) => JobDone::Failed(e.to_string()),
+            Err(e) => JobDone::account(e),
         }
     });
 }
@@ -2537,7 +2637,7 @@ fn openhl_recover(state: &mut LauncherState) {
             crate::net::openhl::set_current(Some(a));
             JobDone::OpenHlReady { recovery, email_pending: false }
         }
-        Err(e) => JobDone::Failed(e.sentence()),
+        Err(e) => JobDone::service(e),
     });
 }
 
@@ -2558,7 +2658,7 @@ fn do_change_password(state: &mut LauncherState) {
         state.focus = Focus::None;
         state.start_job("Changing your password…", move || match central.change_password(&old, &new) {
             Ok(()) => JobDone::OpenHlDone("Password changed. Your other sign-ins were ended.".into()),
-            Err(e) => JobDone::Failed(e.sentence()),
+            Err(e) => JobDone::service(e),
         });
         return;
     };
@@ -2570,7 +2670,7 @@ fn do_change_password(state: &mut LauncherState) {
     state.focus = Focus::None;
     state.start_job("Changing your password...", move || match session.change_password(&old, &new) {
         Ok(()) => JobDone::PasswordChanged,
-        Err(e) => JobDone::Failed(e.to_string()),
+        Err(e) => JobDone::account(e),
     });
 }
 
@@ -2593,7 +2693,7 @@ fn do_login(state: &mut LauncherState, register: bool) {
             let Some(acct) = session.account else { return JobDone::Failed("no account session".into()) };
             match acct.characters() {
                 Ok(list) => JobDone::LoggedIn(acct, list),
-                Err(e) => JobDone::Failed(e.to_string()),
+                Err(e) => JobDone::account(e),
             }
         });
         return;

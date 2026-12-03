@@ -303,7 +303,10 @@ fn poll_music_export(mut commands: Commands, settings: Res<MusicSettings>, expor
     commands.remove_resource::<MusicExport>();
     match r {
         Ok(dir) => start_music(&mut commands, &settings, dir),
-        Err(e) => warn!("music: off - building the music cache from the install failed: {e:#}"),
+        Err(e) => {
+            crate::release::autoreport::setup_failed(&format!("building the music cache from the install: {e:#}"));
+            warn!("music: off - building the music cache from the install failed: {e:#}");
+        }
     }
 }
 

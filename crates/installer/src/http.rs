@@ -84,6 +84,46 @@ impl Fetch for WinHttp {
     }
 }
 
+/// The error reporter's POST (`bugreport`): 5 s to resolve and connect, 10 s to send and to answer.
+impl bugreport::Transport for WinHttp {
+    fn post(&self, url: &str, json: &[u8]) -> std::result::Result<bugreport::Reply, String> {
+        post(url, json).map_err(|e| format!("{e:#}"))
+    }
+}
+
+fn post(url: &str, json: &[u8]) -> Result<bugreport::Reply> {
+    let u = Url::parse(url)?;
+    let agent = HSTRING::from(format!("OpenHL-Setup/{}", env!("CARGO_PKG_VERSION")));
+    // SAFETY: plain WinHTTP calls on handles owned by `Handle` guards; strings and `json` outlive the calls.
+    unsafe {
+        let session = check(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0), "open")?;
+        let _ = WinHttpSetTimeouts(session.0, 5_000, 5_000, 10_000, 10_000);
+        let connect = check(WinHttpConnect(session.0, &HSTRING::from(u.host.trim_start_matches('[').trim_end_matches(']')), u.port, 0), "connect")?;
+        let flags = if u.secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let request = check(WinHttpOpenRequest(connect.0, &HSTRING::from("POST"), &HSTRING::from(u.path.as_str()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags), "request")?;
+        let headers: Vec<u16> = "Content-Type: application/json\r\n".encode_utf16().collect();
+        let len = json.len() as u32;
+        WinHttpSendRequest(request.0, Some(headers.as_slice()), Some(json.as_ptr().cast()), len, len, 0)
+            .and_then(|_| WinHttpReceiveResponse(request.0, std::ptr::null_mut()))
+            .map_err(anyhow::Error::new)
+            .with_context(|| format!("POST {url}"))?;
+        let status = query_number(&request, WINHTTP_QUERY_STATUS_CODE).unwrap_or(0) as u16;
+        let retry_after = query_text(&request, WINHTTP_QUERY_RETRY_AFTER).and_then(|v| v.trim().parse::<u64>().ok());
+        let mut body = Vec::new();
+        let _ = (Body { request, _connect: connect, _session: session }).take(64 * 1024).read_to_end(&mut body);
+        Ok(bugreport::Reply { status, retry_after, body })
+    }
+}
+
+/// A response header as text (up to 255 characters).
+fn query_text(request: &Handle, what: u32) -> Option<String> {
+    let mut buf = [0u16; 256];
+    let mut size = (buf.len() * 2) as u32;
+    // SAFETY: `buf` is `size` writable bytes; WinHTTP writes at most that and says how many.
+    unsafe { WinHttpQueryHeaders(request.0, what, PCWSTR::null(), Some(buf.as_mut_ptr().cast()), &mut size, std::ptr::null_mut()) }.ok()?;
+    Some(String::from_utf16_lossy(&buf[..(size as usize / 2).min(buf.len())]))
+}
+
 /// A numeric response header (status code, Content-Length up to 4 GiB).
 fn query_number(request: &Handle, what: u32) -> Option<u32> {
     let mut v = 0u32;

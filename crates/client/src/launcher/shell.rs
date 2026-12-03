@@ -1130,6 +1130,10 @@ pub(super) fn settings(commands: &mut Commands, panel: Entity, st: &LauncherStat
             }
         },
     }
+    if st.settings_tab == SettingsTab::Account {
+        let r = setting_row(commands, body, theme, "Error reports", st.error_reports.label().into(), rw, s);
+        small(commands, r, theme, "Change", Act::ErrorReportsCycle, s);
+    }
     if !st.status.is_empty() {
         text(commands, panel, theme, st.status.clone(), 13.0 * s, theme.dim);
     }
@@ -1259,6 +1263,9 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
                 button(commands, body, theme, "Sign in", Act::SignInAccount, false, s);
             }
         },
+    }
+    if st.settings_tab == SettingsTab::Account {
+        vrow(commands, body, theme, "Error reports", st.error_reports.label().into(), Some(Act::ErrorReportsCycle), rw, s);
     }
 }
 

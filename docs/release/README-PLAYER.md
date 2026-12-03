@@ -26,7 +26,10 @@ downloaded.
 2. It installs OpenHL in `%LOCALAPPDATA%\Programs\OpenHL` (no admin needed), adds a Start-menu
    shortcut and starts the game.
 
-Running `OpenHL-Setup.exe` again updates OpenHL, and so does **Update OpenHL** when the game offers it. To
+Running `OpenHL-Setup.exe` again updates OpenHL. When a newer version is out, the main menu says
+**Update available** with one **Update** button: it closes the launcher, updates and starts OpenHL
+again (**Later** hides it until the next start). **Update OpenHL** does the same when a server needs
+the newer version. To
 uninstall, use Windows' installed apps list; your settings, characters and cache in
 `%LOCALAPPDATA%\OpenHL` stay until you delete that folder.
 
@@ -91,6 +94,9 @@ bug reports. To move it, set the `OPENHL_HOME` environment variable to another f
   never includes your characters, account, passwords, keys, known servers or voice settings.
 - **Crashes:** a crash writes `%LOCALAPPDATA%\OpenHL\logs\crash-<time>.txt`, which the bug report
   includes.
+- **Error reports:** when something breaks, OpenHL asks whether to send the error log to the OpenHL
+  team (Send or Don't send; tick Don't ask again to remember). Change it any time in
+  Settings > Account > Error reports. What is sent is listed in the privacy policy.
 - **Missing textures, or a crash right after loading:** close the game and run
   `openhl prepare --repair` in the OpenHL folder. It checks the cache, moves damaged files aside
   and they are rebuilt next time. `openhl prepare --verify` only checks.

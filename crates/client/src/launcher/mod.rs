@@ -39,6 +39,7 @@ mod servers;
 mod settings;
 mod shell;
 mod ui;
+mod update;
 mod wallet;
 
 use std::path::PathBuf;
