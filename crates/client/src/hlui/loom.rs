@@ -165,7 +165,9 @@ fn gate(
     }
     let world = world.as_deref().cloned().unwrap_or_default();
     let in_room = matches!(&world, crate::dungeons::travel::CurrentWorld::Dungeon(k) if crate::dungeons::data::is_room_of_requirement(k));
-    let near = me.single().ok().map(|m| m.translation()).and_then(|at| {
+    // No player in the world (`uipreview loom`): nowhere to be away from.
+    let Ok(me) = me.single() else { return };
+    let near = Some(me.translation()).and_then(|at| {
         let shop = npcs.iter().filter(|(_, n)| n.character == SHOP).map(|(t, _)| t.translation()).chain(counters.iter().filter(|(_, c)| c.id == SHOP).map(|(t, _)| t.translation()));
         shop.map(|p| p.distance(at)).min_by(f32::total_cmp)
     });

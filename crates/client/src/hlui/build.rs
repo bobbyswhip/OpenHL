@@ -483,7 +483,7 @@ impl Builder<'_> {
                 // canvas grows with it (a list whose rows are shown after build).
                 let flow = if dbg("NOFLOW") {
                     None
-                } else if fills_canvas(&c) && !(pdef.0 && pdef.1) {
+                } else if fills_canvas(&c) && !(pdef.0 && pdef.1) && !dbg("NOFILL") {
                     Some((Edge::Stretch, Edge::Stretch))
                 } else {
                     in_flow(&c)
@@ -1049,7 +1049,7 @@ impl Builder<'_> {
                         };
                         let cdef = match child_parent_kind {
                             // A filling child has the canvas's own size (none where it sizes to content).
-                            Parent::Canvas if bp.widgets[c].slot.as_ref().and_then(|s| s.canvas).is_some_and(|l| fills_canvas(&l)) => own_def,
+                            Parent::Canvas if !dbg("NOFILL") && bp.widgets[c].slot.as_ref().and_then(|s| s.canvas).is_some_and(|l| fills_canvas(&l)) => own_def,
                             Parent::Canvas => (true, true),
                             Parent::Scroll => (mydef.0, false),
                             Parent::Grid | Parent::Wrap => (false, false),
@@ -1076,7 +1076,8 @@ impl Builder<'_> {
     }
 }
 
-/// Layout experiments: `OPENHL_HLUI_DEBUG=NOMAX,NOXFORM,...`.
+/// Layout experiments: `OPENHL_HLUI_DEBUG=NOMAX,NOXFORM,...` (`NOFILL`: a filling canvas child
+/// stays absolute and keeps a definite size, as before the content-sized canvas rule).
 fn dbg(flag: &str) -> bool {
     std::env::var("OPENHL_HLUI_DEBUG").is_ok_and(|v| v.split(',').any(|f| f == flag))
 }
