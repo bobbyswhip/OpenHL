@@ -488,6 +488,55 @@ fn openhl_tickets_end_to_end() {
     assert_eq!(code_of(lc.session_ticket(&s.sign(&ticket_for(&s, &lfp, "acct_1", "Ada_99", "j7")))), (403, "local_accounts".into()));
 }
 
+/// docs/design/login.md "Game servers": the wallet address a join ticket carries reaches server code. A ticket
+/// with `wallet` signs in exactly as before (same account by `sub`, no protocol change: the launcher only
+/// forwards the ticket), the address is kept with the account and readable by account id; the next ticket's
+/// address replaces it, a ticket without one clears it, and a connect token warms a restarted server's memory.
+#[test]
+fn a_tickets_wallet_reaches_the_server() {
+    const A1: &str = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+    const A2: &str = "0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359";
+    let s = ticket::tests::Signer::new("test-key");
+    let (addr, fp, _issued, store, _thread) = openhl_server(&s);
+    let c = AccountClient::new(&addr.to_string(), 0, Pin::Fingerprint(fp)).unwrap();
+    // `auth::wallet` is one book per process, by account id (a server has one store). The tests beside this
+    // one run their own stores in this process and sign in accounts 1, 2, ...: this one's account gets an id
+    // none of them reaches.
+    store.call_blocking(|r| (0..200).for_each(|i| drop(r.create_linked_account(&format!("filler_{i}"), &format!("filler_{i}"), crate::store::now()).unwrap()))).unwrap();
+    let sign_in = |jti: &str, w: Option<&str>| {
+        let mut t = ticket_for(&s, &fp, "acct_w", "Wendy_1", jti);
+        if let Some(w) = w {
+            t["wallet"] = w.into();
+        }
+        c.session_ticket(&s.sign(&t)).unwrap().0
+    };
+    let stored = |id: i64| store.call_blocking(move |r| r.account_wallet(id).unwrap()).unwrap();
+    let tok = sign_in("w1", Some(A1));
+    assert_eq!(tok.account, "Wendy_1");
+    let id = store.call_blocking(|r| r.account_by_sub("acct_w").unwrap().unwrap().id).unwrap();
+    assert!(id > 200);
+    assert_eq!(wallet::of_account(id).as_deref(), Some(A1));
+    assert_eq!(stored(id).as_deref(), Some(A1));
+    // A restarted server has an empty memory: the connect call before a join fills it from the store.
+    wallet::note(id, None);
+    c.save_character(&tok.session, &CharacterEntry { name: "Wendy".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
+    c.connect_token(&tok.session, &ConnectRequest { character: "Wendy".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
+    assert_eq!(wallet::of_account(id).as_deref(), Some(A1));
+    // The next ticket's address replaces it; the same account.
+    sign_in("w2", Some(A2));
+    assert_eq!(store.call_blocking(|r| r.account_by_sub("acct_w").unwrap().unwrap().id).unwrap(), id);
+    assert_eq!((wallet::of_account(id).as_deref(), stored(id).as_deref()), (Some(A2), Some(A2)));
+    // A ticket with no wallet (an account that has none): cleared.
+    sign_in("w3", None);
+    assert_eq!((wallet::of_account(id), stored(id)), (None, None));
+    // A malformed claim refuses the ticket and changes nothing.
+    sign_in("w4", Some(A1));
+    let mut bad = ticket_for(&s, &fp, "acct_w", "Wendy_1", "w5");
+    bad["wallet"] = "0x1234".into();
+    assert_eq!(code_of(c.session_ticket(&s.sign(&bad))), (401, "bad_ticket".into()));
+    assert_eq!(wallet::of_account(id).as_deref(), Some(A1));
+}
+
 /// A local account of the ticket's name blocks creating one (409 `claim_required`); the claim needs its old
 /// password once (as slow and as rate-limited as a login), then binds it: password cleared, the OpenHL name
 /// taken, its characters kept, never claimed twice.

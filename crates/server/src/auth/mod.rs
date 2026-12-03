@@ -33,6 +33,8 @@ pub mod names;
 // OpenHL join tickets (docs/design/accounts.md).
 pub mod ticket;
 pub mod tls;
+// The wallet address a join ticket carries (docs/design/login.md).
+pub mod wallet;
 
 use std::{
     collections::HashMap,

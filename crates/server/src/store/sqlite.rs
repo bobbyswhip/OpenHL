@@ -487,6 +487,8 @@ const MIGRATIONS: &[&str] = &[
     // 22: OpenHL accounts (docs/design/accounts.md; `store::openhl`, `crate::auth::ticket`): the OpenHL account an
     // account is bound to (unique, indexed) and the address a join-ticket session is bound to.
     super::openhl::MIGRATION,
+    // 23: the rewards address a join ticket carries (docs/design/login.md; `store::openhl`, `crate::auth::wallet`).
+    super::openhl::MIGRATION_WALLET,
 ];
 
 /// Tests: the first `n` migrations (a store as an older server left it).
@@ -760,6 +762,14 @@ impl Repo for SqliteRepo {
 
     fn create_linked_account(&mut self, username: &str, sub: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>> {
         super::openhl::create_linked(&mut *self.db, username, sub, now)
+    }
+
+    fn account_wallet(&mut self, account: i64) -> anyhow::Result<Option<String>> {
+        super::openhl::wallet(&mut *self.db, account)
+    }
+
+    fn set_account_wallet(&mut self, account: i64, wallet: Option<&str>) -> anyhow::Result<()> {
+        super::openhl::set_wallet(&mut *self.db, account, wallet)
     }
 
     fn link_account(&mut self, account: i64, sub: &str, rename: Option<&str>) -> anyhow::Result<Result<(), String>> {

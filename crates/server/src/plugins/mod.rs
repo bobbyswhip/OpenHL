@@ -627,6 +627,7 @@ fn snapshot(
                 bot: links.get(sp.link).is_ok_and(|l| l.bot),
                 gold: inv.map(|i| i.money as u64),
                 group: crate::groups::group_of_id(pid?.0),
+                wallet: persisted.and_then(|p| crate::auth::wallet::of_account(p.account_id)),
             })
         })
         .collect();
@@ -1988,6 +1989,7 @@ mod tests {
                 bot: false,
                 gold: None,
                 group: 0,
+                wallet: None,
             });
         }
         let ctx = Ctx::new("pack-demo".into(), found.manifest.permissions.capabilities.clone(), Grant::AllRequested, hub.clone(), Arc::default(), None, None);
@@ -2005,6 +2007,54 @@ mod tests {
         // Disabling the plugin removes its props.
         host_forget_props(&hub, "pack-demo");
         assert!(queue.ops.lock().unwrap().iter().any(|o| matches!(o, crate::packs::Op::RemoveOwned { owner } if owner == "pack-demo")));
+    }
+
+    /// docs/design/login.md "Game servers": a plugin with `player.wallet` reads a player's verified wallet
+    /// address through the frozen `data-get` under the reserved key; without the capability, for a player
+    /// with no wallet, or for an unknown player it reads nothing; no plugin can write the key.
+    #[test]
+    fn a_plugin_reads_the_wallet_address_with_its_capability() {
+        use plugin_host::wit_host::Host as _;
+        const ADDR: &str = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+        let hub = Arc::new(Mutex::new(Hub::default()));
+        {
+            let mut h = hub.lock().unwrap();
+            let snap = |id: u64, wallet: Option<&str>| hub::PlayerSnap {
+                id,
+                entity: Entity::PLACEHOLDER,
+                link: Entity::PLACEHOLDER,
+                name: format!("P{id}"),
+                character_id: id as i64,
+                pos: Vec3::ZERO,
+                region: None,
+                dungeon: None,
+                health: 100.0,
+                max_health: 100.0,
+                house: None,
+                bot: false,
+                gold: None,
+                group: 0,
+                wallet: wallet.map(str::to_owned),
+            };
+            h.snap.players.push(snap(7, Some(ADDR)));
+            h.snap.players.push(snap(8, None));
+        }
+        let key = crate::auth::wallet::DATA_KEY.to_owned();
+        let mut paid = Ctx::new("rewards".into(), vec!["player.wallet".into()], Grant::AllRequested, hub.clone(), Arc::default(), None, None);
+        assert!(matches!(paid.data_get(7, key.clone()), Some(wt::PropValue::S(a)) if a == ADDR));
+        assert!(paid.data_get(8, key.clone()).is_none(), "a player with no wallet");
+        assert!(paid.data_get(99, key.clone()).is_none(), "nobody");
+        assert!(paid.data_set(7, key.clone(), Some(wt::PropValue::S("0x0000000000000000000000000000000000000000".into()))).is_err(), "read-only");
+        assert!(paid.data_set(7, "openhl:anything".into(), None).is_err());
+        assert!(matches!(paid.data_get(7, key.clone()), Some(wt::PropValue::S(a)) if a == ADDR), "unchanged");
+        let mut other = Ctx::new("chat".into(), vec!["chat.send".into()], Grant::AllRequested, hub.clone(), Arc::default(), None, None);
+        assert!(other.data_get(7, key.clone()).is_none(), "not without the capability");
+        let mut denied = Ctx::new("rewards".into(), vec!["player.wallet".into()], Grant::List(Default::default()), hub.clone(), Arc::default(), None, None);
+        assert!(denied.data_get(7, key).is_none(), "requested but not granted");
+        assert!(manifest::CAPABILITIES.contains(&crate::auth::wallet::CAPABILITY));
+        // A plugin's own keys work as before.
+        paid.data_set(7, "seen".into(), Some(wt::PropValue::I(3))).unwrap();
+        assert!(matches!(paid.data_get(7, "seen".into()), Some(wt::PropValue::I(3))));
     }
 
     /// What `Host::forget` does for packs (the host itself needs a Bevy app).
@@ -2264,6 +2314,7 @@ mod tests {
             bot: false,
             gold: None,
             group: if id <= 2 { 9 } else { 0 },
+            wallet: None,
         };
         Snapshot {
             players: vec![

@@ -137,6 +137,7 @@ pub const CAPABILITIES: &[&str] = &[
     "entity.manage-any",
     "player.kick",
     "player.teleport",
+    "player.wallet",
     "inventory.give",
     "inventory.take",
     "economy.gold",

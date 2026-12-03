@@ -646,11 +646,23 @@ fn checked_ticket(ctx: &AuthContext, ip: IpAddr, raw: &str) -> Result<super::tic
     Ok(t)
 }
 
-/// After a ticket sign-in: remembers a network ban the player was let in with (`/status`, `/bans`).
-fn note_standing(acct: &AccountRow, t: &super::ticket::Ticket) {
+/// After a ticket sign-in: remembers a network ban the player was let in with (`/status`, `/bans`), and the
+/// rewards address the ticket carried (`auth::wallet`; kept with the account, written only when it changed).
+fn note_standing(ctx: &AuthContext, acct: &AccountRow, t: &super::ticket::Ticket) {
     if let super::ticket::Standing::Banned { reason, .. } = &t.standing {
         crate::moderation::flag_network_ban(acct.id, reason);
     }
+    let (id, wallet) = (acct.id, t.wallet.clone());
+    let kept = ctx.store.auth_blocking(move |r| -> anyhow::Result<()> {
+        if r.account_wallet(id)? != wallet {
+            r.set_account_wallet(id, wallet.as_deref())?;
+        }
+        Ok(())
+    });
+    if !matches!(kept, Ok(Ok(()))) {
+        warn!("auth: couldn't keep the wallet address of \"{}\"", acct.username);
+    }
+    super::wallet::note(acct.id, t.wallet.as_deref());
 }
 
 /// `POST /v1/session/ticket`: the account bound to the ticket's OpenHL account, created on first use under
@@ -680,7 +692,7 @@ fn ticket_login(ctx: &AuthContext, ip: IpAddr, req: TicketLogin) -> Reply {
             }
         }
     };
-    note_standing(&acct, &t);
+    note_standing(ctx, &acct, &t);
     info!("auth: OpenHL sign-in \"{}\" from {ip}", acct.username);
     json(&issue_bound(ctx, &acct, Some(bind_key(ip)))?)
 }
@@ -731,7 +743,7 @@ fn claim(ctx: &AuthContext, ip: IpAddr, req: ClaimRequest) -> Reply {
         Ok(None) => return Err(err(404, "no such account")),
         Err(why) => return Err(err_code(409, "already_linked", why)),
     };
-    note_standing(&acct, &t);
+    note_standing(ctx, &acct, &t);
     info!("auth: \"{}\" was claimed by an OpenHL account from {ip} (password sign-in ended for it)", acct.username);
     json(&issue_bound(ctx, &acct, Some(bind_key(ip)))?)
 }
@@ -855,7 +867,9 @@ fn connect(ctx: &AuthContext, c: &Claims, bind: Option<IpAddr>, local: Option<So
     }
     let a = c.a;
     let want = req.character.trim().to_lowercase();
-    let rows = ctx.store.auth_blocking(move |r| r.list_characters(a)).and_then(|r| r).map_err(internal)?;
+    let (rows, wallet) = ctx.store.auth_blocking(move |r| -> anyhow::Result<_> { Ok((r.list_characters(a)?, r.account_wallet(a)?)) }).and_then(|r| r).map_err(internal)?;
+    // The account's rewards address for the join that follows (a restarted server learns it again here).
+    super::wallet::note(a, wallet.as_deref());
     let ch = rows.into_iter().find(|r| r.name.to_lowercase() == want).ok_or_else(|| err(404, "no such character on this account"))?;
     // rc76 (A3): a banned account gets no token (`world_state` `mod:list`, shared by the realms).
     if let Some(why) = crate::moderation::banned_in_store(&ctx.store, a) {

@@ -622,6 +622,14 @@ impl wh::Host for Ctx {
     }
 
     fn data_get(&mut self, player: u64, key: String) -> Option<wt::PropValue> {
+        // A reserved, read-only key of the frozen 0.1 API: the player's verified wallet address (`auth::wallet`).
+        if key == crate::auth::wallet::DATA_KEY {
+            if !self.can(crate::auth::wallet::CAPABILITY) {
+                return None;
+            }
+            let wallet = self.hub().snap.player(player)?.wallet.clone()?;
+            return Some(to_wit(&PropValue::Str(wallet)));
+        }
         let c = self.character_of(player).ok()?;
         self.hub().data.get(&(self.plugin.clone(), c))?.get(&key).map(to_wit)
     }
@@ -629,6 +637,9 @@ impl wh::Host for Ctx {
     fn data_set(&mut self, player: u64, key: String, value: Option<wt::PropValue>) -> Result<(), wt::Error> {
         let c = self.character_of(player)?;
         let value = value.map(from_wit);
+        if key.starts_with("openhl:") {
+            return Err(wt::Error::Invalid("keys that start with openhl: are the server's".into()));
+        }
         if key.is_empty() || key.len() > KV_KEY_MAX || value.as_ref().is_some_and(|v| format!("{v:?}").len() > DATA_VALUE_MAX) {
             return Err(wt::Error::Invalid("data key/value too large".into()));
         }

@@ -11,6 +11,8 @@
 //! the signature (before any field is trusted), exact field types, time with [`SKEW_S`], `aud` = this
 //! server's certificate SHA-256, `ip` = the connection's peer (IPv4-mapped IPv6 read as IPv4; loopback and
 //! private peers excepted only by [`Expect::lan_ok`]), then `jti` single use. `addr` is informational.
+//! `wallet` is optional (docs/design/login.md): the account's rewards address, `0x` and 40 hex digits; a
+//! ticket without it is an account with no wallet, and any other shape is refused.
 //!
 //! Keys ([`KeySet`]): the built-in [`BUILT_IN_KEYS`], a development key from
 //! `auth.trust_key`, and `GET <auth.service_url>/v1/keys`, cached for an hour, fetched again on an unknown
@@ -237,6 +239,8 @@ pub struct Ticket {
     pub iat: i64,
     pub exp: i64,
     pub standing: Standing,
+    /// The account's rewards address as the service wrote it (EIP-55 capitals), if it has a wallet.
+    pub wallet: Option<String>,
 }
 
 /// Why a ticket was refused.
@@ -383,6 +387,11 @@ impl Verifier {
             }
             _ => return Err(Reject::Malformed),
         };
+        let wallet = match obj.get("wallet") {
+            None => None,
+            Some(Value::String(w)) if super::wallet::valid(w) => Some(w.clone()),
+            Some(_) => return Err(Reject::Malformed),
+        };
         // 5. Time.
         if now > exp + SKEW_S {
             return Err(Reject::Expired);
@@ -412,7 +421,7 @@ impl Verifier {
             seen.insert(jti.to_owned(), exp + SKEW_S);
         }
         // 9. `addr` is informational (a server has several names).
-        Ok(Ticket { sub: sub.to_owned(), name: name.to_owned(), addr: shared::untrusted::display_text(addr, 260), iat, exp, standing })
+        Ok(Ticket { sub: sub.to_owned(), name: name.to_owned(), addr: shared::untrusted::display_text(addr, 260), iat, exp, standing, wallet })
     }
 }
 
@@ -476,6 +485,33 @@ pub(crate) mod tests {
 
     fn peer() -> IpAddr {
         "203.0.113.7".parse().unwrap()
+    }
+
+    /// docs/design/login.md: the optional `wallet` claim. Absent: no wallet. A well-formed address comes
+    /// through as written. Any other shape refuses the ticket; a claim nobody signed changes nothing.
+    #[test]
+    fn the_wallet_claim() {
+        const ADDR: &str = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+        let s = Signer::new("k1");
+        let v = Verifier::new(KeySet::new(vec![s.public()], None));
+        let want = Expect { aud: AUD, peer: peer(), lan_ok: false };
+        assert_eq!(v.verify(&s.sign(&claims("k1", "w0")), NOW, &want).unwrap().wallet, None);
+        let mut c = claims("k1", "w1");
+        c["wallet"] = ADDR.into();
+        let t = v.verify(&s.sign(&c), NOW, &want).unwrap();
+        assert_eq!((t.wallet.as_deref(), t.sub.as_str()), (Some(ADDR), "acct_1"));
+        for (i, bad) in [serde_json::json!("0x12"), serde_json::json!(""), serde_json::json!(5), serde_json::json!(null), serde_json::json!([ADDR]), serde_json::json!(format!("{ADDR}00")), serde_json::json!(ADDR.replace("0x", "0X"))].into_iter().enumerate() {
+            let mut c = claims("k1", &format!("wb{i}"));
+            c["wallet"] = bad.clone();
+            assert_eq!(v.verify(&s.sign(&c), NOW, &want), Err(Reject::Malformed), "{bad}");
+        }
+        // Adding a wallet to a signed ticket breaks its signature.
+        let signed = s.sign(&claims("k1", "w2"));
+        let (p64, sig) = signed.split_once('.').unwrap();
+        let mut forged: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(p64).unwrap()).unwrap();
+        forged["wallet"] = ADDR.into();
+        let forged = format!("{}.{sig}", URL_SAFE_NO_PAD.encode(serde_json::to_string(&forged).unwrap()));
+        assert_eq!(v.verify(&forged, NOW, &want), Err(Reject::BadSignature));
     }
 
     fn want(peer: IpAddr) -> Expect<'static> {

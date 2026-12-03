@@ -18,6 +18,23 @@ pub const MIGRATION: &str = "
     ALTER TABLE sessions ADD COLUMN bind_ip TEXT;
 ";
 
+/// Migration 23 (docs/design/login.md): `accounts.openhl_wallet`, the rewards address the account's last join
+/// ticket carried (`auth::wallet`); NULL for an account with no wallet. The same DDL on both backends.
+pub const MIGRATION_WALLET: &str = "
+    ALTER TABLE accounts ADD COLUMN openhl_wallet TEXT;
+";
+
+/// `Repo::account_wallet`.
+pub(super) fn wallet(db: &mut dyn Db, account: i64) -> anyhow::Result<Option<String>> {
+    Ok(db.query_row("SELECT openhl_wallet FROM accounts WHERE id = ?1", [account], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+}
+
+/// `Repo::set_account_wallet`.
+pub(super) fn set_wallet(db: &mut dyn Db, account: i64, wallet: Option<&str>) -> anyhow::Result<()> {
+    db.execute("UPDATE accounts SET openhl_wallet = ?2 WHERE id = ?1", params![account, wallet])?;
+    Ok(())
+}
+
 /// A new password-less account bound to `sub` (`Repo::create_linked_account`).
 pub(super) fn create_linked(db: &mut dyn Db, username: &str, sub: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>> {
     let id: Option<i64> = db
@@ -124,8 +141,15 @@ mod tests {
         }
         let mut r = SqliteRepo::open(&path).unwrap();
         assert_eq!(r.schema_version().unwrap() as usize, crate::store::sqlite::schema_target());
-        assert_eq!(crate::store::sqlite::schema_target(), 22);
+        assert!(crate::store::sqlite::schema_target() >= 23);
         let a = r.account_by_name("ada").unwrap().unwrap();
+        // Migration 23: no wallet until a ticket brings one; set, changed, cleared.
+        assert_eq!(r.account_wallet(a.id).unwrap(), None);
+        r.set_account_wallet(a.id, Some("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed")).unwrap();
+        assert_eq!(r.account_wallet(a.id).unwrap().as_deref(), Some("0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed"));
+        r.set_account_wallet(a.id, None).unwrap();
+        assert_eq!(r.account_wallet(a.id).unwrap(), None);
+        assert_eq!(r.account_wallet(999_999).unwrap(), None, "no such account");
         assert_eq!((a.sub, a.pass_hash.as_str()), (None, "$argon2id$x"));
         assert_eq!(r.session_by_refresh(&[1u8; 32]).unwrap().unwrap().bind_ip, None);
         assert_eq!(r.link_account(a.id, "acct_1", None).unwrap(), Ok(()));

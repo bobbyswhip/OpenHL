@@ -211,6 +211,10 @@ pub trait Repo: Send {
     fn create_session_bound(&mut self, account: i64, refresh_hash: &[u8; 32], now: i64, expires: i64, bind_ip: Option<&str>) -> anyhow::Result<i64>;
     /// The account bound to OpenHL account `sub` (migration 22).
     fn account_by_sub(&mut self, sub: &str) -> anyhow::Result<Option<AccountRow>>;
+    /// The rewards address the account's last join ticket carried (migration 23; `auth::wallet`).
+    fn account_wallet(&mut self, account: i64) -> anyhow::Result<Option<String>>;
+    /// Stores (or with `None` clears) that address.
+    fn set_account_wallet(&mut self, account: i64, wallet: Option<&str>) -> anyhow::Result<()>;
     /// A new account bound to OpenHL account `sub` under `username`, with no password. `Ok(Err(why))`: the
     /// name (or the sub) is taken.
     fn create_linked_account(&mut self, username: &str, sub: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>>;

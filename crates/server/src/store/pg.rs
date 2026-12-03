@@ -28,6 +28,8 @@ pub const MIGRATIONS: &[&str] = &[
     super::crafts::MIGRATION_PROJECT_MEMBERS_PG,
     // 22: OpenHL accounts (`store::openhl`; the same DDL on both backends).
     super::openhl::MIGRATION,
+    // 23: the rewards address a join ticket carries (`store::openhl`; the same DDL on both backends).
+    super::openhl::MIGRATION_WALLET,
 ];
 
 impl SqlRepo {

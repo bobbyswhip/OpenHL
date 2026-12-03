@@ -30,6 +30,8 @@ pub struct PlayerSnap {
     pub gold: Option<u64>,
     /// Social pass: the study group (0 = none; `crate::groups`), for `/p`.
     pub group: u32,
+    /// The player's verified rewards address, if their OpenHL account has a wallet (`crate::auth::wallet`).
+    pub wallet: Option<String>,
 }
 
 impl PlayerSnap {
@@ -357,6 +359,7 @@ mod tests {
             bot: false,
             gold: None,
             group: 0,
+            wallet: None,
         };
         h.snap.players = vec![snap(1, "Ava"), snap(2, "Ada"), snap(3, "Tester")];
         h.admins.insert("ava".into());
