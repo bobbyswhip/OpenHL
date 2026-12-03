@@ -74,6 +74,9 @@ mod sim_loom;
 // By-product pass: what kept beasts grow an hour against what the world takes every hour, the Loom aside.
 #[cfg(test)]
 mod sim_byproducts;
+// Fight-drop pass: every raw good made against taken, and the fighters' drops against the Potions classroom's order.
+#[cfg(test)]
+mod sim_drops;
 pub mod stock;
 // Lore-loop §3: shop talk on opening a shop.
 pub mod shoptalk;

@@ -117,6 +117,17 @@ pub mod tuning {
         ]
         .map(str::to_owned)
         .to_vec();
+        /// Fight-drop pass: fight drops the Potions classroom's standing order takes from every student a week (any mix of
+        /// `quests.stores_items`). Fighters drop far more than brewing and the orders take (`economy::sim_drops`); this
+        /// gives every other student a reason to buy them. 0: no such order.
+        #[prop(min = 0.0, max = 1000.0, reload = Restart)]
+        pub static STORES_UNITS: u32 = 100;
+        /// House points the Potions classroom's standing order pays when a week's units are in. Never Galleons.
+        #[prop(min = 0.0, max = 100.0, reload = Restart)]
+        pub static STORES_HP: u32 = 15;
+        /// The fight drops the Potions classroom's standing order takes (HL item ids).
+        #[prop(reload = Restart)]
+        pub static STORES_ITEMS: Vec<String> = ["Spider_Fang", "Wolf_Byproduct", "TrollMucus", "Dugbog_Pellet", "StenchOfTheDead"].map(str::to_owned).to_vec();
         /// The same two players' knock-outs count as a duel win for quests at most once per this long (s).
         #[prop(unit = "s", min = 0.0)]
         pub static DUEL_REPEAT_S: f32 = 3600.0;
@@ -1168,7 +1179,7 @@ pub fn act(cat: &Catalog, name: &str, qs: &mut Quester, student: Option<&Student
         QuestAction::Journal => qs.full_sync = true,
         // Economy Stage E: a delivery needs the inventory and the shop (`commissions::deliver_requests`).
         // Castle requests first (`requests::hand_in`, which passes a plain `/deliver` it can't use on to the shops).
-        QuestAction::Deliver(inst) if requests::claims(cat, &qs.book, &inst) => requests::queue(name, inst),
+        QuestAction::Deliver(inst) if requests::claims(cat, &qs.book, &inst, crate::store::now()) => requests::queue(name, inst),
         QuestAction::Deliver(inst) => commissions::queue_delivery(name, inst),
         QuestAction::Title(t) => {
             let ok = t.is_empty() || student.is_some_and(|s| s.titles.contains(&t));

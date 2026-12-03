@@ -28,7 +28,7 @@ use crate::quests::{
 const KEEPER_SHARE: f64 = 0.10;
 
 /// A world with every castle room the requests and the standing order name.
-fn facts() -> WorldFacts {
+pub(super) fn facts() -> WorldFacts {
     let mut f = WorldFacts::default();
     for p in REQUESTS.iter().map(|r| r.place).chain([requests::STANDING_PLACE]) {
         f.places.insert(p.into(), bevy::math::Vec3::ZERO);
@@ -38,7 +38,7 @@ fn facts() -> WorldFacts {
 
 /// Kept beasts' by-product units the castle requests ask of a student a day (Years 1-7 alike), over `days` days and
 /// `chars` characters a Year. `skip`: request ids left out.
-fn request_units_a_day(cat: &Catalog, kept: &BTreeSet<String>, days: i64, chars: i64, skip: &[&str]) -> f64 {
+pub(super) fn request_units_a_day(cat: &Catalog, kept: &BTreeSet<String>, days: i64, chars: i64, skip: &[&str]) -> f64 {
     let (mut units, mut n) = (0u64, 0u64);
     for year in 1..=7u8 {
         for c in 0..chars {

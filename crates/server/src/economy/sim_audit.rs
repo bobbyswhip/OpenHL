@@ -705,7 +705,7 @@ fn role_flows() {
 }
 
 /// rc108: the launch world of [`launch`] with `f` applied to its config.
-fn launch_with(players: usize, seed: u64, db: &std::path::Path, f: &dyn Fn(&mut Cfg)) -> Out {
+pub(super) fn launch_with(players: usize, seed: u64, db: &std::path::Path, f: &dyn Fn(&mut Cfg)) -> Out {
     let mut c = Cfg::new("audit", players, true, Rule::NightOnly, contraband::SMUGGLER.get().0);
     c.lore = true;
     c.crowd = crowd_share();
@@ -1102,9 +1102,14 @@ fn orders() -> Vec<(String, String)> {
     orders
 }
 
-/// By-product pass: what the Beasts classroom's standing order takes (none while it is off).
+/// What a castle standing order takes, by order id (none while it is off).
+pub(super) fn standing_orders() -> Vec<(&'static str, Vec<String>)> {
+    crate::quests::requests::STANDINGS.iter().map(|s| s.props()).zip(crate::quests::requests::STANDINGS).filter(|((u, _, _), _)| *u > 0).map(|((_, _, items), s)| (s.id, items)).collect()
+}
+
+/// By-product pass: what the castle's standing orders take (none while they are off).
 pub(super) fn standing_items() -> Vec<String> {
-    if crate::quests::tuning::STANDING_UNITS.get() == 0 { vec![] } else { crate::quests::tuning::STANDING_ITEMS.get() }
+    standing_orders().into_iter().flat_map(|o| o.1).collect()
 }
 
 /// Every item the launch world asks players for outside a recipe: [`orders`], the house projects, the castle requests,
@@ -1138,8 +1143,10 @@ pub(super) fn uses(w: &World, item: &str) -> Vec<String> {
     for r in crate::quests::requests::REQUESTS.iter().filter(|r| r.item == item) {
         v.push(format!("request {}", r.id));
     }
-    if standing_items().iter().any(|i| i == item) {
-        v.push(format!("standing order {}", crate::quests::requests::STANDING));
+    for (id, items) in standing_orders() {
+        if items.iter().any(|i| i == item) {
+            v.push(format!("standing order {id}"));
+        }
     }
     if crate::vivarium::FEED_ITEMS.get().iter().any(|f| f == item) {
         v.push("beast feed".into());
@@ -1228,7 +1235,7 @@ fn wolf_rates(outs: &[Out]) -> ([f64; 6], f64) {
 }
 
 /// rc127: [`wolf_rates`] for any item.
-fn item_rates(outs: &[Out], item: &str) -> ([f64; 6], f64) {
+pub(super) fn item_rates(outs: &[Out], item: &str) -> ([f64; 6], f64) {
     let mut v = [0.0f64; 6];
     let mut ph = 0.0;
     for o in outs {

@@ -577,6 +577,21 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
   the standing order the world takes 2.79 (106 %). Task Galleons a student-day, hand-written: 56.02 before the two hair
   requests, 55.89 after. Launch world at 20 players: 62.7 g a player-hour before and after (the gold sims don't model
   hand-ins; the standing order pays none and the requests pay the generic dailies' rate).
+- **The Potions classroom's standing order** (fight-drop pass, `quests/requests.rs` `STORES`; survey:
+  `cargo test -p server fight_drop_intake -- --nocapture`, `economy::sim_drops`). The survey of every raw good in the
+  launch world (20 players, a player-hour) found the fighters' drops the worst-matched output: 14.17 made (Wolf hair 6.38,
+  Spider Fang 4.42, Troll Mucus 1.88, Stench 0.91, Dugbog 0.59) against 0.61 taken by brewing, the orders and the castle
+  requests (4 %); the rest went to the capped buy-back or piled up (628 Wolf hair a student after four weeks). Fighters were
+  also the least-paid role (`sim_audit::stage_rates`, spendable g a play-hour, new / mid / late: Fighter 19.3 / 26.5 / 31.7,
+  Brewer 33.9 / 43.4 / 49.7, Grower 57.5 / 61.2 / 66.8, Forager 36.6 / 35.1 / 27.2), because nothing they bring home is
+  wanted in volume. "Stocking the Stores" is a weekly task for every student, built like Lining the Pens: bring
+  `quests.stores_units` (100) of any mix of `quests.stores_items` (the five fight drops) to Professor Sharp's classroom with
+  `/deliver` for `quests.stores_hp` (15) house points, never Galleons. A day's request in the same room is served first. The
+  world now takes 4.18 drops a player-hour (29 %); the rest is HL's drop rate (`combat.byproduct_drop_chance`, rc127's owner
+  lever). Students who don't fight buy the drops from those who do: at most 10.7 units a fighter-hour (fighters are a quarter
+  of the sims' students), gold that changes hands and pays the Exchange's tax. No gold is created: the launch world's
+  created gold and every gold gate are unchanged (the gold sims don't model hand-ins). A plain `/deliver` in a room whose
+  request or standing order is already in for the period answers "You have already handed in what was asked for here."
 
 ### 7.3 Events that move markets
 

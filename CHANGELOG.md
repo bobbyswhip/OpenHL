@@ -13,6 +13,7 @@ topic tags) is described in `site/README.md`.
 - [gear] The Enchanted Loom works at Gladrags Wizardwear in Hogsmeade while the Room of Requirement is closed: `/loom` there upgrades Rare, Epic and Legendary gear and weaves traits with beast by-products, Moonstone and a fee (`loom.outside_room`).
 - [economy] Lining the Pens: a weekly task for Year 3 and up. Bring 100 by-products from kept beasts, any mix, to the Beasts classroom (`/deliver`) for 15 house points; it pays no Galleons (`quests.standing_units`, `quests.standing_hp`, `quests.standing_items`).
 - [economy] Two new castle requests from Professor Howin: Unicorn hair (Year 4) and Thestral hair (Year 5). They pay what any daily task pays.
+- [economy] Stocking the Stores: a weekly task for every student. Bring 100 fight drops (Spider Fang, Wolf hair, Troll Mucus, Dugbog Pellets, Stench of the Dead), any mix, to the Potions classroom (`/deliver`) for 15 house points; it pays no Galleons (`quests.stores_units`, `quests.stores_hp`, `quests.stores_items`).
 
 ### Changed
 
@@ -22,6 +23,7 @@ topic tags) is described in `site/README.md`.
 
 ### Fixed
 
+- [economy] `/deliver` in a castle room where today's request or this week's standing order is already handed in says so ("You have already handed in what was asked for here."), not "Commissions are delivered at the shop that posted them."
 - [economy] The poacher fence and the night smuggler no longer pay more for an item than the cheapest shop asks for it right now (the fence at most 1 ×, the smuggler at most 0.95 × that price; `vivarium.fence.now_cap`, `contraband.smuggler.now_cap`), so buying from an overstocked shop and selling to them never makes gold. Their pay at normal shop stock is unchanged.
 - [gear] `/loom`, `/craft` and `/project` typed in chat answer in chat when no Loom or house project screen is open (an upgrade or a refusal showed nothing before), and the Loom names items as the game does ("missing 6 x Jobberknoll Feather", not `Jobberknoll_Byproduct`).
 - [gear] The Enchanted Loom's upgrade panel grows to hold every ingredient; the last rows ran out below its frame.

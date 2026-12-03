@@ -69,7 +69,7 @@ keys = ["pvp.default"]
 | [practicals](practicals.md) | 9 |
 | [prefect](prefect.md) | 12 |
 | [prophet](prophet.md) | 4 |
-| [quests](quests.md) | 30 |
+| [quests](quests.md) | 33 |
 | [realm](realm.md) | 6 |
 | [ror](ror.md) | 15 |
 | [rp](rp.md) | 7 |
