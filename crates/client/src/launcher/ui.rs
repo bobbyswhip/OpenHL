@@ -160,6 +160,8 @@ pub(super) enum JobDone {
     OpenHlReady { recovery: Option<String>, email_pending: bool },
     /// An OpenHL account action finished (Settings, Send code): the sentence.
     OpenHlDone(String),
+    /// A browser sign-in was started (`net::openhl::begin`): the page to open.
+    BrowserOpened(String),
     /// The release's setup was downloaded and checked: run it (`launcher::update`).
     SetupReady(std::path::PathBuf),
     /// It could not be downloaded or checked: the release page instead.
@@ -314,6 +316,10 @@ pub(super) struct LauncherState {
     pub clock: std::time::Instant,
     /// v3 account screen: Sign in (true) or Create account (false).
     pub sign_in: bool,
+    /// The OpenHL account signs in through the browser (`net::openhl::browser_sign_in`, docs/design/login.md).
+    pub browser_login: bool,
+    /// With `browser_login`: the player asked for the password form (an account from before wallets).
+    pub password_form: bool,
     /// v3: where the account screen signs in (`None`: the first realm with room).
     pub account_target: Option<AccountTarget>,
     /// v3: the typed account, sent once PLAY's flow reaches the sign-in step (user, password, register).
@@ -405,6 +411,8 @@ impl LauncherState {
             flow: super::flow::Flow::new(super::realms::url(settings.realms_url.as_deref())),
             clock: std::time::Instant::now(),
             sign_in: settings.account_user.is_some(),
+            browser_login: crate::net::openhl::browser_sign_in(),
+            password_form: false,
             account_target: None,
             pending_cred: None,
             default_look: None,
@@ -517,6 +525,11 @@ impl LauncherState {
     /// not a server's own.
     pub fn openhl_form(&self) -> bool {
         self.account_target.as_ref().is_none_or(|t| t.openhl)
+    }
+
+    /// The OpenHL account screen is the one "Sign in" button that opens the browser: no fields.
+    pub fn browser_form(&self) -> bool {
+        self.browser_login && !self.password_form && self.openhl_form() && self.acct_form == AcctForm::Login
     }
 
     /// Opens the account screen for `t` with the form `need` asks for; `resume` continues after it.
@@ -678,6 +691,10 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
                 Some(code) => state.recovery_shown = Some(code),
                 None => run_resume(&mut state),
             }
+        }
+        JobDone::BrowserOpened(page) => {
+            open_url(&page);
+            state.status = "Finish signing in in your browser.".into();
         }
         JobDone::OpenHlDone(msg) => {
             state.status = msg;
@@ -842,6 +859,24 @@ impl LauncherState {
                 let current = self.account.as_ref().map(|a| a.session.server.clone());
                 self.servers.open_link_form(code, current.as_deref());
             }
+            super::link::Start::Auth(code) => {
+                // Only a sign-in this launcher started takes a code; any other link of this kind is dropped.
+                if !crate::net::openhl::waiting() {
+                    warn!("launcher: dropped a sign-in link nobody here asked for");
+                    self.status = "Start the sign-in from OpenHL.".into();
+                } else {
+                    self.start_job("Signing in…", move || match crate::net::openhl::finish(&code) {
+                        Some(Ok(a)) => {
+                            crate::net::openhl::set_current(Some(a));
+                            JobDone::OpenHlReady { recovery: None, email_pending: false }
+                        }
+                        Some(Err(e)) => JobDone::service(e),
+                        None => JobDone::Failed("Start the sign-in from OpenHL.".into()),
+                    });
+                }
+            }
+            // The outcome of an approval comes from the service; the link only brings OpenHL forward.
+            super::link::Start::Done(_) => info!("launcher: the browser answered an approval"),
             super::link::Start::Invalid => {
                 warn!("launcher: ignored an invalid join link");
                 self.status = super::link::INVALID.into();
@@ -1144,6 +1179,11 @@ fn v3_submit(state: &mut LauncherState, register: bool) {
     }
     if state.acct_form == AcctForm::Claim {
         claim_submit(state);
+        return;
+    }
+    // Browser sign-in has no fields: Enter is its one button.
+    if state.browser_form() {
+        run(&Act::BrowserSignIn, state);
         return;
     }
     if state.openhl_form() {
@@ -1507,6 +1547,10 @@ pub(super) enum Act {
     FailAction,
     /// The account screen: Create account <-> Sign in.
     ToggleSignIn,
+    /// The OpenHL account screen's Sign in: opens openhl.app in the browser (docs/design/login.md).
+    BrowserSignIn,
+    /// The OpenHL account screen: the browser button <-> the password form of an older account.
+    PasswordForm,
     /// Back to the main menu.
     Back,
     /// A server without accounts (one hosted with `--auth dev`): join under the character's name.
@@ -2190,6 +2234,26 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
                     state.start_flow(goal, None);
                 }
             }
+        }
+        Act::BrowserSignIn => {
+            let Some(base) = openhl_base(state) else {
+                state.status = "OpenHL accounts aren't available.".into();
+                return;
+            };
+            state.focus = Focus::None;
+            state.start_job("Opening your browser…", move || match crate::net::openhl::begin(&base, &crate::net::openhl::pc_name()) {
+                Ok(page) => JobDone::BrowserOpened(page),
+                Err(e) => JobDone::service(e),
+            });
+        }
+        Act::PasswordForm => {
+            state.password_form = !state.password_form;
+            state.sign_in = true;
+            state.acct_form = AcctForm::Login;
+            state.status.clear();
+            state.password.clear();
+            crate::net::openhl::cancel();
+            state.focus = if !state.password_form { Focus::None } else if state.login_name.is_empty() { Focus::Login } else { Focus::Password };
         }
         Act::ToggleSignIn => {
             state.sign_in = !state.sign_in;

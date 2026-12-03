@@ -109,6 +109,10 @@ sysinfo = { version = "0.38", default-features = false, features = ["system", "d
 bugreport = { path = "../bugreport" }
 # The launcher's update check verifies a downloaded OpenHL-Setup.exe (launcher/update.rs); already in the lockfile.
 sha2 = "0.10"
+# Browser sign-in (net/openhl.rs `DeviceRequest`): a one-time P-256 key signs the redeem. Both are already
+# built for rustls and `shared` (no new crate in the lockfile).
+ring = "0.17"
+base64 = "0.22"
 
 # Thread priority for the voice transcription thread (below normal; docs/design/M9-voice-chat.md).
 [target.'cfg(windows)'.dependencies]

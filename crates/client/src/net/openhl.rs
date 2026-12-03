@@ -11,11 +11,21 @@
 //! disk (`net::protect`, `<home>/openhl_account.json`; `OPENHL_ACCOUNT_FILE` overrides the path;
 //! `OPENHL_REMEMBER_SESSION=0`: never written or read). `bad_token` / `revoked` sign out at once ([`signed_out`]
 //! says why). Tokens, passwords and codes are never logged.
+//!
+//! Browser sign-in (docs/design/login.md, on with [`browser_sign_in`]): the launcher holds no wallet and
+//! signs nothing with one. [`begin`] asks the service for a sign-in request bound to a P-256 key made for
+//! this one attempt and gives the page to open on openhl.app; the player signs in and approves there; the
+//! page opens `openhl://auth/<code>`, and [`finish`] redeems that code with the key's signature for an
+//! ordinary sign-in token. A code that arrives while nothing is waiting is dropped. [`CentralAccount::approval_start`]
+//! and [`CentralAccount::approval_result`] are the same hand-off for something the game wants signed.
 
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair};
 
 use serde_json::{Value, json};
 use shared::account::AccountError;
@@ -254,6 +264,34 @@ impl CentralAccount {
         Ok(())
     }
 
+    /// `POST /v1/login/approval`: asks the player to sign `text` (1 to 200 printable characters) with their
+    /// wallet, in the browser. The service writes the exact message; [`Approval::page`] is the page to open.
+    pub fn approval_start(&self, text: &str) -> Result<Approval, ServiceError> {
+        let v = self.with_token("/v1/login/approval", json!({ "text": text }))?;
+        Ok(Approval { id: opaque(&v, "id", 64).filter(|i| request_id(i)).ok_or_else(bad_answer)? })
+    }
+
+    /// `POST /v1/login/approval/<id>/result`: what became of it. The game learns the outcome here, never
+    /// from the `openhl://done` link (which only brings the window forward).
+    pub fn approval_result(&self, approval: &Approval) -> Result<ApprovalState, ServiceError> {
+        let v = self.with_token(&format!("/v1/login/approval/{}/result", approval.id), json!({}))?;
+        Ok(match v.get("state").and_then(Value::as_str) {
+            Some("waiting") => ApprovalState::Waiting,
+            Some("cancelled") => ApprovalState::Cancelled,
+            Some("expired") => ApprovalState::Expired,
+            Some("signed") => {
+                let address = opaque(&v, "address", 42).filter(|a| a.len() == 42 && a.starts_with("0x") && a.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit));
+                let signature = opaque(&v, "signature", 132).filter(|s| s.len() == 132 && s.starts_with("0x") && s.as_bytes()[2..].iter().all(u8::is_ascii_hexdigit));
+                let message = v.get("message").and_then(Value::as_str).filter(|m| m.len() <= 1024);
+                match (address, signature, message) {
+                    (Some(address), Some(signature), Some(message)) => ApprovalState::Signed { address, signature, message: message.to_owned() },
+                    _ => return Err(bad_answer()),
+                }
+            }
+            _ => return Err(bad_answer()),
+        })
+    }
+
     /// Signs out: the service ends this sign-in (best effort) and this PC forgets it.
     pub fn logout(&self) {
         let _ = self.with_token("/v1/account/logout", json!({}));
@@ -296,6 +334,138 @@ impl CentralAccount {
         let token = opaque(&v, "token", 512)?;
         Some(Self::new(base, name, token))
     }
+}
+
+/// Browser sign-in is on (`OPENHL_BROWSER_LOGIN=1`) until it becomes the default: the account screen then
+/// opens openhl.app instead of asking for a password (docs/design/login.md "Rollout").
+pub fn browser_sign_in() -> bool {
+    std::env::var("OPENHL_BROWSER_LOGIN").is_ok_and(|v| v.trim() == "1")
+}
+
+/// The site whose pages sign in and approve.
+pub const SITE_URL: &str = "https://openhl.app";
+
+/// [`SITE_URL`], or `OPENHL_SITE_URL` (a local preview: `http://127.0.0.1:<port>` only; anything else is ignored).
+pub fn site_url() -> String {
+    site_from(std::env::var("OPENHL_SITE_URL").ok().as_deref())
+}
+
+fn site_from(local: Option<&str>) -> String {
+    let local = local.map(|v| v.trim().trim_end_matches('/'));
+    local.filter(|v| v.strip_prefix("http://127.0.0.1:").is_some_and(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()))).map_or_else(|| SITE_URL.to_owned(), str::to_owned)
+}
+
+/// A request or approval id as the service makes them: 43 URL-safe characters (it goes into a page's address).
+fn request_id(s: &str) -> bool {
+    s.len() == 43 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// This PC's name as the approval page shows it ("this PC" when it has none).
+pub fn pc_name() -> String {
+    let n = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
+    let n = shared::untrusted::display_text(&n, 40);
+    if n.is_empty() { "this PC".into() } else { n }
+}
+
+/// What the device key signs to redeem (the service checks exactly this).
+fn device_text(request: &str, code: &str) -> Vec<u8> {
+    format!("openhl-device-v1|{request}|{code}").into_bytes()
+}
+
+/// One sign-in through the browser: the service's request and the key it is bound to. The key lives only in
+/// this process, for this one attempt.
+pub struct DeviceRequest {
+    base: String,
+    request: String,
+    key: EcdsaKeyPair,
+}
+
+impl DeviceRequest {
+    /// `POST /v1/login/device`: a request bound to a fresh P-256 key, named `name` on the approval page.
+    pub fn start(base: &str, name: &str) -> Result<DeviceRequest, ServiceError> {
+        let rng = ring::rand::SystemRandom::new();
+        let unusable = |_| ServiceError { status: 0, code: "no_key".into(), message: "This PC couldn't start a sign-in. Try again.".into() };
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).map_err(unusable)?;
+        let key = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).map_err(|_| unusable(ring::error::Unspecified))?;
+        let point = key.public_key().as_ref(); // 04 || x || y
+        let body = json!({ "x": URL_SAFE_NO_PAD.encode(&point[1..33]), "y": URL_SAFE_NO_PAD.encode(&point[33..65]), "name": name });
+        let (_, v) = call(base, "POST", "/v1/login/device", Some(&body))?;
+        let request = opaque(&v, "request", 64).filter(|r| request_id(r)).ok_or_else(bad_answer)?;
+        Ok(DeviceRequest { base: base.trim_end_matches('/').to_owned(), request, key })
+    }
+
+    /// The page to open: always on `site` (the service's own `url` is not trusted with the browser).
+    pub fn page(&self, site: &str) -> String {
+        format!("{}/account/device/#{}", site.trim_end_matches('/'), self.request)
+    }
+
+    /// `POST /v1/login/device/<request>/redeem`: the code the page handed over, signed with this request's key.
+    pub fn redeem(&self, code: &str) -> Result<Arc<CentralAccount>, ServiceError> {
+        let code = code.to_ascii_uppercase();
+        let sig = self.key.sign(&ring::rand::SystemRandom::new(), &device_text(&self.request, &code)).map_err(|_| bad_answer())?;
+        let body = json!({ "code": code, "sig": URL_SAFE_NO_PAD.encode(sig.as_ref()) });
+        let (_, v) = call(&self.base, "POST", &format!("/v1/login/device/{}/redeem", self.request), Some(&body))?;
+        let name = v.get("username").and_then(Value::as_str).filter(|n| valid_username(n)).ok_or_else(bad_answer)?;
+        CentralAccount::signed_in(&self.base, name, &v)
+    }
+}
+
+static WAITING: Mutex<Option<Arc<DeviceRequest>>> = Mutex::new(None);
+
+/// Starts a browser sign-in (replacing one that was waiting) and gives the page to open.
+pub fn begin(base: &str, name: &str) -> Result<String, ServiceError> {
+    let req = DeviceRequest::start(base, name)?;
+    let page = req.page(&site_url());
+    *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(req));
+    Ok(page)
+}
+
+/// A browser sign-in is waiting for its `openhl://auth` link.
+pub fn waiting() -> bool {
+    WAITING.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Forgets the waiting browser sign-in (the player went another way).
+pub fn cancel() {
+    *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// An `openhl://auth/<code>` link arrived: `None` when no sign-in of this launcher is waiting (the link is
+/// dropped: nobody here asked for it). A refused code leaves the request waiting, so a page that fires a
+/// made-up link at the launcher can't end a real sign-in; the service allows five tries.
+pub fn finish(code: &str) -> Option<Result<Arc<CentralAccount>, ServiceError>> {
+    let req = WAITING.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    let out = req.redeem(code);
+    if out.is_ok() {
+        let mut w = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+        if w.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &req)) {
+            *w = None;
+        }
+    }
+    Some(out)
+}
+
+/// Something the game asked the player to sign in the browser ([`CentralAccount::approval_start`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    id: String,
+}
+
+impl Approval {
+    /// The page to open, on `site`.
+    pub fn page(&self, site: &str) -> String {
+        format!("{}/approve/#{}", site.trim_end_matches('/'), self.id)
+    }
+}
+
+/// What became of an [`Approval`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ApprovalState {
+    Waiting,
+    /// Signed by `address` (one of the account's wallets, checked by the service): an EIP-191 signature over `message`.
+    Signed { address: String, signature: String, message: String },
+    Cancelled,
+    Expired,
 }
 
 fn path() -> Option<PathBuf> {
@@ -430,6 +600,21 @@ pub(crate) mod tests {
             assert!(!s.to_ascii_lowercase().contains("authorization"), "the token goes in the body only");
         }
         unsafe { std::env::remove_var("OPENHL_ACCOUNT_FILE") };
+    }
+
+    #[test]
+    fn the_browser_only_ever_opens_the_site() {
+        assert_eq!(site_from(None), "https://openhl.app");
+        assert_eq!(site_from(Some("http://127.0.0.1:5210/")), "http://127.0.0.1:5210");
+        for bad in ["https://evil.example", "http://127.0.0.1:5210/x", "http://127.0.0.1:", "http://127.0.0.1:521000", "http://127.0.0.1:52a0", "http://localhost:5210", "file:///c:/x", ""] {
+            assert_eq!(site_from(Some(bad)), "https://openhl.app", "{bad:?}");
+        }
+        assert!(request_id(&"A".repeat(43)) && request_id(&format!("{}-_9", "a9".repeat(20))));
+        for bad in ["", &"A".repeat(42), &"A".repeat(44), &format!("{}/", "A".repeat(42)), &format!("{}#", "A".repeat(42)), &format!("{}?", "A".repeat(42)), &format!("{} ", "A".repeat(42))] {
+            assert!(!request_id(bad), "{bad:?}");
+        }
+        assert_eq!(device_text("REQ", "CODE"), b"openhl-device-v1|REQ|CODE");
+        assert!(!pc_name().is_empty() && pc_name().chars().count() <= 40);
     }
 
     #[test]

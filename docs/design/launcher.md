@@ -224,7 +224,10 @@ The realms service is also the community directory (docs/design/server-directory
   `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, any case) asks "Send your characters and play time to
   <directory host>?" listing the servers this PC has a session for, and "They will show on the
   <directory host> account that made this link."; Send collects each one's summary and a play proof
-  and posts them once to `POST /v1/link/<code>`; nothing is sent before Send. A link must be the
+  and posts them once to `POST /v1/link/<code>`; nothing is sent before Send.
+  `openhl://auth/<code>` completes a browser sign-in this launcher started and is dropped when none
+  is waiting; `openhl://done/<code>` only brings OpenHL forward after an approval in the browser
+  ([login.md](login.md)). A link must be the
   only argument; anything else, or any other spelling, is "That link isn't a valid OpenHL server
   link." on the usual first screen. A server link never joins, signs in, trusts a certificate or
   sends a credential by itself. With OpenHL already open (the GPU lock is held) the second

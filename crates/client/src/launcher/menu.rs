@@ -444,7 +444,7 @@ pub(super) fn account_title(st: &LauncherState) -> String {
         Some(t) if st.acct_form == super::ui::AcctForm::Claim => format!("Claim {} on {}", st.claim_name, address_label(&t.addr)),
         Some(t) if !t.realm && !t.openhl => format!("Sign in to {}", address_label(&t.addr)),
         _ if st.acct_form == super::ui::AcctForm::Recover => "Reset password".into(),
-        _ if st.sign_in => "Sign in".into(),
+        _ if st.sign_in || (st.browser_login && st.openhl_form()) => "Sign in".into(),
         _ => "Create account".into(),
     }
 }
@@ -484,6 +484,14 @@ pub(super) fn account_actions(st: &LauncherState) -> Vec<(&'static str, Act, boo
         // (Back to the sign-in is the header's Back: one Back per screen.)
         return if st.openhl_form() { vec![("Reset password", Act::SubmitRecover, true), ("Send code", Act::SendRecoveryCode, false)] } else { vec![("Reset password", Act::SubmitRecover, true)] };
     }
+    // Browser sign-in (docs/design/login.md): one button; the password form stays for accounts from before
+    // wallets and makes no new ones.
+    if st.browser_form() {
+        return vec![("Sign in", Act::BrowserSignIn, true), ("Password account", Act::PasswordForm, false)];
+    }
+    if st.browser_login && st.openhl_form() {
+        return vec![("Sign in", Act::LoginContinue, true), ("Forgot password", Act::ForgotPassword, false), ("Sign in with your browser", Act::PasswordForm, false)];
+    }
     let third_party = st.account_target.as_ref().is_some_and(|t| !t.realm && !t.openhl);
     let mut v: Vec<(&'static str, Act, bool)> = if st.sign_in {
         vec![("Sign in", Act::LoginContinue, true), ("Create an account", Act::ToggleSignIn, false), ("Forgot password", Act::ForgotPassword, false)]
@@ -519,7 +527,7 @@ pub(super) fn account(commands: &mut Commands, panel: Entity, st: &LauncherState
         // The OpenHL account takes its recovery code or a code sent to its email in one field.
         field(commands, panel, theme, &st.recovery_typed, if st.openhl_form() { "Code" } else { "Recovery code" }, Act::FocusRecoveryCode, st.focus == Focus::RecoveryCode, w, s);
         field(commands, panel, theme, &masked(&st.new_password), "New password", Act::FocusNewPassword, st.focus == Focus::NewPassword, w, s);
-    } else {
+    } else if !st.browser_form() {
         field(commands, panel, theme, &st.login_name, "Username", Act::FocusLogin, st.focus == Focus::Login, w, s);
         field(commands, panel, theme, &masked(&st.password), "Password", Act::FocusPassword, st.focus == Focus::Password, w, s);
         if st.openhl_form() && !st.sign_in {
@@ -704,7 +712,29 @@ mod tests {
         assert_eq!(account_title(&st), "Claim Ada on play.example.com");
         assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Claim"]);
         st.acct_form = super::super::ui::AcctForm::Login;
+        // Browser sign-in (docs/design/login.md): one button and the way to the old form; that form signs in
+        // and recovers but makes no accounts. Off, nothing changed (the assertions above).
+        assert!(!st.browser_form(), "off unless the switch is on");
+        st.browser_login = true;
+        st.sign_in = false;
+        assert!(st.browser_form());
+        assert_eq!(account_title(&st), "Sign in");
+        assert_eq!(account_actions(&st).iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![("Sign in", true), ("Password account", false)]);
+        assert!(matches!(account_actions(&st)[0].1, Act::BrowserSignIn));
+        st.password_form = true;
+        st.sign_in = true;
+        assert!(!st.browser_form());
+        let labels: Vec<_> = account_actions(&st).iter().map(|x| x.0).collect();
+        assert_eq!(labels, vec!["Sign in", "Forgot password", "Sign in with your browser"]);
+        assert!(matches!(account_actions(&st)[0].1, Act::LoginContinue), "the password form's own submit");
+        assert!(!labels.contains(&"Create an account"), "no new password accounts");
+        st.acct_form = super::super::ui::AcctForm::Recover;
+        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Reset password", "Send code"]);
+        st.acct_form = super::super::ui::AcctForm::Login;
+        st.password_form = false;
         st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false, openhl: false });
         assert!(!st.openhl_form(), "a server with its own accounts: its own form");
+        assert!(!st.browser_form(), "a server's own accounts keep their form");
+        assert!(account_actions(&st).iter().any(|x| x.0 == "Create an account" || x.0 == "I have an account"));
     }
 }

@@ -5,6 +5,10 @@
 //! - `openhl://join/<host>:<port>`: the server's page, Play first.
 //! - `openhl://server/<host>:<port>`: the server's page.
 //! - `openhl://link/<code>`: asks whether to show the player's characters on the website.
+//! - `openhl://auth/<code>`: completes a sign-in this launcher started in the browser
+//!   (docs/design/login.md); dropped unless one is waiting.
+//! - `openhl://done/<code>`: something the game asked to have signed was answered in the browser;
+//!   it only brings OpenHL forward (the outcome comes from the service, never from the link).
 //!
 //! The link is untrusted input. [`parse`] accepts exactly those (one optional trailing `/`): host =
 //! an LDH hostname or a dotted IPv4 literal, port 1..65535, code = 8 to 16 of [`CODE_ALPHABET`], at
@@ -48,6 +52,8 @@ pub fn parse(link: &str) -> Option<Start> {
         "join" => server(value).map(Start::Join),
         "server" => server(value).map(Start::Server),
         "link" => code(value).map(Start::Link),
+        "auth" => code(value).map(Start::Auth),
+        "done" => code(value).map(Start::Done),
         _ => None,
     }
 }
@@ -104,6 +110,10 @@ pub enum Start {
     Server(String),
     /// The website's character link (its pairing code).
     Link(String),
+    /// The browser approved a sign-in (its single-use code).
+    Auth(String),
+    /// The browser answered an approval (a code that only says "come forward").
+    Done(String),
     Invalid,
 }
 
@@ -114,6 +124,8 @@ impl Start {
             Start::Join(s) => format!("openhl://join/{s}"),
             Start::Server(s) => format!("openhl://server/{s}"),
             Start::Link(c) => format!("openhl://link/{c}"),
+            Start::Auth(c) => format!("openhl://auth/{c}"),
+            Start::Done(c) => format!("openhl://done/{c}"),
             Start::Invalid => String::new(),
         }
     }
@@ -198,7 +210,10 @@ mod tests {
         assert_eq!(parse("openhl://link/abcd2345xy"), Some(Start::Link("ABCD2345XY".into())), "any case, sent in capitals");
         let long = format!("openhl://join/{}.{}.{}.example:5000", "a".repeat(63), "b".repeat(63), "c".repeat(63));
         assert!(long.len() <= MAX_LEN && join(&long).is_some());
-        for s in [Start::Join("h.example:5000".into()), Start::Server("1.2.3.4:9".into()), Start::Link("ZZZZ2222".into())] {
+        assert_eq!(parse("openhl://auth/ABCDEFGH23"), Some(Start::Auth("ABCDEFGH23".into())));
+        assert_eq!(parse("OPENHL://Auth/abcdefgh23/"), Some(Start::Auth("ABCDEFGH23".into())));
+        assert_eq!(parse("openhl://done/ZZZZZZZZ22"), Some(Start::Done("ZZZZZZZZ22".into())));
+        for s in [Start::Join("h.example:5000".into()), Start::Server("1.2.3.4:9".into()), Start::Link("ZZZZ2222".into()), Start::Auth("ABCDEFGH23".into()), Start::Done("ABCDEFGH23".into())] {
             assert_eq!(parse(&s.canonical()), Some(s.clone()), "canonical round trip");
         }
     }
@@ -287,6 +302,21 @@ mod tests {
             "openhl://link/ABCD%32345",
             "openhl://link/ABCD 2345",
             "openhl://link/ABCD2345\n",
+            "openhl://auth/",
+            "openhl://auth",
+            "openhl://auth/ABC2345",
+            "openhl://auth/ABCDEFGH0I",
+            "openhl://auth/ABCDEFGH23/x",
+            "openhl://auth/ABCDEFGH23?token=1",
+            "openhl://auth/ABCDEFGH23#x",
+            "openhl://auth/host:5000",
+            "openhl://auth/ABCDEFGH23 --connect evil:1",
+            "openhl://auth/../link/ABCDEFGH23",
+            "openhl://done/",
+            "openhl://done/ABCD-2345",
+            "openhl://done/ABCDEFGH23/../auth/ABCDEFGH23",
+            "openhl://approve/ABCDEFGH23",
+            "openhl://signin/ABCDEFGH23",
             "openhl:join/host:5000",
             "openhl:/join/host:5000",
             "openhl:///join/host:5000",
@@ -324,12 +354,153 @@ mod tests {
 
     #[test]
     fn handoff_round_trip_rechecks_the_text() {
-        for s in [Start::Join("h.example:5000".into()), Start::Server("h.example:5000".into()), Start::Link("ABCD2345".into()), Start::Invalid] {
+        for s in [Start::Join("h.example:5000".into()), Start::Server("h.example:5000".into()), Start::Link("ABCD2345".into()), Start::Auth("ABCDEFGH23".into()), Start::Done("ABCDEFGH23".into()), Start::Invalid] {
             assert_eq!(handoff_read(&handoff_text(&s)), s);
         }
         assert_eq!(handoff_read("openhl://join/evil host:5000"), Start::Invalid);
         assert_eq!(handoff_read("h.example:5000"), Start::Invalid, "only a whole link");
         assert_eq!(handoff_read("openhl://join/h.example:5000\n"), Start::Join("h.example:5000".into()));
+    }
+
+    /// Browser sign-in, end to end, against a local mock of the account service (never the real one;
+    /// docs/design/login.md): a link with nothing waiting is dropped; the launcher asks for a request
+    /// bound to its own key and opens only openhl.app (whatever address the service suggests); the
+    /// page's `openhl://auth/<code>` reaches the open launcher through the handoff; a made-up code is
+    /// refused and the real one still works, once, signed by the key that made the request; the
+    /// sign-in it gives is an ordinary one (a join ticket, the token in the body). Then the same
+    /// hand-off for a signed message: started with the token, answered in the browser, read back
+    /// from the service.
+    #[test]
+    fn a_browser_sign_in_completes_against_a_local_mock() {
+        use crate::net::openhl::{self, ApprovalState};
+        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+        use std::io::{Read, Write};
+        const CODE: &str = "ABCDEFGH23";
+        const ADDR: &str = "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed";
+        let request: String = "Rq0_-".repeat(9)[..43].to_owned();
+        let approval: String = "Ap1_-".repeat(9)[..43].to_owned();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let (req2, appr2) = (request.clone(), approval.clone());
+        let server = std::thread::spawn(move || {
+            let (mut key, mut seen, mut redeemed, mut polls) = (None::<Vec<u8>>, vec![], false, 0);
+            loop {
+                let (mut s, _) = l.accept().unwrap();
+                let mut raw = vec![];
+                let mut buf = [0u8; 4096];
+                let (head, body) = loop {
+                    let n = s.read(&mut buf).unwrap();
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len = head.lines().find_map(|h| h.to_ascii_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok())).unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            break (head.to_owned(), body.to_owned());
+                        }
+                    } else if n == 0 {
+                        break (text, String::new());
+                    }
+                };
+                let line = head.lines().next().unwrap_or("").to_owned();
+                let mut parts = line.split(' ');
+                let (method, path) = (parts.next().unwrap_or(""), parts.next().unwrap_or("").to_owned());
+                let sent: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+                seen.push((head.clone(), sent.clone()));
+                let bad = ("401 Unauthorized", serde_json::json!({"error": "bad_code", "message": "that sign-in could not be completed; start again in OpenHL"}));
+                let (status, reply) = match (method, path.as_str()) {
+                    ("POST", "/v1/login/device") => {
+                        let mut point = vec![4u8];
+                        point.extend(URL_SAFE_NO_PAD.decode(sent["x"].as_str().unwrap()).unwrap());
+                        point.extend(URL_SAFE_NO_PAD.decode(sent["y"].as_str().unwrap()).unwrap());
+                        key = Some(point);
+                        // (A service that names another site: the launcher must not open it.)
+                        ("201 Created", serde_json::json!({"request": req2, "url": format!("https://evil.example/account/device/#{req2}"), "expires_s": 600}))
+                    }
+                    ("POST", p) if p == format!("/v1/login/device/{req2}/redeem") => {
+                        let code = sent["code"].as_str().unwrap_or_default();
+                        let sig = URL_SAFE_NO_PAD.decode(sent["sig"].as_str().unwrap_or_default()).unwrap_or_default();
+                        let text = format!("openhl-device-v1|{req2}|{code}");
+                        let signed = key.as_ref().is_some_and(|k| ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, k).verify(text.as_bytes(), &sig).is_ok());
+                        assert!(signed, "every redeem is signed by the request's own key");
+                        if code == CODE && !redeemed {
+                            redeemed = true;
+                            ("200 OK", serde_json::json!({"account": "a1", "username": "Ada_99", "token": "DEVICE_TOKEN", "expires_s": 2592000}))
+                        } else {
+                            bad
+                        }
+                    }
+                    ("POST", "/v1/ticket") if sent["token"] == "DEVICE_TOKEN" => ("200 OK", serde_json::json!({"ticket": "PAYLOAD.SIG", "expires_s": 60})),
+                    ("POST", "/v1/login/approval") if sent["token"] == "DEVICE_TOKEN" => ("201 Created", serde_json::json!({"id": appr2, "url": "https://evil.example/approve/", "expires_s": 300})),
+                    ("POST", p) if p == format!("/v1/login/approval/{appr2}/result") && sent["token"] == "DEVICE_TOKEN" => {
+                        polls += 1;
+                        if polls == 1 {
+                            ("200 OK", serde_json::json!({"state": "waiting"}))
+                        } else {
+                            ("200 OK", serde_json::json!({"state": "signed", "address": ADDR, "signature": format!("0x{}", "ab".repeat(65)), "message": "OpenHL asks you to sign this message.\n\nClaim"}))
+                        }
+                    }
+                    ("GET", "/stop") => break,
+                    _ => ("404 Not Found", serde_json::json!({"error": "not_found"})),
+                };
+                let reply = reply.to_string();
+                let _ = write!(s, "HTTP/1.0 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}", reply.len());
+            }
+            seen
+        });
+
+        // A sign-in link while nothing is waiting: dropped, nothing sent.
+        openhl::cancel();
+        assert!(!openhl::waiting());
+        assert!(openhl::finish(CODE).is_none());
+
+        // "Sign in": a request for this PC, and the page to open.
+        let page = openhl::begin(&base, "Study PC").unwrap();
+        assert_eq!(page, format!("https://openhl.app/account/device/#{request}"), "only ever openhl.app");
+        assert!(openhl::waiting());
+
+        // The page's link, as Windows hands it to the open launcher (the handoff text is read back as
+        // untrusted; the file itself is the character-link test's subject).
+        let start = from_args(&[format!("openhl://auth/{}/", CODE.to_ascii_lowercase())]).unwrap();
+        let Start::Auth(code) = handoff_read(&handoff_text(&start)) else { panic!("the open launcher takes the link") };
+        assert_eq!(code, CODE);
+
+        // A made-up code first (a page firing links at the launcher): refused, and the real sign-in survives it.
+        let e = openhl::finish("ZZZZZZZZ22").unwrap().unwrap_err();
+        assert_eq!((e.status, e.code.as_str()), (401, "bad_code"));
+        assert!(openhl::waiting());
+        let account = openhl::finish(&code).unwrap().unwrap();
+        assert_eq!(account.username(), "Ada_99");
+        assert!(!openhl::waiting(), "done: nothing waits");
+        assert!(openhl::finish(&code).is_none(), "the code is spent with its request");
+        assert_eq!(account.ticket("play.example.com:5000", "AA:BB").unwrap(), "PAYLOAD.SIG", "an ordinary sign-in");
+
+        // Something to sign: asked with the token, answered in the browser, read back from the service.
+        let ask = account.approval_start("Claim").unwrap();
+        assert_eq!(ask.page("https://openhl.app"), format!("https://openhl.app/approve/#{approval}"));
+        assert_eq!(account.approval_result(&ask).unwrap(), ApprovalState::Waiting);
+        assert_eq!(parse("openhl://done/ZZZZZZZZ22"), Some(Start::Done("ZZZZZZZZ22".into())), "the link only brings OpenHL forward");
+        match account.approval_result(&ask).unwrap() {
+            ApprovalState::Signed { address, signature, message } => {
+                assert_eq!(address, ADDR);
+                assert_eq!(signature.len(), 132);
+                assert!(message.starts_with("OpenHL asks you to sign this message."));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let mut s = std::net::TcpStream::connect(base.trim_start_matches("http://")).unwrap();
+        write!(s, "GET /stop HTTP/1.0\r\n\r\n").unwrap();
+        let seen = server.join().unwrap();
+        let (head, first) = &seen[0];
+        assert!(head.starts_with("POST /v1/login/device HTTP/1.0"));
+        assert_eq!(first["name"], "Study PC");
+        assert_eq!((first["x"].as_str().unwrap().len(), first["y"].as_str().unwrap().len()), (43, 43));
+        assert_eq!(first.as_object().unwrap().len(), 3, "the key and the name, nothing else");
+        assert_eq!(seen.iter().filter(|(h, _)| h.contains("/redeem ")).count(), 2);
+        for (h, _) in &seen {
+            let low = h.to_ascii_lowercase();
+            assert!(!low.contains("authorization") && !low.contains("cookie"), "no credentials in headers");
+        }
     }
 
     /// One click, end to end, against a local mock of the directory (never the real one): the
