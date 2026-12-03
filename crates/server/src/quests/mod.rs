@@ -1494,7 +1494,7 @@ fn console(
                         println!("quests: injecting {ev:?}");
                         QuestService::emit(&*q, e, ev);
                     }
-                    None => println!("events: collect <kind> [hogwarts|hogsmeade|overland], defeat <family> [named], spell <Spell> enemy|player, attend <Subject>, floo, discover <name>, dungeon <key>, chest [dungeon], key, token [n], duel, trial, capture <species>, brew, harvest, consume <item>, buy, place <LocationID>, detention, hotspot <AncientMagicLocations name>"),
+                    None => println!("events: collect <kind> [hogwarts|hogsmeade|overland], defeat <family> [named], spell <Spell> enemy|player, attend <Subject>, floo, discover <name>, dungeon <key>, chest [dungeon], key, token [n], duel, trial, capture <species>, brew, harvest, plant [seed], trade, consume <item>, buy, place <LocationID>, detention, hotspot <AncientMagicLocations name>"),
                 }
             }
             Some(verb @ ("complete" | "track" | "accept" | "abandon")) => {
@@ -1559,6 +1559,8 @@ pub fn parse_ev(w: &[&str]) -> Option<Ev> {
         "capture" => Ev::Capture { species: w.get(1).unwrap_or(&"Puffskein").to_string() },
         "brew" => Ev::Brew { item: String::new() },
         "harvest" => Ev::Harvest { item: String::new() },
+        "plant" => Ev::Plant { item: w.get(1).unwrap_or(&"Dittany_Seed").to_string() },
+        "trade" => Ev::Trade,
         "consume" => Ev::Consume { item: w.get(1)?.to_string() },
         "buy" => Ev::Buy { item: String::new(), area: area(w.get(1)) },
         "place" => Ev::Place(w.get(1)?.to_string()),
@@ -1599,6 +1601,8 @@ fn sample_event(m: &Matcher) -> Option<Ev> {
         Matcher::Detention => Ev::Detention,
         Matcher::Deliver { item, commission } => Ev::Deliver { item: item.clone(), qty: 1, commission: commission.clone().unwrap_or_default() },
         Matcher::HandIn { items, place } => Ev::HandIn { item: items.first().cloned().unwrap_or_default(), qty: 1, place: place.clone() },
+        Matcher::Plant => Ev::Plant { item: "Dittany_Seed".into() },
+        Matcher::Trade => Ev::Trade,
     })
 }
 

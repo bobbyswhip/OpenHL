@@ -93,7 +93,7 @@ the client resolves the same keys in the player's language).
 
 | Content | Source | Count |
 |---|---|---|
-| Starter chain "First Days at Hogwarts" | ours (owner brief): tour (Great Hall, own common room, Hospital Wing) → first class → Floo → Hogsmeade + a page → first fights → first dungeon + chest → Daedalian Keys + a token | 7 |
+| Starter chain "First Days at Hogwarts" | ours (owner brief): tour (Great Hall, own common room, Hospital Wing; hands over a Dittany seed) → first class + plant the seed at a potting table → Floo → Hogsmeade + a page + sell something on the Exchange at Honeydukes / first fights + a fight drop to Stocking the Stores (`/deliver` in the Potions classroom) → brew a Wiggenweld + first dungeon + chest → Daedalian Keys + a token. Each economy step sits at the place its system lives and pays nothing extra (`OPENHL_STARTER_LOOP=0`: the steps before the first-hour pass) | 7 |
 | Professor assignments | HL's `Assignment` mission line: titles / journal keys of Ronen, Hecat 1-2, Garlick 1-2, Kogawa 1-2, Sharp 1-2, Weasley, Howin, Onai; objectives as tasks this world observes; reward a study note in the subject + house points | 12 |
 | Side quests | ours over HL's location volumes / shops: the towers, the halls, High Street errands (Ollivanders, Honeydukes, the Three Broomsticks, Zonko's), Dogweed and Deathcap supplies, J. Pippin's brewing, Demiguise by moonlight, Merlin's puzzles, beast rescue, exam season | 9 |
 | Daily / weekly / house board | ours; 3 / 2 / 3 drawn per player per period (house board per house per week), Year-filtered | 12 / 7 / 7 pools |
@@ -170,6 +170,9 @@ played before this pass get their progress (and any tiers they had already earne
   `FGC_Increase_Gear_Stats` stays locked until the Room opens. Ancient Magic hotspots are built behind
   `hotspots.enabled` (off by default, `quests/hotspots.rs`).
 - The WIT 0.2 event batch, then moving `quests` into a first-party `openhl-quests` plugin.
+- The opening chain has no shop-order step: the board's goods change every day and rarely match a Year 1's bag, and
+  Hogsmeade is shut to Years 1-2 on school days. The guide names an order the bag can fill instead. Beasts (Year 3),
+  the Loom and stalls come after the first hour.
 
 ## 11. Verification (2026-10-20)
 Scratch: `%LOCALAPPDATA%\OpenHL\scratch\rpserver\` (`h\` headless runs, `c\` captures, `logs\`).

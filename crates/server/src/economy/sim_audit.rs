@@ -739,14 +739,18 @@ fn stage_rows(outs: &[Out]) -> Vec<String> {
 
 /// Role pass: the most one role's median spendable a play-hour may be of another's in a Year band ([`roles_stay_even`]).
 /// e93a820 measured 2.98 / 2.31 / 2.46 (new / mid / late); the board spread over drops and forage 2.13 / 1.83 / 1.70
-/// alone, up to 2.26 beside the suite's other tests (they move process-wide properties while it runs).
-const ROLE_SPREAD: f64 = 2.4;
+/// alone, up to 2.26 beside the suite's other tests (they move process-wide properties while it runs). Gap pass (the
+/// curfew fine cap, fighters brewing their Maxima from their own fangs): 1.67 / 1.56 / 1.50 alone.
+const ROLE_SPREAD: f64 = 2.0;
+/// Gap pass: the most the forager's median may fall from Years 1-2 to Years 6-7 (it rose 35.7 -> 38.9 with
+/// `school.curfew_fine_max`; 37.2 -> 39.8 with the fighters brewing too).
+const FORAGER_FALL: f64 = 0.95;
 /// e93a820's launch world created 58.6 g a player-hour (`stage_rates`, world bosses off).
 const LAUNCH_GOLD_PH: f64 = 58.7;
 
 /// Role pass: in the launch world of [`stage_rates`] (60 players, 3 seeds) no role's median spendable a play-hour is more
-/// than [`ROLE_SPREAD`] x another's in a Year band, the forager's doesn't fall from Years 1-2 to Years 6-7, and the world
-/// creates no more gold than before the board was spread.
+/// than [`ROLE_SPREAD`] x another's in a Year band, the forager's falls no more than [`FORAGER_FALL`] from Years 1-2 to
+/// Years 6-7, and the world creates no more gold than before the board was spread.
 #[test]
 fn roles_stay_even() {
     let Some(db) = game_db() else {
@@ -767,7 +771,7 @@ fn roles_stay_even() {
         assert!(min > 0.0 && max / min <= ROLE_SPREAD, "{st}: Fighter, Brewer, Grower, Forager {m:.1?} spread {:.2}", max / min);
     }
     let (new, late) = (medians(1, 2)[3], medians(6, 7)[3]);
-    assert!(late >= new * 0.8, "the forager falls with Year: {new:.1} -> {late:.1}");
+    assert!(late >= new * FORAGER_FALL, "the forager falls with Year: {new:.1} -> {late:.1}");
     let ph = outs.iter().map(per_h).sum::<f64>() / outs.len() as f64;
     println!("created {ph:.2} g a player-hour");
     assert!(ph <= LAUNCH_GOLD_PH, "the launch world creates {ph:.1} g a player-hour");

@@ -1413,6 +1413,8 @@ fn quest_event(bus: Option<&crate::quests::feed::GameBus>, player: Entity, done:
     let ev = match done.action {
         "harvest" | "harvestplant" => Ev::Harvest { item },
         "brew" => Ev::Brew { item },
+        // First-hour pass: the opening chain's "plant your seed" step (the seed is what left the bag).
+        "plant" => Ev::Plant { item: done.lost.first().map(|s| s.id.clone()).unwrap_or_default() },
         _ => return,
     };
     crate::quests::emit(bus, player, ev);

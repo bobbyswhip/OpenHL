@@ -202,6 +202,11 @@ pub(super) struct Cfg {
     /// Maxima and a Wiggenweld in: the day's two dungeon clears (`sim::dungeon_hour`, where the purse and the loot are). Before: all 8, the Overland farming too, where
     /// HL's regeneration heals for free and the drops come either way.
     pub(super) potion_runs: i64,
+    /// Gap pass ([`own_brew`]): in the launch world (`launch`) a fighter brews a bottle it drinks from its own fight drops
+    /// when it knows the recipe (Maxima: its Spider Fangs and a forager's Leech Juice off the Exchange). false, or a
+    /// Room-open world: it buys every bottle (as before; there the Dragon Pox tale's gate moved +1.2 g a player-hour with
+    /// it, `sim_fun2::tale_world_holds`).
+    pub(super) fighter_brews: bool,
     /// false: the world before the contraband pass.
     contraband: bool,
     rule: Rule,
@@ -269,7 +274,7 @@ fn sim_switch(var: &str) -> bool {
 
 impl Cfg {
     pub(super) fn new(label: &'static str, players: usize, contraband: bool, rule: Rule, t: SmugglerTable) -> Self {
-        Cfg { label, players, fun2: true, lore: false, crowd: 0.0, tale: None, dungeon: None, launch: false, launch_keepers: vivarium::CARE_OUTSIDE_ROOM.get(), launch_loom: super::loom::OUTSIDE_ROOM.get() && super::loom::enabled(), refiner: crate::plots::REFINER_OUTSIDE_ROOM.get(), drop_chance: crate::combat::tuning::BYPRODUCT_DROP_CHANCE.get(), years: (1, 7), sinks: false, tiers: false, exceptional: false, world_boss: 0, quest_daily: quest_daily_default(), seed_harvests: crate::plots::SEED_HARVESTS.get().0.default.max(1), grow_stock: super::exchange::LISTED_FREE_UNITS.get(), brew_cost_floor: crate::inventory::shop_tuning::BREW_COST_FLOOR.get(), potion_runs: 2, contraband, rule, moonlit_mul: contraband::MOONLIT_MUL.get(), catch_p: 0.2, curfew_share: 0.5, honest_outing: 0.05, arbitrage_at: 0.75, catch_heat: (t.catch_heat, t.haul_heat), raid_heat: t.raid_heat, seed: 0, days: DAYS, shed: vivarium::SHED.get().0, board: crate::quests::commissions::COMMISSIONS.get(), board_hours: crate::quests::commissions::COMMISSION_BOARD_HOURS.get(), roster: None, ref_rule: None, years_of: None, brew_demand: None, loot_potions: None, clear_potions: None, shelves: sim_switch("SIM_SHELVES"), hamlets: sim_switch("SIM_HAMLETS"), t }
+        Cfg { label, players, fun2: true, lore: false, crowd: 0.0, tale: None, dungeon: None, launch: false, launch_keepers: vivarium::CARE_OUTSIDE_ROOM.get(), launch_loom: super::loom::OUTSIDE_ROOM.get() && super::loom::enabled(), refiner: crate::plots::REFINER_OUTSIDE_ROOM.get(), drop_chance: crate::combat::tuning::BYPRODUCT_DROP_CHANCE.get(), years: (1, 7), sinks: false, tiers: false, exceptional: false, world_boss: 0, quest_daily: quest_daily_default(), seed_harvests: crate::plots::SEED_HARVESTS.get().0.default.max(1), grow_stock: super::exchange::LISTED_FREE_UNITS.get(), brew_cost_floor: crate::inventory::shop_tuning::BREW_COST_FLOOR.get(), potion_runs: 2, fighter_brews: true, contraband, rule, moonlit_mul: contraband::MOONLIT_MUL.get(), catch_p: 0.2, curfew_share: 0.5, honest_outing: 0.05, arbitrage_at: 0.75, catch_heat: (t.catch_heat, t.haul_heat), raid_heat: t.raid_heat, seed: 0, days: DAYS, shed: vivarium::SHED.get().0, board: crate::quests::commissions::COMMISSIONS.get(), board_hours: crate::quests::commissions::COMMISSION_BOARD_HOURS.get(), roster: None, ref_rule: None, years_of: None, brew_demand: None, loot_potions: None, clear_potions: None, shelves: sim_switch("SIM_SHELVES"), hamlets: sim_switch("SIM_HAMLETS"), t }
     }
 }
 
@@ -482,6 +487,20 @@ fn learn_year(cat: &crate::gathering::CraftCatalog, p: &crate::gathering::Potion
     }
 }
 
+/// Gap pass ([`Cfg::fighter_brews`]): what a fighter must buy to brew `p` itself instead of buying a bottle at `bottle`
+/// g: it knows the recipe (`knows`), one ingredient is a fight drop it carries enough of ([`FIGHT_DROPS_H`]), and the
+/// other ingredients it lacks cost less (`cost` a unit: the Exchange's best ask) than the bottles the brew gives. None:
+/// it buys the bottle.
+fn own_brew(p: &crate::gathering::PotionRow, knows: bool, carries: impl Fn(&str) -> u32, cost: impl Fn(&str) -> Option<u32>, bottle: u32) -> Option<Vec<(String, u32)>> {
+    let drop = |i: &str| FIGHT_DROPS_H.iter().any(|(d, _)| *d == i);
+    if !knows || !p.ingredients.iter().any(|(i, _)| drop(i)) || p.ingredients.iter().any(|(i, q)| drop(i) && carries(i) < *q) {
+        return None;
+    }
+    let buys: Vec<(String, u32)> = p.ingredients.iter().filter(|(i, q)| !drop(i) && carries(i) < *q).map(|(i, q)| (i.clone(), q - carries(i))).collect();
+    let spend = buys.iter().map(|(i, q)| cost(i).map(|g| g * q)).sum::<Option<u32>>()?;
+    (spend < bottle * p.yield_qty.max(1)).then_some(buys)
+}
+
 /// rc108: what one unit of `item` costs a buyer now: the Exchange's best ask or the shop's shelf price, whichever is
 /// lower (None: neither has one).
 fn unit_cost(s: &Sim, item: &str) -> Option<u32> {
@@ -653,6 +672,7 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
     let feed_price = (cfg.launch && cfg.launch_keepers).then(|| vendors.cheapest(vivarium::NPC_FEED)).flatten().map(|g| g.max(1));
     let (mut outflow, mut stock_sum, mut velocity) = (0i64, 0i64, vec![]);
     let steps = (DAY_H / STEP_H) as i64;
+    let fighter_brews = cfg.fighter_brews && cfg.launch;
     for d in 0..cfg.days {
         let day = FIRST_DAY + d;
         s.daily.pinned_day = Some(day);
@@ -831,6 +851,35 @@ pub(super) fn run(cfg: &Cfg, db: &std::path::Path) -> Out {
                                 x[b].loot[j] -= 1.0;
                                 x[b].loot_drunk += crate::economy::stock::sellback(s.shop_price(p)) as i64;
                                 flows.add(Role::Fighter, p, "looted", 1, 0);
+                                continue;
+                            }
+                            // Gap pass: brewed from its own drops when it knows the recipe and that is cheaper.
+                            if fighter_brews
+                                && s.bots[b].inv.qty(p) == 0
+                                && let Some((row, y)) = brews.iter().find(|(r, _)| r.id == p)
+                                && let Some(bottle) = unit_cost(&s, p)
+                            {
+                                let knows = x[b].year >= *y || row.recipe_item.as_ref().is_some_and(|c| s.bots[b].inv.qty(c) > 0);
+                                let inv = &s.bots[b].inv;
+                                // The rest from another student on the Exchange (a forager's Leech Juice), not the shop.
+                                if let Some(buys) = own_brew(row, knows, |i| inv.qty(i), |i| s.market.book(i).0.first().map(|a| a.price), bottle) {
+                                    for (i, q) in &buys {
+                                        s.acquire(b, i, *q, now);
+                                    }
+                                    s.deliver_mail(now + 120);
+                                    if row.ingredients.iter().all(|(i, q)| s.bots[b].inv.qty(i) >= *q) {
+                                        for (i, q) in &row.ingredients {
+                                            s.bots[b].inv.take(i, *q);
+                                            flows.add(Role::Fighter, i, "used", *q as i64, 0);
+                                        }
+                                        s.bots[b].inv.add(p, row.yield_qty.max(1));
+                                        flows.add(Role::Fighter, p, "made", row.yield_qty.max(1) as i64, 0);
+                                    }
+                                }
+                            }
+                            // A bottle it carries (brewed, or bought earlier) before another is bought.
+                            if fighter_brews && s.bots[b].inv.take(p, 1) == 1 {
+                                flows.add(Role::Fighter, p, "used", 1, 0);
                                 continue;
                             }
                             // rc101: an Exceptional one when its best ask is worth it (25 % longer for at most 25 % more).
@@ -1893,4 +1942,25 @@ fn contraband_pass2() {
             }
         }
     }
+}
+
+/// Gap pass: a fighter brews a bottle from its own drops only when it knows the recipe, carries the drop and the rest
+/// costs less than the bottles; else it buys the bottle.
+#[test]
+fn a_fighter_brews_from_its_own_drops() {
+    let maxima = crate::gathering::PotionRow { id: "Maxima".into(), ingredients: vec![("Spider_Fang".into(), 2), ("LeechJuice".into(), 1)], brew_s: 60, yield_qty: 1, recipe_item: Some("Recipe_Maxima".into()) };
+    let bag = |fangs: u32, leech: u32| move |i: &str| match i {
+        "Spider_Fang" => fangs,
+        "LeechJuice" => leech,
+        _ => 0,
+    };
+    let cost = |g: u32| move |_: &str| Some(g);
+    assert_eq!(own_brew(&maxima, true, bag(5, 0), cost(20), 45), Some(vec![("LeechJuice".to_owned(), 1)]), "buys the Leech Juice");
+    assert_eq!(own_brew(&maxima, true, bag(5, 1), cost(20), 45), Some(vec![]), "carries everything");
+    assert_eq!(own_brew(&maxima, false, bag(5, 0), cost(20), 45), None, "doesn't know the recipe");
+    assert_eq!(own_brew(&maxima, true, bag(1, 0), cost(20), 45), None, "too few fangs");
+    assert_eq!(own_brew(&maxima, true, bag(5, 0), cost(45), 45), None, "the bottle is no dearer");
+    assert_eq!(own_brew(&maxima, true, bag(5, 0), |_: &str| None, 45), None, "no Leech Juice for sale");
+    let wiggenweld = crate::gathering::PotionRow { id: "WoundCleaning".into(), ingredients: vec![("HorklumpJuice".into(), 1), ("Dittany_Byproduct".into(), 1)], brew_s: 60, yield_qty: 1, recipe_item: None };
+    assert_eq!(own_brew(&wiggenweld, true, bag(5, 5), cost(1), 20), None, "no fight drop in it");
 }

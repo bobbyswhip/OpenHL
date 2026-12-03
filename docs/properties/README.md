@@ -73,7 +73,7 @@ keys = ["pvp.default"]
 | [realm](realm.md) | 6 |
 | [ror](ror.md) | 15 |
 | [rp](rp.md) | 7 |
-| [school](school.md) | 60 |
+| [school](school.md) | 61 |
 | [seasons](seasons.md) | 2 |
 | [server](server.md) | 5 |
 | [session](session.md) | 3 |

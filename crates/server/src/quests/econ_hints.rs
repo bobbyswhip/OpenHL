@@ -94,6 +94,8 @@ pub struct Order {
     pub at: Option<Vec3>,
     /// rc124: the shop's closed line while its keeper sleeps (`commissions::closed_text`).
     pub closed: Option<String>,
+    /// First-hour pass: a hamlet's shop (`commissions::hamlet`), open to Years 1-2 any day.
+    pub hamlet: bool,
 }
 
 /// One player's economy, as plain data.
@@ -234,7 +236,7 @@ pub fn hints(f: &Facts) -> Vec<Suggestion> {
     let mut fills: Vec<(u32, &Order)> = f.orders.iter().filter(|o| o.open > 0).filter_map(|o| f.carried.get(&o.item).copied().filter(|n| *n > 0).map(|n| (n.min(o.open), o))).collect();
     fills.sort_by_key(|f| std::cmp::Reverse(f.0));
     if let Some((n, o)) = fills.first() {
-        let why = match (f.hogsmeade_barred, &o.closed) {
+        let why = match (f.hogsmeade_barred.filter(|_| !o.hamlet), &o.closed) {
             (Some(why), _) => format!("You carry {n} of the {} they want; the shop won't serve you yet ({why})", o.open),
             // rc124: not "press C at the counter" while the shopkeeper sleeps.
             (None, Some(shut)) => format!("You carry {n} of the {} they want. {shut}", o.open),
@@ -249,7 +251,12 @@ pub fn hints(f: &Facts) -> Vec<Suggestion> {
         if let Some((k, inputs, _)) = brew {
             let o = &f.orders[*k];
             let names: Vec<&str> = inputs.iter().map(|(_, n)| n.as_str()).collect();
-            out.push(sug(format!("{} wants {}", o.shop, o.label), format!("Brew it from {}, then press C at the counter", names.join(", ")), o.at));
+            // First-hour pass: a Year 1 on a school day heard "press C at the counter" of a village shop shut to them.
+            let then = match f.hogsmeade_barred.filter(|_| !o.hamlet) {
+                Some(why) => format!("; the shop won't serve you yet ({why})"),
+                None => ", then press C at the counter".to_owned(),
+            };
+            out.push(sug(format!("{} wants {}", o.shop, o.label), format!("Brew it from {}{then}", names.join(", ")), o.at));
         }
         if let Some((k, (_, name))) = feed {
             let o = &f.orders[*k];
@@ -584,7 +591,7 @@ pub fn gather(
                 .map(|r| {
                     let (shop, loc) = super::commissions::shop(&r.vendor);
                     let label = crate::worldloop::class_label(&r.item).unwrap_or_else(|| super::model::item_label(&r.item));
-                    Order { shop: shop.into(), item: r.item.clone(), label, open: r.qty.saturating_sub(r.delivered), at: place(loc), closed: super::commissions::closed_text(&r.vendor, w.pop.as_deref()) }
+                    Order { shop: shop.into(), item: r.item.clone(), label, open: r.qty.saturating_sub(r.delivered), at: place(loc), closed: super::commissions::closed_text(&r.vendor, w.pop.as_deref()), hamlet: super::commissions::hamlet(&r.vendor).is_some() }
                 })
                 .collect()
         })
@@ -898,6 +905,19 @@ mod tests {
         f.carried = [("Spider_Fang".to_owned(), 3)].into();
         f.orders = vec![Order { shop: "J. Pippin's Potions".into(), item: "Spider_Fang".into(), label: "Spider Fang".into(), open: 10, at: at(8.0), ..default() }];
         assert!(hints(&f)[0].why.contains("won't serve you yet"));
+        // First-hour pass: a hamlet's shop serves Years 1-2 any day.
+        f.orders[0].hamlet = true;
+        assert!(hints(&f)[0].why.ends_with("press C at the counter"), "{:?}", hints(&f));
+        // A potion order they could brew: not "press C at the counter" of a shut village shop.
+        if potion_order_hints() {
+            f.carried.clear();
+            f.orders = vec![Order { shop: "J. Pippin's Potions".into(), item: "WoundCleaning".into(), label: "Wiggenweld Potion".into(), open: 1, at: at(8.0), ..default() }];
+            f.potion_orders = vec![(0, vec![("HorklumpJuice".into(), "Horklump Juice".into())], true)];
+            let h = hints(&f);
+            assert_eq!(h[0].why, "Brew it from Horklump Juice; the shop won't serve you yet (Years 1 and 2 only visit at weekends)", "{h:?}");
+            f.hogsmeade_barred = None;
+            assert_eq!(hints(&f)[0].why, "Brew it from Horklump Juice, then press C at the counter");
+        }
     }
 
     /// rc124 (rc123 four-player run: at night the guide kept saying "press C at the counter" at Tomes and Scrolls):
@@ -906,7 +926,7 @@ mod tests {
     fn a_closed_shop_says_when_it_opens() {
         let mut f = base();
         f.carried = [("Moonstone".to_owned(), 30)].into();
-        let order = Order { shop: "Tomes and Scrolls".into(), item: "Moonstone".into(), label: "Moonstone".into(), open: 1, at: at(9.0), closed: Some("The shop is closed until 06:00.".into()) };
+        let order = Order { shop: "Tomes and Scrolls".into(), item: "Moonstone".into(), label: "Moonstone".into(), open: 1, at: at(9.0), closed: Some("The shop is closed until 06:00.".into()), hamlet: false };
         f.orders = vec![order.clone()];
         let h = hints(&f);
         assert!(h[0].text == "Tomes and Scrolls wants Moonstone" && h[0].why == "You carry 1 of the 1 they want. The shop is closed until 06:00.", "{h:?}");

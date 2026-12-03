@@ -116,6 +116,8 @@ pub enum Ev {
     Trade,
     /// Goods handed to a castle request (`super::requests`): HL item, units, the HL location handed in at.
     HandIn { item: String, qty: u32, place: String },
+    /// First-hour pass: a seed of the player's own planted in a pot (HL seed id; a lesson's class seed doesn't count).
+    Plant { item: String },
 }
 
 /// What an objective counts.
@@ -152,6 +154,10 @@ pub enum Matcher {
     Deliver { item: String, commission: Option<String> },
     /// Units of any of these HL items handed in at this HL location for a castle request (`super::requests`).
     HandIn { items: Vec<String>, place: String },
+    /// First-hour pass: a seed planted ([`Ev::Plant`]).
+    Plant,
+    /// First-hour pass: an order placed on the Gringotts Exchange ([`Ev::Trade`]).
+    Trade,
 }
 
 fn eq_ci(a: &str, b: &str) -> bool {
@@ -191,6 +197,8 @@ impl Matcher {
             (Matcher::Detention, Ev::Detention) => 1,
             (Matcher::Deliver { item, commission }, Ev::Deliver { item: i, qty, commission: c }) if eq_ci(item, i) && commission.as_deref().is_none_or(|w| w == c) => *qty,
             (Matcher::HandIn { items, place }, Ev::HandIn { item: i, qty, place: p }) if items.iter().any(|w| eq_ci(w, i)) && eq_ci(place, p) => *qty,
+            (Matcher::Plant, Ev::Plant { .. }) => 1,
+            (Matcher::Trade, Ev::Trade) => 1,
             _ => 0,
         }
     }
@@ -455,6 +463,7 @@ pub fn counter_keys(ev: &Ev) -> Vec<String> {
         Ev::Attend { .. } => vec!["class".into()],
         Ev::Chest { dungeon: true } => vec!["chest:dungeon".into()],
         Ev::Brew { .. } => vec!["brew".into()],
+        Ev::Plant { .. } => vec!["plant".into()],
         Ev::GearUpgrade => vec!["gear_upgrade".into()],
         Ev::Hotspot { name } => vec![super::hotspots::key(name)],
         Ev::Trade => vec![TRADE_KEY.into()],

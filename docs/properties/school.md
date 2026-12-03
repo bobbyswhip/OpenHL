@@ -12,6 +12,7 @@
 | `school.castle_witness_m` | f32 | `25.0` | m | ≥ 0.0 | server | live | Who reads that a professor stopped it (m). | `crates/server/src/school/discipline.rs` |
 | `school.credit_share` | f32 | `0.1` |  | ≥ 0.0 | server | live | A credited contributor dealt at least this share of the enemy's max HP. | `crates/shared/src/school.rs` |
 | `school.curfew_end` | u16 | `600` | hhmm | ≥ 0.0 | server | live | Night curfew ends at this game time (HHMM). | `crates/shared/src/school.rs` |
+| `school.curfew_fine_max` | u32 | `30` | g | ≥ 0.0 | server | live | Curfew catches: the most one catch fines, in Galleons, at any Year (0: no cap). The per-Year fine made a Year 7 night out cost 105 g, so late night foragers earned less than new ones. | `crates/shared/src/school.rs` |
 | `school.curfew_fine_per_year` | list<f32> | `[0.0, 5.0, 10.0, 15.0]` |  |  | server | live | Curfew catches: the fine in Galleons per Year of the student, by weekly catch number (the same steps as school.curfew_hp). | `crates/shared/src/school.rs` |
 | `school.curfew_hp` | list<f32> | `[5.0, 10.0, 15.0, 20.0]` |  |  | server | live | Curfew catches (design §1A.3): house points lost by weekly catch number (1st, 2nd, 3rd, 4th and later). Catches past the list's end use its last entry. | `crates/shared/src/school.rs` |
 | `school.curfew_hp_week_cap` | i32 | `60` |  | ≥ 0.0 | server | live | Most house points one student can lose to curfew catches in a real week. | `crates/shared/src/school.rs` |

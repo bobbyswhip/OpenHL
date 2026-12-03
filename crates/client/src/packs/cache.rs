@@ -256,7 +256,9 @@ pub(crate) mod tests {
     static N: AtomicU64 = AtomicU64::new(0);
 
     pub fn temp_root(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("openhl-pack-cache-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+        // The time too: a folder an earlier run left under a reused process id still held that run's records.
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let d = std::env::temp_dir().join(format!("openhl-pack-cache-{tag}-{}-{}-{t}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = std::fs::create_dir_all(&d);
         d
     }

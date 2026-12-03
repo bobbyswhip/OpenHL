@@ -199,20 +199,28 @@ struct Open<'a> {
     what: String,
     room: &'static str,
     standing: bool,
+    /// First-hour pass: the opening chain's hand-in step (taken only when nothing else here wants the goods).
+    starter: bool,
 }
 
 fn open<'a>(cat: &'a Catalog, book: &'a Book) -> impl Iterator<Item = Open<'a>> {
     book.entries.iter().filter(|(_, e)| e.state == QuestState::Active).filter_map(move |(inst, e)| {
         let def = cat.quest(&e.def)?;
-        let (what, room, standing) = match (row(&def.id), standing(&def.id)) {
-            (Some(r), _) => (super::model::item_label(r.item), r.room, false),
-            (None, Some(s)) => (s.what.to_owned(), s.room, true),
+        let starter = def.kind == QuestKind::Starter;
+        let named = match (row(&def.id), standing(&def.id)) {
+            (Some(r), _) => Some((super::model::item_label(r.item), r.room, false)),
+            (None, Some(s)) => Some((s.what.to_owned(), s.room, true)),
+            (None, None) if starter => None,
             (None, None) => return None,
         };
         def.objectives.iter().enumerate().find_map(|(i, o)| {
             let Matcher::HandIn { items, place } = &o.matcher else { return None };
+            // A starter step reads as the standing order taken in that room.
+            let (what, room, standing) = named.clone().or_else(|| STANDINGS.iter().find(|s| s.place == place.as_str()).map(|s| (s.what.to_owned(), s.room, true)))?;
             let left = o.need.saturating_sub(e.counts.get(i).copied().unwrap_or(0));
-            (left > 0).then(|| Open { inst: inst.as_str(), items: items.as_slice(), place: place.as_str(), left, what: what.clone(), room, standing })
+            // Ordered: a starter's hand-in waits for the steps before it.
+            let earlier = def.ordered && def.objectives[..i].iter().enumerate().any(|(j, d)| e.counts.get(j).copied().unwrap_or(0) < d.need);
+            (left > 0 && !earlier).then(|| Open { inst: inst.as_str(), items: items.as_slice(), place: place.as_str(), left, what, room, standing, starter })
         })
     })
 }
@@ -237,8 +245,8 @@ pub enum Plan {
 /// The pure rule behind [`hand_in`]: `carried` units of an item, `here` = the student stands at that HL location.
 pub fn plan(cat: &Catalog, book: &Book, inst: &str, carried: impl Fn(&str) -> u32, here: impl Fn(&str) -> bool) -> Plan {
     let mut mine: Vec<Open> = open(cat, book).filter(|o| inst.is_empty() || o.inst == inst).collect();
-    // A day's request before the standing order.
-    mine.sort_by_key(|o| o.standing);
+    // A day's request before the standing order, the opening chain's step last.
+    mine.sort_by_key(|o| (o.standing, o.starter));
     let Some(first) = mine.first() else {
         return if inst.is_empty() { Plan::Pass } else { Plan::Refuse("That request isn't open.".into()) };
     };
@@ -280,6 +288,16 @@ pub fn all_in_here(cat: &Catalog, book: &Book, now: i64, here: impl Fn(&str) -> 
 pub fn at_place(school: Option<&crate::school::SchoolData>, place: &str, feet: Option<Vec3>) -> bool {
     let (Some(s), Some(f)) = (school, feet) else { return false };
     s.ix.get(place).and_then(|&i| s.places.get(i)).is_some_and(|p| p.contains(f, 1.0) || p.feet.distance(f) <= super::REQUEST_M.get())
+}
+
+/// First-hour pass: the active starter quests with a hand-in step (a request's goods count for them too).
+pub fn starter_hand_ins(cat: &Catalog, book: &Book) -> Vec<String> {
+    book.entries
+        .iter()
+        .filter(|(_, e)| e.state == QuestState::Active)
+        .filter(|(_, e)| cat.quest(&e.def).is_some_and(|d| d.kind == QuestKind::Starter && d.objectives.iter().any(|o| matches!(o.matcher, Matcher::HandIn { .. }))))
+        .map(|(k, _)| k.clone())
+        .collect()
 }
 
 /// What a hand-in tells the student: `units` of `what` handed over, `left` still wanted.
@@ -374,7 +392,11 @@ pub fn hand_in(
         tell(&mut fx, handed_text(units, left, &what));
         let year = student.as_deref().filter(|s| s.loaded).map_or(1, |s| s.year);
         let ctx = Ctx { year, now: crate::store::now(), character: qs.ids.map_or(e.to_bits() as i64, |i| i.1), own_room: None, dungeon: None };
-        let outcomes: Vec<Outcome> = items.into_iter().flat_map(|(item, qty)| qs.book.apply_to(cat, &ctx, &Ev::HandIn { item, qty, place: place.clone() }, Some(&inst))).collect();
+        let mut outcomes: Vec<Outcome> = items.iter().flat_map(|(item, qty)| qs.book.apply_to(cat, &ctx, &Ev::HandIn { item: item.clone(), qty: *qty, place: place.clone() }, Some(&inst))).collect();
+        // First-hour pass: the opening chain's hand-in step counts the same goods (never another request's).
+        for s in starter_hand_ins(cat, &qs.book).into_iter().filter(|s| *s != inst) {
+            outcomes.extend(items.iter().flat_map(|(item, qty)| qs.book.apply_to(cat, &ctx, &Ev::HandIn { item: item.clone(), qty: *qty, place: place.clone() }, Some(&s))));
+        }
         super::settle(&mut fx, cat, e, link, &name.0, student.as_deref_mut(), &outcomes, &[], false);
         for o in &outcomes {
             match o {
@@ -656,6 +678,41 @@ mod tests {
         book.apply_to(&cat, &ctx, &Ev::HandIn { item, qty, place }, Some(&inst));
         assert_eq!(book.entries[&inst].state, QuestState::Completed);
         assert_eq!(book.entries[&format!("{STANDING}@d1")].counts, vec![0], "not counted twice");
+    }
+
+    /// First-hour pass: the opening chain's "bring a fight drop" step. With the stores open the drop goes to the stores
+    /// (a day's request first, the step last) and the step counts it too; with the week already in, the step takes one;
+    /// before the fight's kills it isn't open.
+    #[test]
+    fn the_starter_drop_rides_on_the_stores() {
+        if !content::starter_loop() {
+            return;
+        }
+        let (cat, _) = content::build(None, &facts());
+        let at_potions = |p: &str| p == "HOG_Class_Potions";
+        let fangs = |i: &str| if i == "Spider_Fang" { 2 } else { 0 };
+        let mut book = active(&cat, &[STORES, "starter_fight"]);
+        let fight = "starter_fight@d1".to_owned();
+        assert!(starter_hand_ins(&cat, &book).contains(&fight));
+        let Plan::Take { inst, .. } = plan(&cat, &book, "", fangs, at_potions) else { panic!() };
+        assert_eq!(inst, format!("{STORES}@d1"), "the stores first");
+        // The kills are in: the hand-in counts for the step as well.
+        book.entries.get_mut(&fight).unwrap().counts[0] = 3;
+        let ctx = Ctx { year: 1, now: 86_400 + 10, character: 1, own_room: None, dungeon: None };
+        let ev = Ev::HandIn { item: "Spider_Fang".into(), qty: 2, place: "HOG_Class_Potions".into() };
+        book.apply_to(&cat, &ctx, &ev, Some(&inst));
+        for s in starter_hand_ins(&cat, &book).into_iter().filter(|s| *s != inst) {
+            book.apply_to(&cat, &ctx, &ev, Some(&s));
+        }
+        assert_eq!(book.entries[&fight].state, QuestState::Completed);
+        assert_eq!(book.entries[&format!("{STORES}@d1")].counts, vec![2]);
+        // No stores order open (the week's in): the step takes one drop itself, once its kills are in.
+        let mut book = active(&cat, &["starter_fight"]);
+        assert_eq!(plan(&cat, &book, "", fangs, at_potions), Plan::Pass, "kills first");
+        book.entries.get_mut(&fight).unwrap().counts[0] = 3;
+        let Plan::Take { inst, items, left, .. } = plan(&cat, &book, "", fangs, at_potions) else { panic!() };
+        assert_eq!((inst.as_str(), items, left), (fight.as_str(), vec![("Spider_Fang".to_owned(), 1)], 0));
+        assert_eq!(plan(&cat, &book, "", |_| 0, at_potions), Plan::Refuse("You carry no ingredients for this request.".into()));
     }
 
     fn active(cat: &Catalog, ids: &[&str]) -> Book {

@@ -505,6 +505,8 @@ pub fn waypoint(m: &Matcher, fixed: Option<Vec3>, me: &Me, g: &GuideWorld) -> Op
         // courtyard saw no plant and no way to one); a brew step, the nearest potion station.
         Matcher::Harvest if harvest_node() => g.nodes.as_ref()?.nearest_ready(me.pw.unwrap_or(&shared::net::PlayerWorld::Overland), me.pos, me.craft),
         Matcher::Brew if harvest_node() && me.area != Area::Dungeon => g.nodes.as_ref()?.nearest_station(shared::gathering::StationKind::Brewing, me.pos),
+        // First-hour pass: a planting step, the nearest potting table, else the Greenhouses.
+        Matcher::Plant if me.area != Area::Dungeon => g.nodes.as_ref().and_then(|n| n.nearest_station(shared::gathering::StationKind::Potting, me.pos)).or_else(|| place("HOG_Greenhouses")),
         _ => None,
     }
 }

@@ -470,6 +470,10 @@ pub mod tuning {
         /// (the same steps as school.curfew_hp).
         #[prop()]
         pub static CURFEW_FINE_PER_YEAR: Vec<f32> = vec![0.0, 5.0, 10.0, 15.0];
+        /// Curfew catches: the most one catch fines, in Galleons, at any Year (0: no cap). The per-Year
+        /// fine made a Year 7 night out cost 105 g, so late night foragers earned less than new ones.
+        #[prop(unit = "g", min = 0.0)]
+        pub static CURFEW_FINE_MAX: u32 = 30;
     }
 }
 
@@ -576,7 +580,9 @@ pub fn ladder(catch_no: u32, year: u8) -> (i32, bool, bool, bool, u32) {
     let i = catch_no.clamp(1, 4) as usize - 1;
     let hp = list_at(&CURFEW_HP.get(), i, true).round().max(0.0) as i32;
     let fine = list_at(&CURFEW_FINE_PER_YEAR.get(), i, true).round().max(0.0) as u32;
-    (hp, i >= 1, i >= 2, i >= 3, fine * year.clamp(1, 7) as u32)
+    let fine = fine * year.clamp(1, 7) as u32;
+    let max = CURFEW_FINE_MAX.get();
+    (hp, i >= 1, i >= 2, i >= 3, if max > 0 { fine.min(max) } else { fine })
 }
 
 /// Real-time calendar (UTC; caps and ladders reset by real week, the Cup runs by real term).
@@ -1030,7 +1036,12 @@ mod tests {
         assert_eq!(ladder(1, 2), (5, false, false, false, 0));
         assert_eq!(ladder(2, 2), (10, true, false, false, 10));
         assert_eq!(ladder(3, 1), (15, true, true, false, 10));
-        assert_eq!(ladder(9, 3), (20, true, true, true, 45));
+        assert_eq!(ladder(9, 2), (20, true, true, true, 30));
+        // school.curfew_fine_max: a later Year pays no more than the cap a catch.
+        assert_eq!(ladder(9, 3).4, 30);
+        assert_eq!(ladder(4, 7).4, 30);
+        assert_eq!(ladder(2, 7).4, 30);
+        assert_eq!(ladder(1, 7).4, 0);
         assert_eq!(grade(91.0), "O");
         assert_eq!(grade(10.0), "T");
     }

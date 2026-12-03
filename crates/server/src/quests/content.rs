@@ -66,16 +66,29 @@ fn quest(id: &str, kind: QuestKind, title: Txt, desc: Txt) -> QuestDef {
 
 /// The new-student chain (owner brief: tour the castle, first class, Floo, Hogsmeade, first
 /// fight, first dungeon, the Flying Keys). Auto-starting, one after the other.
+///
+/// First-hour pass (`OPENHL_STARTER_LOOP`): the chain also leads into the castle's economy, one system per step at
+/// the place it lives: the tour hands over a Dittany seed and the first lesson has it planted; the first fight's drop
+/// goes to Professor Sharp's stores; the village trip sells something on the Exchange; the first dungeon waits on a
+/// Wiggenweld brewed from that Dittany. No step pays more gold than before.
 fn starter(f: &WorldFacts) -> Vec<QuestDef> {
+    let lp = starter_loop();
     let mut v = vec![];
     let mut q = quest("starter_tour", QuestKind::Starter, Txt::en("Welcome to Hogwarts"), Txt::en("Find your feet: the Great Hall, where the school eats and the House Cup hangs, and your own common room, the one place a prefect can't send you from after curfew."));
     q.objectives = vec![visit(f, "HOG_GreatHall", "Visit the Great Hall"), obj(Matcher::OwnCommonRoom, 1, "Find your house's common room"), visit(f, "HOG_HospitalWing", "Find the Hospital Wing")];
     q.ordered = true;
     q.rewards = vec![Reward::Gold(20), Reward::Item(shared::inventory::FLOO_POWDER_ID.into(), 2)];
+    if lp {
+        q.rewards.push(Reward::Item(STARTER_SEED.into(), 1));
+    }
     v.push(q);
     let mut q = quest("starter_class", QuestKind::Starter, Txt::en("Your First Lesson"), Txt::en("Lessons are where you learn spells and earn Knowledge. Classes run on the bell: open the timetable ([) to see when and where yours meet, and be in the room when the bell rings."));
     q.prereq = vec!["starter_tour".into()];
     q.objectives = vec![obj(Matcher::Attend { subject: None }, 1, "Attend a class")];
+    if lp {
+        // Before the class line: the seed can go in while the bell is still far off.
+        q.objectives.insert(0, obj(Matcher::Plant, 1, "Plant your Dittany seed at a potting table"));
+    }
     q.rewards = vec![Reward::HousePoints(5), Reward::Gold(20)];
     v.push(q);
     let mut q = quest("starter_floo", QuestKind::Starter, Txt::en("The Floo Network"), Txt::en("Stand at a Floo Flame to learn it; then you can travel between the flames you know. Each trip costs Floo Powder (the trip home to your common room after curfew is free)."));
@@ -87,17 +100,34 @@ fn starter(f: &WorldFacts) -> Vec<QuestDef> {
     let mut q = quest("starter_hogsmeade", QuestKind::Starter, Txt::en("A Trip to Hogsmeade"), Txt::en("The village has the shops: wands, robes, potions, sweets. Years 1 and 2 may visit at weekends only (Year 3 any day), never after curfew."));
     q.prereq = vec!["starter_floo".into()];
     q.objectives = vec![obj(Matcher::Area(Area::Hogsmeade), 1, "Visit Hogsmeade").at(place(f, "HM_ThePlaza")), obj(Matcher::Collect { kind: Some("field_guide_page".into()), area: None }, 1, "Find a Field Guide page")];
+    let exchange = crate::bank::BANKER_LOCATION.get();
+    if lp && f.places.contains_key(&exchange) {
+        q.objectives.push(obj(Matcher::Trade, 1, "Sell something on the Exchange at Honeydukes' counter").at(place(f, &exchange)));
+    }
     q.rewards = vec![Reward::Gold(40)];
     v.push(q);
     let mut q = quest("starter_fight", QuestKind::Starter, Txt::en("Wand at the Ready"), Txt::en("The Highlands aren't safe: goblins, spiders, poachers and Ashwinders roam outside the castle. Combat is how you earn combat XP and Combat Levels."));
     // rc148: the fight follows the Floo, beside the village trip, so a Year 1-2 on a school day isn't held at Hogsmeade's gate.
     q.prereq = vec![if starter_fight_first() { "starter_floo" } else { "starter_hogsmeade" }.into()];
     q.objectives = vec![kill(None, None, 3, "Defeat 3 enemies")];
+    // First-hour pass: what the fight dropped, to Stocking the Stores (handed in with the standing order's `/deliver`).
+    if lp && let Some(s) = super::requests::standing(super::requests::STORES).filter(|s| f.places.contains_key(s.place)) {
+        let (units, _, items) = s.props();
+        if units > 0 && !items.is_empty() {
+            q.objectives.push(obj(Matcher::HandIn { items, place: s.place.into() }, 1, "Bring a fight drop to the Potions classroom (/deliver)").at(place(f, s.place)));
+            q.ordered = true;
+        }
+    }
     q.rewards = vec![Reward::Gold(50), Reward::HousePoints(5)];
     v.push(q);
     let mut q = quest("starter_dungeon", QuestKind::Starter, Txt::en("Into the Depths"), Txt::en("Dungeons are shared: anyone may be inside, friend or rival. Their chests refill and their puzzles reset."));
     q.prereq = vec!["starter_fight".into()];
     q.objectives = vec![obj(Matcher::EnterDungeon { key: None }, 1, "Enter a dungeon"), obj(Matcher::Chest { dungeon: Some(true) }, 1, "Loot a dungeon chest")];
+    if lp {
+        // A Wiggenweld to take down: Horklump Juice and the Dittany the first lesson planted.
+        q.desc = Txt::en("Take a Wiggenweld down with you: Horklump Juice and Dittany. Dungeons are shared: anyone may be inside, friend or rival. Their chests refill and their puzzles reset.");
+        q.objectives.insert(0, obj(Matcher::Brew, 1, "Brew a Wiggenweld Potion at a potion station"));
+    }
     q.ordered = true;
     q.rewards = vec![Reward::Gold(60)];
     v.push(q);
@@ -180,6 +210,15 @@ pub fn garlick_auto() -> bool {
 pub fn sharp_year_one() -> bool {
     shared::social::env_on("OPENHL_SHARP_Y1")
 }
+
+/// First-hour pass: the opening chain's economy steps (seed, stores, Exchange, brew). `OPENHL_STARTER_LOOP=0`: the
+/// chain as before.
+pub fn starter_loop() -> bool {
+    shared::social::env_on("OPENHL_STARTER_LOOP")
+}
+
+/// First-hour pass: the seed the tour hands over (HL's Dittany: a small pot, ten minutes, and half of a Wiggenweld).
+pub const STARTER_SEED: &str = "Dittany_Seed";
 
 /// rc148 (`scratch/notes/rc148-newplayer-protocol.md`): "Wand at the Ready" opens after the Floo, beside "A Trip to
 /// Hogsmeade" (`OPENHL_STARTER_FIGHT_FIRST=0`: after the village trip, rc147).
@@ -710,6 +749,99 @@ mod tests {
         assert!(ids.contains("side_castle_towers"));
     }
 
+    /// First-hour pass: facts with the rooms the economy steps live in.
+    fn loop_facts() -> WorldFacts {
+        let mut f = facts();
+        for id in ["HOG_Class_Potions".to_owned(), "HOG_Greenhouses".to_owned(), crate::bank::BANKER_LOCATION.get()] {
+            f.places.insert(id, Vec3::ONE);
+        }
+        f
+    }
+
+    /// First-hour pass: the opening chain leads into the economy, one system a step, at its place, each line short;
+    /// the gold is today's, the only new reward is the one seed the planting step needs; without the rooms (or with
+    /// `OPENHL_STARTER_LOOP=0`) the chain is as before.
+    #[test]
+    fn starter_chain_leads_into_the_loop() {
+        let gold = |q: &QuestDef| q.rewards.iter().map(|r| if let Reward::Gold(g) = r { *g } else { 0 }).sum::<u32>();
+        let (c, _) = build_at(None, &loop_facts(), 1.0);
+        let q = |id: &str| c.quest(id).unwrap();
+        let starter: Vec<u32> = c.quests.iter().filter(|q| q.kind == QuestKind::Starter).map(gold).collect();
+        assert_eq!(starter, [20, 20, 0, 40, 50, 60, 50], "no new gold");
+        let plain = build_at(None, &facts(), 1.0).0;
+        if !starter_loop() {
+            assert!(c.quests.iter().filter(|q| q.kind == QuestKind::Starter).all(|d| plain.quest(&d.id).is_some_and(|p| p.objectives.len() == d.objectives.len())));
+            return;
+        }
+        assert!(q("starter_tour").rewards.contains(&Reward::Item(STARTER_SEED.into(), 1)));
+        let items: Vec<&Reward> = c.quests.iter().filter(|q| q.kind == QuestKind::Starter).flat_map(|q| &q.rewards).filter(|r| matches!(r, Reward::Item(i, _) if i != shared::inventory::FLOO_POWDER_ID && !i.contains("_Legendary"))).collect();
+        assert_eq!(items, [&Reward::Item(STARTER_SEED.into(), 1)], "one seed, nothing else new");
+        assert!(matches!(q("starter_class").objectives[0].matcher, Matcher::Plant) && !q("starter_class").ordered, "plant while the bell is far off");
+        let fight = q("starter_fight");
+        let drop = fight.objectives.last().unwrap();
+        assert!(fight.ordered && matches!(&drop.matcher, Matcher::HandIn { place, items } if place == "HOG_Class_Potions" && *items == super::super::STORES_ITEMS.get()) && drop.at.is_some(), "{drop:?}");
+        let sell = q("starter_hogsmeade").objectives.last().unwrap();
+        assert!(matches!(sell.matcher, Matcher::Trade) && sell.at.is_some());
+        let dungeon = q("starter_dungeon");
+        assert!(dungeon.ordered && matches!(dungeon.objectives[0].matcher, Matcher::Brew));
+        for d in c.quests.iter().filter(|q| q.kind == QuestKind::Starter) {
+            for o in &d.objectives {
+                assert!(o.text.text().len() <= 56, "{}: one short line: {:?}", d.id, o.text.text());
+            }
+        }
+        // A world without those rooms keeps the old steps there (never a step with nowhere to go).
+        assert_eq!(plain.quest("starter_fight").unwrap().objectives.len(), 1);
+        assert_eq!(plain.quest("starter_hogsmeade").unwrap().objectives.len(), 2);
+    }
+
+    /// First-hour pass: a Year 1 walks the whole chain on the events the world sends (planting, a fight drop handed in,
+    /// an Exchange order, a brew), each step's quest completing and the next starting.
+    #[test]
+    fn a_year_one_walks_the_whole_chain() {
+        if !starter_loop() {
+            return;
+        }
+        let (c, _) = build(None, &loop_facts());
+        let mut book = Book::default();
+        let ctx = Ctx { year: 1, now: 1_760_000_000, character: 1, own_room: Some("HOG_GryffindorCommonRoom"), dungeon: None };
+        let state = |b: &Book, id: &str| b.entries.get(id).map(|e| e.state);
+        let stores = super::super::STORES_ITEMS.get()[0].clone();
+        let steps: Vec<(&str, Vec<Ev>)> = vec![
+            ("starter_tour", vec![Ev::Place("HOG_GreatHall".into()), Ev::Place("HOG_GryffindorCommonRoom".into()), Ev::Place("HOG_HospitalWing".into())]),
+            ("starter_class", vec![Ev::Plant { item: STARTER_SEED.into() }, Ev::Attend { subject: "Herbology".into() }]),
+            ("starter_floo", vec![Ev::FlooDiscover { name: "FT_HW_Greenhouses".into() }, Ev::FlooTravel { to: "FT_HW_GreatHall".into() }]),
+            ("starter_fight", vec![Ev::HandIn { item: stores.clone(), qty: 1, place: "HOG_Class_Potions".into() }]),
+        ];
+        for (id, evs) in steps {
+            book.refresh(&c, &ctx, &[]);
+            assert_eq!(state(&book, id), Some(shared::quests::QuestState::Active), "{id} started");
+            for ev in &evs {
+                book.apply_to(&c, &ctx, ev, Some(id));
+            }
+            if id == "starter_fight" {
+                // Ordered: the drop before the kills doesn't count; after them it does.
+                assert_eq!(state(&book, id), Some(shared::quests::QuestState::Active));
+                for _ in 0..3 {
+                    book.apply(&c, &ctx, &Ev::Defeat { family: "spider".into(), enemy: "Spider".into(), named: false, area: Area::Overland });
+                }
+                book.apply_to(&c, &ctx, &evs[0], Some(id));
+            }
+            assert_eq!(state(&book, id), Some(shared::quests::QuestState::Completed), "{id}: {:?}", book.entries.get(id));
+        }
+        book.refresh(&c, &ctx, &[]);
+        for ev in [Ev::Region { key: "hm".into(), area: Area::Hogsmeade }, Ev::Collect { kind: "field_guide_page".into(), area: Area::Hogsmeade }, Ev::Trade] {
+            book.apply_to(&c, &ctx, &ev, Some("starter_hogsmeade"));
+        }
+        assert_eq!(state(&book, "starter_hogsmeade"), Some(shared::quests::QuestState::Completed));
+        assert_eq!(state(&book, "starter_dungeon"), Some(shared::quests::QuestState::Active));
+        for ev in [Ev::Brew { item: "WoundCleaning".into() }, Ev::EnterDungeon { key: "Castle_Dungeon_1".into() }, Ev::Chest { dungeon: true }] {
+            book.apply_to(&c, &ctx, &ev, Some("starter_dungeon"));
+        }
+        assert_eq!(state(&book, "starter_dungeon"), Some(shared::quests::QuestState::Completed));
+        book.refresh(&c, &ctx, &[]);
+        assert_eq!(state(&book, "starter_keys"), Some(shared::quests::QuestState::Active), "the chain goes on as before");
+    }
+
     /// rc144: the Year 5-7 quests (facts with the Exchange's counter, so none is dropped).
     fn later() -> Vec<QuestDef> {
         let mut f = facts();
@@ -816,6 +948,9 @@ mod tests {
             assert!(cat.quest(id).is_some(), "{id}");
             book.entries.insert(id.clone(), Entry { def: id.clone(), state: shared::quests::QuestState::Active, ..Default::default() });
         }
+        // First-hour pass: the starter's Wiggenweld is brewed first.
+        let brewed = starter_loop() as usize;
+        book.entries.get_mut("starter_dungeon").unwrap().counts = vec![1; brewed];
         let goblin = Ev::Defeat { family: "goblin".into(), enemy: "GoblinMelee".into(), named: false, area: Area::Dungeon };
         let guard = Ev::Defeat { family: "guardian".into(), enemy: "TombProtectorGruntMelee".into(), named: false, area: Area::Dungeon };
         let chest = Ev::Chest { dungeon: true };
@@ -829,7 +964,7 @@ mod tests {
         book.apply(&cat, &at(Some("Cav_Dungeon_03")), &chest);
         assert_eq!(counts(&book, "side_y5_mine"), vec![1, 0]);
         assert_eq!(counts(&book, "side_y7_tomb"), vec![1, 0, 0]);
-        assert_eq!(counts(&book, "starter_dungeon"), vec![1, 1], "an unnamed dungeon's chest counts anywhere");
+        assert_eq!(counts(&book, "starter_dungeon")[brewed..], [1, 1], "an unnamed dungeon's chest counts anywhere");
         // Inside the named one: they count.
         book.apply(&cat, &at(Some("gobmine_dungeon_07")), &goblin);
         for _ in 0..5 {

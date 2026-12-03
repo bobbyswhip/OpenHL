@@ -153,7 +153,7 @@ Potions O) stays its main source.
 | **Vivarium feed** | §4 | 1 per beast per production cycle: a grower's Mallowsweet first, else `CreatureFeed` from `Penny`, **10 g**, at most **10 a day** per account (`vivarium.npc_feed_price`, `vivarium.npc_feed_daily`; 2 g, no limit before the beast-loop pass) | beasts must eat |
 | **Room of Requirement plots** | §3 | weekly rent in **Moonstone** (HL's conjuring material) + gold | the Room conjures what you can pay for |
 | **Licences** (one-off per character) | | Beast-keeping licence 60 g (Year 2+, needed above 4 beasts); Market stall licence 100 g (§6.4) | Ministry's Department for the Regulation and Control of Magical Creatures; Hogsmeade traders |
-| **Fines** | `school/curfew.rs` | unchanged ladder; new **poaching fine** 25 g × Year when caught by a Ministry patrol selling to the poacher fence (§4.3) | Ministry |
+| **Fines** | `school/curfew.rs` | unchanged ladder, at most 30 g a catch (`school.curfew_fine_max`); new **poaching fine** 25 g × Year when caught by a Ministry patrol selling to the poacher fence (§4.3) | Ministry |
 | **Exam retake** | unchanged | 250 × Year | |
 | **Vendor purchases** | unchanged path, finite stock (§7) | | |
 | **Rounds at the Three Broomsticks** | `sinks.rs` (`/round`, `/round confirm`) | 4 g × the players within 10 m, buyer included, at most 8 heads paid for (`sinks.round_price`, `sinks.round_max_heads`, `sinks.round_m`); quoted first, charged only on a confirm that costs no more; audit kind `round` | Sirona pours for the whole bar; everyone there is Well Fed as by a meal eaten now (never longer, never stacked) |
@@ -621,6 +621,27 @@ The shopkeepers post orders. This is the main gold tap and the main material sin
   (they count as growers and hold the grower median at 64-71), the night farmers' curfew fines (Year x 5-15 g a catch, so
   late foragers pay up to 18 g a play-hour), and new fighters buying their potions. The sim now records the night
   farmers' Fluxweed, Shrivelfig and Leaping Toadstool as made (2.25 / 1.88 / 1.88 a player-hour at 20 players).
+- **Gap pass (2026-12-03).** Three causes outside the board, each measured alone (`sim_audit::roles_stay_even`,
+  Fighter / Brewer / Grower / Forager, new | mid | late). Before: 20.4/35.1/46.1/35.7 | 29.7/45.5/51.1/35.2 |
+  31.9/52.9/55.1/30.8, spread 2.26 / 1.72 / 1.79, 58.35 g created a player-hour.
+  - *Curfew fine.* The fine ladder is Year x 5-15 g a catch, meant as a small trade-off (§8), but a Year 7 night
+    forager paid up to 105 g a catch, about 12 g a play-hour, so late foragers earned less than new ones. A catch now
+    fines at most `school.curfew_fine_max` (30 g, Year 2's top step); Years 1-2 are unchanged and the house points,
+    detention, confiscation and seizure are untouched. Forager 35.7 / 38.7 / 38.9 (it no longer falls with Year);
+    created gold unchanged (58.35).
+  - *Fighters' potions.* The sim's fighter bought every Maxima it drank while carrying hundreds of Spider Fangs. In
+    the launch world it now brews the Maxima it drinks once it knows the recipe (the Year 3 class or the card it
+    buys): its own fang and a forager's Leech Juice off the Exchange (`sim_contraband::own_brew`), the loop §1.3's
+    chests already point at. No game rule changed; the game always allowed it. Fighter 29.4 / 44.5 / 46.2, Forager
+    37.2 / 40.3 / 39.8, Brewer 29.4 / 35.8 / 37.0 (brewers lose those Maxima sales); spread 1.67 / 1.56 / 1.50, 58.31 g
+    created. The Room-open worlds keep the fighter they were measured with: there the Dragon Pox tale's gate moved
+    +1.2 g a player-hour against its 1 g limit.
+  - *Keepers* (not changed). Their hair sales hold a keeper about 21 g a play-hour over an honest grower (Exchange +16,
+    smuggler +5, buy-back +5), and keepers are most of the late growers, so the grower median jumps between the two
+    groups. Cutting the smuggler's `account_share` to 0.1 brought keepers to 54 g and the spread to 1.59 / 1.50 / 1.46,
+    but the Market Day crowd and Rookwood tale gates then read +1.9 / +1.5 g against their 1 g limit (0.15 also failed);
+    his `buy_mul` 1.0 passed them but raised the Room-open world's created gold 1.7 g. Both left as they were.
+  `roles_stay_even` now holds the spread at 2.0 (2.4 before) and the late forager at 95 % of the new one.
 
 ### 7.3 Events that move markets
 
