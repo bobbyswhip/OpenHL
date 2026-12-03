@@ -618,11 +618,6 @@ ${prompts(2)}<dialog id="report" aria-labelledby="report-h">
 <div data-view="in" hidden>
 <ul class="acct-wallets" id="acct-wallets"></ul>
 <div class="acct-row"><button type="button" class="act quiet" id="add-wallet">Add a wallet</button><button type="button" class="act quiet" id="signout">Sign out</button></div>
-<button type="button" class="quiet-link" id="delete">Delete account</button><button type="button" class="act danger" id="delete-sure" hidden>Delete account and characters</button>
-</div>
-<div data-view="device" hidden>
-<p class="acct-ask">On <strong id="dev-name"></strong> as <strong id="dev-user"></strong></p>
-<div class="acct-row"><button type="button" class="act" id="dev-yes">Approve</button><button type="button" class="act quiet" id="dev-no">Cancel</button></div>
 </div>
 <div data-view="approve" hidden>
 <pre class="acct-msg" id="appr-msg"></pre>

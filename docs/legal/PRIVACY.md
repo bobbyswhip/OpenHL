@@ -211,13 +211,12 @@ the Error reports setting says, and kept like error reports.
 
 ## How long data is kept
 
-- **Your OpenHL account:** until you delete it (**Delete account** on this website's account page,
-  confirmed with your wallet; for an account that still has a password, Settings > Account in the
-  launcher). Deleting it erases the account, its wallet addresses, its email address and every
-  sign-in at once; its username stays reserved for 30 days. Each server's data about you, including
+- **Your OpenHL account:** until you ask us to delete it (email openhl@agentmail.to and name the
+  account; we may ask you to sign in first to show it is yours). Deleting it erases the account,
+  its wallet addresses, its email address and every sign-in at once; its username stays reserved for 30 days. Each server's data about you, including
   your wallet address, stays with that server. A wallet Coinbase made for you stays with Coinbase.
 - **Accounts made before wallet sign-in** that never add a wallet are kept as they are, with their
-  username and characters, until their owner adds a wallet or deletes them.
+  username and characters, until their owner adds a wallet or asks us to delete them.
 - **Sign-in steps:** a sign-in text is good for 5 minutes, the game's sign-in request for 10, an
   approval request for 5; each is deleted after that.
 - **Accounts on a server:** until the host deletes them. Deleting one deletes its sign-ins, characters,

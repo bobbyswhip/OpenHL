@@ -23,7 +23,7 @@ public.
 | `POST /v1/account/recover/start` `{"username"}` or `{"email"}` | always 202 `{"ok": true}`, after the same time whatever happened | |
 | `POST /v1/account/recover` `{"username", "recovery", "password"}` | 200 `{"recovery", "token", "expires_s"}`. The shown-once code is used up and a new one returned | 400 `weak_password`, 401 `bad_login`, 429 `locked` / `rate_limited` |
 | `POST /v1/account/recover` `{"username", "code", "password"}` | 200 `{"token", "expires_s"}` (the emailed code) | the same |
-| `POST /v1/account/delete` `{"token", "password"}` | 200 `{"ok": true}` | 401 `bad_login` / `bad_token` |
+| `POST /v1/account/delete` `{"token", "password"}` | 200 `{"ok": true}` where the operator set `OPENHL_SELF_DELETE=1`; otherwise a maintainer deletes accounts on request | 403 `ask_support`, 401 `bad_login` / `bad_token` |
 | `POST /v1/ticket` `{"token", "server": "host:port", "cert": "AA:BB:.."}` | 200 `{"ticket", "expires_s": 60}` | 400 `bad_address` / `bad_cert`, 401 `bad_token` / `revoked`, 429 `rate_limited` |
 | `GET /v1/keys` | 200 `{"keys": [{"kid", "alg": "ES256", "x", "y", "not_after"}]}`. Cacheable 1 hour | |
 

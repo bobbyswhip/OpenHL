@@ -84,6 +84,7 @@ try {
     assert.equal(csp(html), strict.replace(/connect-src [^;]*/, "connect-src 'self'"), 'mock: the account pages keep the strict policy');
     assert.match(html, /<script type="module" src="[./]*account\.js\?v=[0-9a-f]{10}"><\/script>/);
     assert.ok(!html.includes('session.js'));
+    assert.ok(!/Delete account|id="delete|id="dev-yes/.test(html), 'no Delete account, and no Approve step for the game sign-in');
     assert.ok(!/<script(?![^>]*\bsrc=)|\son\w+=|style="/.test(html), 'no inline script, handler or style');
   }
   assert.match(mockPages[3], /id="acct-link" href="\.\.\/account\/">Sign in</);
@@ -141,10 +142,9 @@ try {
   assert.deepEqual([r.state, r.username, r.legacy, r.wallets.length], ['migrated', 'Old_Player', false, 1]);
   await assert.rejects(browser().post('/v1/login/legacy', { username: 'Old_Player', password: 'correct horse battery' }), (e) => e.code === 'use_wallet');
 
-  // Deleting needs a signature for that purpose; then the session is gone.
-  await assert.rejects(flow.prove(old, embedded, 'embedded', signWith(embedded), 'delete'), (e) => e.code === 'bad_signature');
-  assert.deepEqual(await flow.prove(old, second, 'embedded', signWith(second), 'delete'), { ok: true });
-  assert.deepEqual(await old.get('/v1/login/session'), { signed_in: false });
+  // Nobody deletes an account from the page: a maintainer does it on request.
+  await assert.rejects(old.post('/v1/login/delete', {}), (e) => e.code === 'ask_support');
+  assert.equal((await old.get('/v1/login/session')).username, 'Old_Player');
   await web.post('/v1/login/signout');
   assert.deepEqual(await web.get('/v1/login/session'), { signed_in: false });
 } finally {

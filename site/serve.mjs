@@ -110,17 +110,12 @@ function loginApi(req, res, url, q) {
       login.challenges.set(nonce, { address: q.address.toLowerCase(), kind: q.kind || 'external', purpose: q.purpose || 'signin' });
       return send(200, { nonce, message: `127.0.0.1:${port} wants you to sign in with your Ethereum account:\n${q.address}\n\nMock sign-in.\n\nNonce: ${nonce}`, expires_s: 300 });
     }
-    case '/v1/login/verify': case '/v1/login/delete': {
+    case '/v1/login/delete': return err(403, 'ask_support', 'To delete your account, email openhl@agentmail.to.');
+    case '/v1/login/verify': {
       const c = login.challenges.get(q.nonce);
       login.challenges.delete(q.nonce);
-      if (!c || q.signature !== `0x6d6f636b${c.address.slice(2)}` || (url.endsWith('delete') ? 'delete' : 'signin') !== c.purpose) return err(401, 'bad_signature', 'that signature is not valid for this sign-in; try again');
+      if (!c || q.signature !== `0x6d6f636b${c.address.slice(2)}` || c.purpose !== 'signin') return err(401, 'bad_signature', 'that signature is not valid for this sign-in; try again');
       const owner = login.byWallet.get(c.address);
-      if (c.purpose === 'delete') {
-        if (!account || owner !== account) return err(401, 'bad_signature', 'sign with a wallet of this account');
-        for (const w of login.users.get(account).wallets) login.byWallet.delete(w.address.toLowerCase());
-        login.users.delete(account);
-        return send(200, { ok: true }, '');
-      }
       if (account && owner !== account) {
         const u = login.users.get(account);
         if (owner && !u.legacy) return signIn(owner);

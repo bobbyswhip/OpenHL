@@ -24,10 +24,10 @@ const sentence = (s) => { const t = s.replace(/\s+/g, ' ').trim().slice(0, 200);
 
 // Proves `address` with `sign(message) -> signature`: the service writes the text, the wallet signs
 // exactly it. Resolves with the session, or { state: 'new', signup } for a wallet with no account.
-export async function prove(api, address, kind, sign, purpose = 'signin') {
-  const c = await api.post('/v1/login/challenge', { address, kind, purpose });
+export async function prove(api, address, kind, sign) {
+  const c = await api.post('/v1/login/challenge', { address, kind, purpose: 'signin' });
   const signature = await sign(c.message);
-  return api.post(purpose === 'delete' ? '/v1/login/delete' : '/v1/login/verify', { nonce: c.nonce, signature });
+  return api.post('/v1/login/verify', { nonce: c.nonce, signature });
 }
 
 // The id a page was opened for (`#<43 characters>`), or null.

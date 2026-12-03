@@ -10,6 +10,13 @@ const api = createApi(document.body.dataset.service || '');
 const $ = (id) => document.getElementById(id);
 const PENDING = 'openhl-login'; // what a Google or X redirect comes back to
 
+// This browser signed in with an embedded wallet before: a visit with no session tries it again by itself.
+const HINT = 'openhl-embedded';
+const hint = {
+  get() { try { return localStorage.getItem(HINT) === '1'; } catch { return false; } },
+  set(on) { try { on ? localStorage.setItem(HINT, '1') : localStorage.removeItem(HINT); } catch { /* private mode */ } },
+};
+
 const keep = {
   get() { try { return JSON.parse(sessionStorage.getItem(PENDING) || 'null'); } catch { return null; } },
   set(v) { try { v ? sessionStorage.setItem(PENDING, JSON.stringify(v)) : sessionStorage.removeItem(PENDING); } catch { /* private mode */ } },
@@ -86,7 +93,10 @@ async function proved(address, kind, sign) {
   return route();
 }
 
-const withCdp = (c, address) => proved(address, 'embedded', (m) => c.sign(address, m));
+const withCdp = async (c, address) => {
+  await proved(address, 'embedded', (m) => c.sign(address, m));
+  hint.set(true);
+};
 
 async function withInjected(w) {
   const address = await injected.connect(w.provider);
@@ -117,12 +127,16 @@ async function findSigner() {
 
 const EXPIRED = 'That link has expired';
 
+// Signed in here is the approval: the code only ever reaches the launcher on this PC (login.md).
 async function device() {
   if (!target) return done(EXPIRED);
-  const d = await api.get(`/v1/login/device/${target}`);
-  $('dev-name').textContent = d.name;
-  $('dev-user').textContent = d.username;
-  show('device', 'Sign in to OpenHL');
+  try {
+    const r = await api.post(`/v1/login/device/${target}/approve`);
+    handOff('auth', r.code, 'Return to OpenHL');
+  } catch (e) {
+    done(e.code === 'expired' || e.code === 'used' ? EXPIRED : 'Sign in to OpenHL');
+    throw e;
+  }
 }
 
 async function approval() {
@@ -226,29 +240,10 @@ $('add-wallet').addEventListener('click', () => { adding = true; route(); });
 $('signout').addEventListener('click', () => run(async () => {
   const hadEmbedded = session.wallets?.some((w) => w.kind === 'embedded');
   await api.post('/v1/login/signout');
+  hint.set(false);
   if (hadEmbedded || cdp) { try { await (await embedded()).signOut(); } catch { /* nothing to end */ } }
   location.reload();
 }));
-
-$('delete').addEventListener('click', () => {
-  $('delete').hidden = true;
-  $('delete-sure').hidden = false;
-});
-
-$('delete-sure').addEventListener('click', () => run(async () => {
-  const s = await findSigner();
-  await prove(api, s.address, 'external', s.sign, 'delete');
-  if (cdp) { try { await cdp.signOut(); } catch { /* nothing to end */ } }
-  session = { signed_in: false };
-  done('Account deleted');
-}));
-
-$('dev-yes').addEventListener('click', () => run(async () => {
-  const r = await api.post(`/v1/login/device/${target}/approve`);
-  handOff('auth', r.code, 'Return to OpenHL');
-}));
-
-$('dev-no').addEventListener('click', () => done('Cancelled'));
 
 $('appr-yes').addEventListener('click', () => run(async () => {
   const s = await findSigner();
@@ -276,6 +271,15 @@ run(async () => {
     const a = await c.address();
     keep.set(null);
     if (a) return withCdp(c, a);
+  }
+  if (!session.signed_in && hint.get()) {
+    // The session ended but the embedded wallet is still signed in on this browser: sign in again with it.
+    try {
+      const c = await embedded();
+      const a = await c.address();
+      if (a) return await withCdp(c, a);
+    } catch { /* fall through to the sign-in form */ }
+    hint.set(false);
   }
   await route();
 });

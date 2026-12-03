@@ -67,8 +67,10 @@ All SDK calls are in one file, `site/cdp/entry.js` (seven functions). Nothing el
 - **A new wallet** gets `{state: "new", signup}`; `POST /v1/login/signup {signup, username}`
   makes the account (same username rules as ever). It has no password.
 - **Another wallet** is added by proving it while signed in, within 10 minutes of that sign-in.
-- **Deleting** the account takes a fresh signature over a text that says so
-  (`purpose: "delete"`).
+- **Deleting** an account is a maintainer's job, on the owner's request by email
+  (`admin.py delete-account`): there is no Delete button on the site or in the launcher. The
+  service's own routes for it (a fresh signature over a text that says so, `purpose: "delete"`)
+  answer `403 ask_support` unless the operator sets `OPENHL_SELF_DELETE=1`.
 
 ### Existing accounts
 
@@ -93,8 +95,7 @@ time, with no deadline.
 
 ## Web sign-in on openhl.app
 
-- **Pages:** `/account/` (sign in; the account: its wallets, Add a wallet, Sign out, Delete
-  account), `/account/device/#<request>` (approve the game's sign-in), `/approve/#<id>` (sign
+- **Pages:** `/account/` (sign in; the account: its wallets, Add a wallet, Sign out), `/account/device/#<request>` (the game's sign-in), `/approve/#<id>` (sign
   what the game asks). One panel, one script (`src/account.js`); every page's menu gains an
   account link that shows the username when signed in (`src/session.js`).
 - **Bundle:** `site/build.mjs` bundles `cdp/entry.js` and the SDK with esbuild into `cdp.js`,
@@ -109,6 +110,9 @@ time, with no deadline.
 - **Session:** a sign-in is one more token family on the account (`kind: "web"`), the same
   families the launcher uses (10 at most). The browser holds it as a cookie:
   `HttpOnly; Secure; SameSite=Strict; Path=/v1/login/`, 30 days, never readable by a script.
+  A browser that signed in with an embedded wallet remembers only that it did (one flag in
+  `localStorage`); when the session has ended and the embedded wallet is still signed in there,
+  the account page signs in again by itself.
   Browser routes answer only the configured site origins (exact `Access-Control-Allow-Origin`
   with credentials, never `*`), and every POST must carry one of them as `Origin`.
 - **Mock:** `node site/serve.mjs --mock` builds with a fake embedded wallet (`src/mock/cdp.js`)
@@ -122,9 +126,10 @@ time, with no deadline.
    returns a `request` id (10 minutes). The launcher opens
    `https://openhl.app/account/device/#<request>` (always that site, whatever the service
    answered) and shows "Finish signing in in your browser."
-2. The page signs the player in (or uses the session) and asks: "On **Study PC** as **Ada**",
-   Approve or Cancel.
-3. Approve: `POST /v1/login/device/<request>/approve` returns a single-use code (60 s, the
+2. The page signs the player in, or uses the session it has. Being signed in there is the
+   approval: there is no second button, because the code below only ever reaches a launcher on
+   the PC the browser runs on.
+3. The page posts `POST /v1/login/device/<request>/approve`, which returns a single-use code (60 s, the
    pairing codes' alphabet, 10 characters). The page opens `openhl://auth/<code>`.
 4. The launcher takes an `auth` link only while a request of its own is waiting. It posts
    `POST /v1/login/device/<request>/redeem {code, sig}`, `sig` being its key's ES256 signature
@@ -186,7 +191,7 @@ The game builds nothing a wallet signs. Phase 1 signs a message only; real trans
 | A signature's twin (high-s) or a wrong recovery id | refused: `s` must be in the low half, `v` one of 27, 28, 0, 1; the recovered key is verified again, and once more by OpenSSL |
 | Script injection on openhl.app | `script-src 'self'`, a self-hosted bundle, the session in an HttpOnly cookie |
 | Cross-site requests | `SameSite=Strict`, an exact `Origin` on every POST, JSON bodies |
-| An unattended signed-in browser | adding a wallet needs a sign-in under 10 minutes old; deleting needs a fresh signature |
+| An unattended signed-in browser | adding a wallet needs a sign-in under 10 minutes old; nobody deletes an account from a browser |
 | A stolen launcher token | rotation with reuse detection as before; sign-ins are per device and named |
 | A hostile community server | gets `sub`, `name`, the IP address and the wallet address (public on-chain); no signature, token or email |
 | CDP outage | browser-wallet sign-in and sign-ins already made keep working; embedded-wallet sign-in waits |
@@ -230,10 +235,9 @@ In order. Each step can be undone by turning its switch back.
       Chain ID 8453; signing signs in.
    7. A password account made for the test: **Password account**, then a wallet; signing in to
       the game with the old password now answers "signs in with its wallet".
-   8. **Delete account** on a test account.
-5. **Launcher:** start it with `OPENHL_BROWSER_LOGIN=1`. **Sign in** opens the approval page;
-   Approve brings the launcher forward, signed in; join an official realm (the realm's log shows
-   the OpenHL sign-in; a `player.wallet` plugin or `auth::wallet::of_account` sees the address).
+5. **Launcher:** **Sign in** opens the page, which brings the launcher forward, signed in; join
+   an official realm (it must run `--auth openhl`: with `--auth accounts` Play asks for that
+   realm's own username and password). The realm's log shows the OpenHL sign-in; a `player.wallet` plugin or `auth::wallet::of_account` sees the address.
 6. **Release** a launcher where browser sign-in is the default (`browser_sign_in()` returns true
    unless `OPENHL_BROWSER_LOGIN=0`) together with a server that reads the claim.
 7. `OPENHL_PASSWORDS=no_new` once that launcher is the released one; `migrate` once older
