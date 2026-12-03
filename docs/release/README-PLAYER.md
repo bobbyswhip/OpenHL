@@ -26,8 +26,8 @@ downloaded.
 2. It installs OpenHL in `%LOCALAPPDATA%\Programs\OpenHL` (no admin needed), adds a Start-menu
    shortcut and starts the game.
 
-Running `OpenHL-Setup.exe` again updates OpenHL. When a newer version is out, the main menu says
-**Update available** with one **Update** button: it closes the launcher, updates and starts OpenHL
+Running `OpenHL-Setup.exe` again updates OpenHL. When a newer version is out, the main menu shows
+one **Update to X.Y.Z** button: it closes the launcher, updates and starts OpenHL
 again (**Later** hides it until the next start). **Update OpenHL** does the same when a server needs
 the newer version. To
 uninstall, use Windows' installed apps list; your settings, characters and cache in

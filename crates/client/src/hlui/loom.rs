@@ -123,7 +123,46 @@ struct LoomRoot;
 struct Pick(GearRef);
 
 pub fn register(app: &mut App) {
-    app.init_resource::<HlLoomUi>().init_resource::<CraftsView>().add_systems(Update, (keys, build, refresh, clicks, error_box).chain().in_set(crate::net::NetSet));
+    app.init_resource::<HlLoomUi>().init_resource::<CraftsView>().add_systems(Update, (keys, build, refresh, clicks, error_box, chat_reply).chain().in_set(crate::net::NetSet));
+}
+
+/// The server's words with item ids as the game names them (`Jobberknoll_Byproduct` -> "Jobberknoll Feather"); a
+/// token keeps its trailing `,` `:` `.` `;`. Only id-shaped tokens (a capital first, or a `_`): HL's item table
+/// has a "level" too, and "offence level 1" read "offence Level 1".
+pub(crate) fn readable(text: &str, name: impl Fn(&str) -> Option<String>) -> String {
+    let id_like = |w: &str| w.contains('_') || w.starts_with(|c: char| c.is_ascii_uppercase());
+    text.split(' ')
+        .map(|w| {
+            let core = w.trim_end_matches([',', ':', '.', ';']);
+            match name(core).filter(|_| id_like(core)) {
+                Some(n) => format!("{n}{}", &w[core.len()..]),
+                _ => w.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// An item id's name for [`readable`]: HL's, else the inventory's label for an id-looking word.
+fn item_word(ui: &HlUi, id: &str) -> Option<String> {
+    ui.item_name(id).map(str::to_owned).or_else(|| id.contains('_').then(|| crate::inventory::display_label(id)))
+}
+
+/// A `/loom`, `/craft` or `/project` typed in chat with no screen open to answer it: the reply as a System line
+/// (it went only to the log before, so an upgrade or a refusal looked like nothing happened).
+fn chat_reply(view: Res<CraftsView>, project: Option<Res<super::project::HlProjectUi>>, ui: Res<HlUi>, chat: Option<ResMut<super::chat::HlChat>>, time: Res<Time<Real>>, mut seen: Local<f32>) {
+    if view.at <= *seen {
+        return;
+    }
+    *seen = view.at;
+    let (Some(s), Some(mut chat)) = (view.sync.as_ref(), chat) else { return };
+    if s.text.is_empty() || view.open || project.is_some_and(|p| p.open) {
+        return;
+    }
+    let text = readable(&s.text, |id| item_word(&ui, id));
+    let mut c = text.chars();
+    let text = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
+    chat.system_line(text, time.elapsed_secs());
 }
 
 fn piece<'a>(view: &'a CraftsView, r: &GearRef) -> Option<&'a LoomPiece> {
@@ -361,7 +400,7 @@ fn clicks(q: Query<(&Interaction, &Pick), Changed<Interaction>>, mut state: ResM
 }
 
 /// A refusal shows in HL's warning box (`WarningBox` + `ShowErrorMessage`).
-fn error_box(mut commands: Commands, mut state: ResMut<HlLoomUi>, view: Res<CraftsView>, mut players: Query<&mut HlAnimPlayer>) {
+fn error_box(mut commands: Commands, mut state: ResMut<HlLoomUi>, view: Res<CraftsView>, ui: Res<HlUi>, mut players: Query<&mut HlAnimPlayer>) {
     let Some((holder, inst)) = state.inst.clone() else { return };
     let Some(s) = view.sync.as_ref() else { return };
     if view.at <= state.error_shown_at {
@@ -375,7 +414,7 @@ fn error_box(mut commands: Commands, mut state: ResMut<HlLoomUi>, view: Res<Craf
         return;
     }
     if let Some(e) = inst.get("ErrorMessageText") {
-        set_text(&mut commands, e, s.text.clone());
+        set_text(&mut commands, e, readable(&s.text, |id| item_word(&ui, id)));
     }
     if let Ok(mut p) = players.get_mut(holder) {
         p.play(&inst, "ShowErrorMessage", false);
@@ -399,8 +438,37 @@ mod tests {
     fn systems_initialise() {
         let mut world = World::new();
         let mut s = Schedule::default();
-        s.add_systems((net_io, keys, build, refresh, clicks, error_box));
+        s.add_systems((net_io, keys, build, refresh, clicks, error_box, chat_reply));
         s.initialize(&mut world).unwrap();
+    }
+
+    /// Item ids read as names; punctuation and other words stay.
+    #[test]
+    fn replies_name_items() {
+        let name = |id: &str| match id {
+            "Jobberknoll_Byproduct" => Some("Jobberknoll Feather".to_owned()),
+            "Outfit_001_Rare" => Some("Undergarments".to_owned()),
+            "level" => Some("Level".to_owned()),
+            _ => None,
+        };
+        assert_eq!(readable("missing 6 x Jobberknoll_Byproduct, 10 Galleons", name), "missing 6 x Jobberknoll Feather, 10 Galleons");
+        assert_eq!(readable("Outfit_001_Rare: offence level 2", name), "Undergarments: offence level 2");
+        assert_eq!(readable("the Loom is closed", name), "the Loom is closed");
+    }
+
+    /// A reply with no screen open goes to chat (capitalised, ids named); with the Loom open it stays on the screen.
+    #[test]
+    fn closed_screen_replies_in_chat() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins).init_resource::<HlUi>().init_resource::<super::super::chat::HlChat>().add_systems(Update, chat_reply);
+        let reply = |app: &mut App, open: bool, at: f32| {
+            let sync = CraftsSync { ok: false, text: "missing 6 x Jobberknoll_Byproduct".into(), ..Default::default() };
+            app.insert_resource(CraftsView { sync: Some(sync), at, open });
+            app.update();
+            app.world().resource::<super::super::chat::HlChat>().last_text().map(str::to_owned)
+        };
+        assert_eq!(reply(&mut app, true, 1.0), None, "the Loom screen shows it");
+        assert_eq!(reply(&mut app, false, 2.0).as_deref(), Some("Missing 6 x Jobberknoll Byproduct"));
     }
 
     /// RC60: the Loom opening closes a letter being written and keeps input blocked.

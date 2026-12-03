@@ -21,6 +21,10 @@ topic tags) is described in `site/README.md`.
 ### Fixed
 
 - [economy] The poacher fence and the night smuggler no longer pay more for an item than the cheapest shop asks for it right now (the fence at most 1 ×, the smuggler at most 0.95 × that price; `vivarium.fence.now_cap`, `contraband.smuggler.now_cap`), so buying from an overstocked shop and selling to them never makes gold. Their pay at normal shop stock is unchanged.
+- [gear] `/loom`, `/craft` and `/project` typed in chat answer in chat when no Loom or house project screen is open (an upgrade or a refusal showed nothing before), and the Loom names items as the game does ("missing 6 x Jobberknoll Feather", not `Jobberknoll_Byproduct`).
+- [chat] The chat lines sit above the quest tracker; the newest line was drawn over the tracked quest's title.
+- [servers] The restart countdown's toasts stop at 5 seconds (the last four seconds are chat lines only); the 4..1 s toasts queued behind each other and "restarts in 3 seconds" was still showing after the server had gone. The opening announcement is no longer sometimes sent twice, and the Disconnected panel's countdown reads "Reconnecting in 3 s." (no try count).
+- [installer] The main menu's update notice is one row as wide as the menu, **Update to X.Y.Z** and **Later**; it was a line plus two buttons that ran wider than the menu and down to the window's bottom edge.
 
 ## [1.0.1] - 2026-12-02
 

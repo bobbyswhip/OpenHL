@@ -1198,6 +1198,11 @@ fn link_lost(why: &str) -> bool {
     why.starts_with("lost the connection to ")
 }
 
+/// The Disconnected panel's countdown line (`left` s to the next try).
+fn reconnect_line(left: f32) -> String {
+    format!("Reconnecting in {:.0} s.", left.ceil())
+}
+
 /// Seconds before reconnect try `attempt` (0-based): 3, 5, 10, 20, then 30.
 fn reconnect_delay(attempt: u32) -> f32 {
     [3.0, 5.0, 10.0, 20.0].get(attempt as usize).copied().unwrap_or(30.0)
@@ -1249,7 +1254,7 @@ fn net_failure(
     {
         let left = at.saturating_duration_since(Instant::now()).as_secs_f32();
         for mut t in &mut countdown {
-            let want = format!("Reconnecting automatically in {:.0} s (try {} of {AUTO_RECONNECT_TRIES}).", left.ceil(), a.attempt + 1);
+            let want = reconnect_line(left);
             if t.0 != want {
                 t.0 = want;
             }
@@ -2470,13 +2475,15 @@ fn tour_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, f
 }
 
 /// The `--launcher-test sheet` stops: (shot name, settle s).
-const SHEET: [(&str, f32); 27] = [
+const SHEET: [(&str, f32); 28] = [
     ("account-create", 3.0),
     ("account-create-typed", 1.5),
     ("account-waking", 1.5),
     ("account-error", 1.5),
     ("account-signin", 1.5),
     ("main", 2.0),
+    // 1.0.1: the "Update available" notice (a release set directly; the check never runs in a test).
+    ("main-update", 1.5),
     ("main-finding", 1.0),
     ("main-waking", 1.5),
     ("main-connecting", 1.0),
@@ -2516,6 +2523,7 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
     ls.focus = ui::Focus::None;
     ls.account_target = None;
     ls.acct_form = ui::AcctForm::Login;
+    ls.update = Default::default();
     let fail = |ls: &mut LauncherState, f: Fail| ls.flow.machine.force(now, Phase::Failed(f), None);
     match SHEET[i].0 {
         "account-create" => {
@@ -2547,6 +2555,10 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
             ls.password.clear();
         }
         "main" => ls.screen = Screen::Main,
+        "main-update" => {
+            ls.screen = Screen::Main;
+            ls.update.release = Some(super::update::Release { version: "1.0.2".into(), tag: "v1.0.2".into(), setup: None });
+        }
         "main-finding" => ls.flow.machine.force(now, Phase::Finding, None),
         "main-waking" => ls.flow.machine.force(now, Phase::Waking { name: realm }, Some(134.0)),
         "main-connecting" => ls.flow.machine.force(now, Phase::Connecting { name: realm }, None),
@@ -3024,6 +3036,24 @@ mod tests {
         assert_eq!(cover_progress(10, 10, true, 0.0), 0.75);
         assert_eq!(cover_progress(10, 30, true, 0.7), 0.7, "more queued: the bar holds");
         assert!(cover_progress(100, 0, true, 0.0) < 1.0);
+    }
+
+    /// The Disconnected panel's countdown is one short line (no try count).
+    #[test]
+    fn reconnect_line_is_plain() {
+        assert_eq!(reconnect_line(2.2), "Reconnecting in 3 s.");
+        assert_eq!(reconnect_line(0.0), "Reconnecting in 0 s.");
+    }
+
+    /// The sheet's `main-update` stop shows the "Update available" notice, and only that stop.
+    #[test]
+    fn the_sheet_shows_the_update_notice_once() {
+        let mut ls = LauncherState::new(Screen::Main, super::super::Settings::default(), None);
+        let at = |n: &str| SHEET.iter().position(|(s, _)| *s == n).unwrap();
+        sheet_apply(at("main-update"), &mut ls);
+        assert_eq!((ls.screen, ls.update.line().as_deref()), (Screen::Main, Some("Update to 1.0.2")));
+        sheet_apply(at("main"), &mut ls);
+        assert_eq!(ls.update.line(), None, "the next stop starts without it");
     }
 
     /// Startup safety: the systems added or changed for the menus' bar, the post-Play loading

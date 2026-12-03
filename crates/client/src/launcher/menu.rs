@@ -145,14 +145,16 @@ pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherSta
     if !st.status.is_empty() {
         commands.spawn((theme.text(st.status.clone(), 15.0 * s, theme.error, FontRole::Body), ChildOf(col)));
     }
-    // A newer OpenHL (`launcher::update`): one line, Update, Later.
+    // A newer OpenHL (`launcher::update`): one row as wide as the menu, "Update to X" and Later
+    // ("Updating…" once pressed).
     if let Some(line) = st.update.line() {
-        commands.spawn((Node { height: px(6.0 * s), ..default() }, ChildOf(col)));
-        commands.spawn((theme.text(line, 16.0 * s, theme.gold, FontRole::Body), ChildOf(col)));
-        if !st.update.updating {
+        if st.update.updating {
+            commands.spawn((theme.text(line, 16.0 * s, theme.gold, FontRole::Body), ChildOf(col)));
+        } else {
+            const LATER_W: f32 = 90.0;
             let row = commands.spawn((Node { flex_direction: FlexDirection::Row, column_gap: px(10.0 * s), ..default() }, ChildOf(col))).id();
-            btn(commands, row, theme, "Update", Act::UpdateNow, Btn::Primary, MENU_W * s * 0.5, MENU_H * s, s);
-            btn(commands, row, theme, "Later", Act::UpdateLater, Btn::Normal, MENU_W * s * 0.5, MENU_H * s, s);
+            btn(commands, row, theme, &line, Act::UpdateNow, Btn::Normal, (MENU_W - 10.0 - LATER_W) * s, MENU_H * s, s);
+            btn(commands, row, theme, "Later", Act::UpdateLater, Btn::Normal, LATER_W * s, MENU_H * s, s);
         }
     }
 }

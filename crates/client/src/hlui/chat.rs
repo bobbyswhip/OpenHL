@@ -30,6 +30,9 @@ const KEEP: usize = 50;
 const SHOWN: usize = 8;
 /// Seconds a line stays up while the input is closed.
 const SHOW_S: f32 = 12.0;
+/// The chat column's bottom (HL design px above the screen's bottom edge): clear of the minimap and the quest
+/// tracker standing on it.
+const CHAT_BOTTOM: f32 = 420.0;
 
 #[derive(Resource, Default)]
 pub struct HlChat {
@@ -48,6 +51,19 @@ pub struct HlChat {
     /// Bot steps (`chatopen` / `chatsend` / `chattab` / `say`): the same messages typing sends,
     /// no OS input (the tester can't type).
     pub bot: Vec<BotChat>,
+}
+
+impl HlChat {
+    /// A System line from the client itself (the answer to a command it handled, `local_command`).
+    pub fn system_line(&mut self, text: String, now: f32) {
+        self.lines.push((ChatChannel::System, None, text, true, now));
+        self.dirty = true;
+    }
+
+    #[cfg(test)]
+    pub fn last_text(&self) -> Option<&str> {
+        self.lines.last().map(|l| l.2.as_str())
+    }
 }
 
 /// A bot's chat action (`net::bot`).
@@ -308,10 +324,11 @@ fn render(mut commands: Commands, mut chat: ResMut<HlChat>, mut ui: ResMut<HlUi>
         return;
     }
     let Some((dpi, sf)) = win.single().ok().map(|w| (ui.dpi_scale(crate::shot::view_size(w), w.scale_factor()), w.scale_factor())) else { return };
-    // Above HL's minimap (bottom left: 282 tall + 30 margin).
+    // Above HL's minimap and the quest tracker over it (its title and up to three objective lines; at 340 the
+    // newest line sat on the tracker's title).
     let root = commands
         .spawn((
-            Node { position_type: PositionType::Absolute, left: px(24.0 * dpi), bottom: px(340.0 * dpi), width: px(560.0 * dpi), flex_direction: FlexDirection::Column, row_gap: px(2.0 * dpi), ..default() },
+            Node { position_type: PositionType::Absolute, left: px(24.0 * dpi), bottom: px(CHAT_BOTTOM * dpi), width: px(560.0 * dpi), flex_direction: FlexDirection::Column, row_gap: px(2.0 * dpi), ..default() },
             GlobalZIndex(8),
             Name::new("HL chat"),
         ))

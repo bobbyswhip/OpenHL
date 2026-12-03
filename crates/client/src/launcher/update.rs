@@ -235,9 +235,9 @@ pub struct Notice {
 }
 
 impl Notice {
-    /// The line the main menu shows, if any.
+    /// What the main menu shows, if anything: the Update button's label, or "Updating…" once pressed.
     pub fn line(&self) -> Option<String> {
-        self.release.as_ref().filter(|_| !self.dismissed).map(|r| if self.updating { "Updating…".to_owned() } else { format!("Update available: {}", r.version) })
+        self.release.as_ref().filter(|_| !self.dismissed).map(|r| if self.updating { "Updating…".to_owned() } else { format!("Update to {}", r.version) })
     }
 
     /// "Later": hidden for this session.
@@ -371,7 +371,7 @@ mod tests {
         let mut n = Notice::default();
         assert_eq!(n.line(), None);
         n.release = Release::from_manifest(&manifest("1.3.0", false));
-        assert_eq!(n.line().as_deref(), Some("Update available: 1.3.0"));
+        assert_eq!(n.line().as_deref(), Some("Update to 1.3.0"));
         n.updating = true;
         assert_eq!(n.line().as_deref(), Some("Updating…"));
         n.updating = false;

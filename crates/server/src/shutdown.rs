@@ -8,7 +8,7 @@
 //!
 //! **Countdown** (`server.restart_countdown_s`, 60 s): `/restart` and `/quit` from the console first
 //! count down while players are online, like an MMO's update timer. Everyone reads how long is left
-//! in chat and as a toast (at the start, then at 5 min, 2 min, 60, 30, 10 and 5..1 s), can finish what
+//! in chat (at the start, then at 5 min, 2 min, 60, 30, 10 and 5..1 s; a toast too down to 5 s), can finish what
 //! they are doing, and is saved when the server stops. `/restart 300 patch` picks the time,
 //! `/restart now` skips it, `/cancel` calls it off. Ctrl+C, SIGTERM and the idle exit never wait.
 //!
@@ -65,6 +65,14 @@ const MARKS: [u32; 10] = [300, 120, 60, 30, 10, 5, 4, 3, 2, 1];
 /// The mark crossed between two looks (`before` s left, now `left` s left), if any: the smallest one.
 pub fn mark_crossed(before: f32, left: f32) -> Option<u32> {
     MARKS.iter().rev().copied().find(|m| (*m as f32) < before && left <= *m as f32)
+}
+
+/// One look at a countdown of `secs` (`last` s left at the previous look, infinite before the first; `left` now): what
+/// to announce (the whole time first, then each mark as it is crossed) and the `last` to keep. That is never above
+/// the mark just announced: `ends - now` can read 60.000004 on the first look, and the 60 was announced twice.
+pub fn look(secs: f32, last: f32, left: f32) -> (Option<u32>, f32) {
+    let say = if last.is_infinite() { Some(secs.ceil() as u32) } else { mark_crossed(last, left) };
+    (say, say.map_or(left, |s| left.min(s as f32)))
 }
 
 /// "60 seconds", "1 second", "5 minutes".
@@ -199,15 +207,23 @@ fn watch_idle(
 
 type Tell<'w, 's> = Query<'w, 's, (&'static mut MessageSender<ChatLine>, &'static mut MessageSender<QuestNotice>), With<ClientOf>>;
 
-/// Chat line and toast to everyone connected.
-fn tell_all(links: &mut Tell, header: &str, text: &str) -> usize {
+/// Chat line to everyone connected, and a toast when `toast`.
+fn tell_all(links: &mut Tell, header: &str, text: &str, toast: bool) -> usize {
     let mut n = 0;
-    for (mut chat, mut toast) in links.iter_mut() {
+    for (mut chat, mut notice) in links.iter_mut() {
         chat.send::<ReliableChannel>(ChatLine { channel: ChatChannel::System, from: None, text: text.to_owned(), system: true });
-        toast.send::<ReliableChannel>(QuestNotice { kind: NoticeKind::Happening, header: Txt::en(header.to_owned()), text: Txt::en(text.to_owned()), have: 0, need: 0, quest: None });
+        if toast {
+            notice.send::<ReliableChannel>(QuestNotice { kind: NoticeKind::Happening, header: Txt::en(header.to_owned()), text: Txt::en(text.to_owned()), have: 0, need: 0, quest: None });
+        }
         n += 1;
     }
     n
+}
+
+/// Toasts stand one at a time for about 5 s (client `hudextra`): the last seconds (4..1) are chat lines only, or
+/// they queued behind each other and "restarts in 3 seconds" showed after the server had gone.
+pub fn toast_at(left: u32) -> bool {
+    left >= 5
 }
 
 fn header(restarting: bool) -> &'static str {
@@ -217,7 +233,7 @@ fn header(restarting: bool) -> &'static str {
 fn run_countdown(time: Res<Time<Real>>, mut shutdown: ResMut<Shutdown>, mut links: Tell) {
     if let Some(restarting) = shutdown.cancelled.take() {
         let text = if restarting { "The restart was called off." } else { "The shutdown was called off." };
-        let n = tell_all(&mut links, header(restarting), text);
+        let n = tell_all(&mut links, header(restarting), text, true);
         println!("countdown called off: told {n} connected client(s)");
         info!("shutdown: countdown called off, {n} client(s) told");
     }
@@ -230,12 +246,11 @@ fn run_countdown(time: Res<Time<Real>>, mut shutdown: ResMut<Shutdown>, mut link
         shutdown.request(c.notice, c.exit);
         return;
     }
-    // The first look announces the whole time; later ones each mark as it is crossed.
-    let say = if c.last_left.is_infinite() { Some(c.secs.ceil() as u32) } else { mark_crossed(c.last_left, left) };
-    c.last_left = left;
+    let (say, last) = look(c.secs, c.last_left, left);
+    c.last_left = last;
     if let Some(s) = say {
         let text = countdown_text(&c.notice, s);
-        let n = tell_all(&mut links, header(c.notice.restarting), &text);
+        let n = tell_all(&mut links, header(c.notice.restarting), &text, toast_at(s));
         println!("countdown: told {n} connected client(s) \"{text}\"");
         info!("shutdown: countdown {s} s, {n} client(s) told");
     }
@@ -378,6 +393,23 @@ mod tests {
         assert_eq!((span(1).as_str(), span(60).as_str(), span(90).as_str(), span(300).as_str()), ("1 second", "60 seconds", "90 seconds", "5 minutes"));
         assert_eq!(countdown_text(&console_request(true, &["Back", "in", "a", "minute."]), 60), "The server restarts in 60 seconds. Back in a minute.");
         assert_eq!(countdown_text(&console_request(false, &[]), 5), "The server shuts down in 5 seconds.");
+    }
+
+    /// Toasts down to 5 s (each stands about 5 s); the last four seconds are chat lines only.
+    #[test]
+    fn countdown_toasts_never_pile_up() {
+        let toasted: Vec<u32> = MARKS.iter().copied().filter(|m| toast_at(*m)).collect();
+        assert_eq!(toasted, [300, 120, 60, 30, 10, 5]);
+    }
+
+    /// The opening announcement is said once, even when the first look reads a hair over the whole time.
+    #[test]
+    fn the_whole_time_is_said_once() {
+        let (say, last) = look(60.0, f32::INFINITY, 60.000004);
+        assert_eq!(say, Some(60));
+        assert_eq!(look(60.0, last, 59.99).0, None, "not the 60 mark again");
+        assert_eq!(look(60.0, 30.2, 29.9).0, Some(30));
+        assert_eq!(look(90.0, f32::INFINITY, 90.0), (Some(90), 90.0));
     }
 
     #[test]
