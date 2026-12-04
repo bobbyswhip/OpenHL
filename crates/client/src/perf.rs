@@ -278,6 +278,8 @@ impl Plugin for PerfPlugin {
         let frame_phases = std::env::var("OPENHL_FRAME_PHASES").is_ok_and(|v| v == "1");
         if frame_phases {
             app.add_systems(Last, log_phase_window.after(finish_main));
+        } else {
+            app.add_systems(Last, log_frame_minute.after(finish_main));
         }
         // `OPENHL_PERF_AB=<s>`: in-session A/B of the round-5 main-thread changes, flipped every
         // <s> seconds (logged as `perf ab: mode ...`), so both sides share the machine's load.
@@ -445,6 +447,68 @@ fn log_phase_window(time: Res<Time<Real>>, mut stats: ResMut<PerfStats>, mut sin
     let (now_q, peak_q, full) = bevy::render::render_asset::openhl_dropper_stats();
     info!("asset dropper: {now_q} waiting, peak {peak_q} over the window, {full} dropped in place (queue full)");
     stats.reset();
+}
+
+/// Every minute, one line: the frame rate and where the frame went (main and render schedule phase
+/// means over that minute), so a player's report says what a slow machine is slow at.
+fn log_frame_minute(time: Res<Time<Real>>, stats: Res<PerfStats>, mut window: Local<(f32, u32, f32)>, mut seen: Local<Vec<(f64, u32)>>) {
+    let now = time.elapsed_secs();
+    window.1 += 1;
+    window.2 = window.2.max(time.delta_secs() * 1000.0);
+    let secs = now - window.0;
+    if secs < 60.0 {
+        return;
+    }
+    // Means since the last line: the series keep running totals (the autopath summary reads them whole).
+    let mut totals: Vec<(f64, u32)> = std::iter::once(&stats.main_total).chain(&stats.main).map(|s| (s.sum, s.n)).collect();
+    if let Ok(s) = stats.shared.lock() {
+        totals.extend(std::iter::once(&s.render_total).chain(&s.render).map(|s| (s.sum, s.n)));
+    }
+    let mean = |i: usize| {
+        let (sum, n) = totals.get(i).copied().unwrap_or_default();
+        let (sum0, n0) = seen.get(i).copied().filter(|(_, n0)| *n0 <= n).unwrap_or_default();
+        if n > n0 { (sum - sum0) / (n - n0) as f64 } else { 0.0 }
+    };
+    let phases = |at: usize, names: &[&str]| names.iter().enumerate().map(|(i, n)| format!("{n} {:.1}", mean(at + 1 + i))).collect::<Vec<_>>().join(", ");
+    info!(
+        "frames: {:.0} fps, mean {:.1} ms, worst {:.0} ms{} | main {:.1} ms ({}) | render {:.1} ms ({})",
+        window.1 as f32 / secs,
+        secs * 1000.0 / window.1 as f32,
+        window.2,
+        if on_battery() { ", on battery" } else { "" },
+        mean(0),
+        phases(0, &MAIN),
+        mean(1 + MAIN.len()),
+        phases(1 + MAIN.len(), &RENDER)
+    );
+    *seen = totals;
+    *window = (now, 0, 0.0);
+}
+
+/// True on a laptop running from its battery (Windows throttles the CPU and graphics card then).
+fn on_battery() -> bool {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct PowerStatus {
+            ac_line: u8,
+            battery_flag: u8,
+            battery_percent: u8,
+            status_flag: u8,
+            battery_life_s: u32,
+            battery_full_life_s: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
+        }
+        let mut p = PowerStatus::default();
+        // SAFETY: `p` is a valid SYSTEM_POWER_STATUS for the call to fill.
+        unsafe { GetSystemPowerStatus(&mut p) != 0 && p.ac_line == 0 }
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 /// `OPENHL_PERF_AB` state: the period and the current side.

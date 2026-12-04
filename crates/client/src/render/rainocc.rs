@@ -22,8 +22,10 @@ pub const GRID: usize = 64;
 /// Cell size (m): 64 × 1.5 m = 96 m, HL's camera rain box is ~±25 m.
 pub const CELL_M: f32 = 1.5;
 pub const RAYS_PER_FRAME: usize = 64;
-/// Casts start this far above the camera (m); cover higher than that is ignored.
-const CAST_ABOVE_M: f32 = 60.0;
+/// Casts start this far above the camera (m); cover higher than that is ignored. Owner report 1.0.5:
+/// at 60 m the Clock Tower's hall (open to its roof far above) counted as open sky, from the camera's
+/// ring and the cover map alike, and the snow fell indoors. The castle's tallest halls fit under 250 m.
+const CAST_ABOVE_M: f32 = 250.0;
 const UNKNOWN: f32 = f32::NAN;
 /// No cover over the cell.
 const OPEN: f32 = f32::INFINITY;

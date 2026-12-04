@@ -366,6 +366,10 @@ pub struct ObjectAnim {
     /// Render lead v14: the looping prop's current pose rate (every n-th frame, see
     /// `anim_lod_stride`; 0 = not set yet), kept for the hysteresis at the band edges.
     pub(super) lod_stride: u32,
+    /// How far (m) the rig's meshes reach from its root (`PropSeen::reach`; 0 = not measured yet).
+    /// Distances are taken to the nearest part of the rig: the Clock Tower's 40 m pendulum hangs
+    /// from a root high above the floor it swings over.
+    pub(super) reach: f32,
 }
 
 /// Loop the part's clip (props HL plays on a loop: tea sets, books, stair idles).
@@ -1440,7 +1444,7 @@ fn bind_skeletal(
             Some(h) if h.at_end => (dur - 1e-3).max(0.0),
             _ => 0.0,
         };
-        commands.entity(e).insert((player, AnimationGraphHandle(graph), ObjectAnim { node, extra: more, duration: dur.max(1e-3), time, looping, applied: None, lod_stride: 0 }));
+        commands.entity(e).insert((player, AnimationGraphHandle(graph), ObjectAnim { node, extra: more, duration: dur.max(1e-3), time, looping, applied: None, lod_stride: 0, reach: 0.0 }));
         if armour {
             commands.entity(e).insert(super::magic::ArmourIdle::new(sk.cycle));
         }
@@ -1467,7 +1471,10 @@ fn drive_anims(
     let far2 = cull_radius("animated").powi(2);
     for (e, mut a, mut p, gt, meshes) in &mut q {
         if a.looping {
-            let d2 = focus.pos().map(|f| gt.translation().distance_squared(f));
+            if a.reach == 0.0 {
+                a.reach = seen.reach(meshes, gt.translation()).unwrap_or(0.0);
+            }
+            let d2 = focus.pos().map(|f| (gt.translation().distance(f) - a.reach).max(0.0).powi(2));
             if d2.is_some_and(|d2| far2.is_finite() && d2 > far2) {
                 // Main-thread pass: also stop the clip. Left active (paused at its last seek),
                 // `animate_targets` re-applied that same pose to every joint every frame: the five
@@ -1494,7 +1501,8 @@ fn drive_anims(
             // `propagate_parent_transforms` over the props' tier meshes (render-71: 6.6k joints,
             // 832 meshes a frame, mostly swinging lights). Off frames the clip is stopped, so the
             // joints keep their pose and aren't marked changed.
-            let stride = d2.map_or(1, |d2| anim_lod_stride(d2, a.lod_stride));
+            // A big rig (the giant pendulum, the gears) moves metres a step: every frame while seen.
+            let stride = if a.reach > BIG_RIG_M { 1 } else { d2.map_or(1, |d2| anim_lod_stride(d2, a.lod_stride)) };
             a.lod_stride = stride;
             if stride > 1 && (frame.wrapping_add(e.index_u32())) % stride != 0 {
                 if p.animation(a.node).is_some() {
@@ -1535,6 +1543,9 @@ pub struct PropAnimStats {
     pub posed: u64,
     pub skipped: u64,
 }
+
+/// A rig reaching further than this (m) from its root is posed every frame it is seen.
+const BIG_RIG_M: f32 = 6.0;
 
 /// Always posed within this distance (m) of the camera: a near prop swinging into view on a
 /// fast turn never shows a stale frame.
@@ -1589,6 +1600,20 @@ impl PropSeen<'_, '_> {
         // No mesh found (despawned / not yet spawned): pose it.
         !known
     }
+
+    /// How far the rig's meshes reach from `at` (its root): the farthest edge of their bounds.
+    /// `None` until every mesh has its bounds.
+    pub fn reach(&self, meshes: Option<&AnimMeshes>, at: Vec3) -> Option<f32> {
+        let mut reach = None::<f32>;
+        for &m in &meshes?.0 {
+            let (_, gt, aabb) = self.meshes.get(m).ok()?;
+            let aabb = aabb?;
+            let (scale, _, _) = gt.to_scale_rotation_translation();
+            let edge = gt.transform_point(Vec3::from(aabb.center)).distance(at) + Vec3::from(aabb.half_extents).length() * scale.abs().max_element();
+            reach = Some(reach.map_or(edge, |r| r.max(edge)));
+        }
+        reach
+    }
 }
 
 /// Census (`OPENHL_PERF_CENSUS=1` / `OPENHL_FRAME_PHASES=1` / `OPENHL_PERF_PHASES=1`), every 10 s:
@@ -1621,6 +1646,18 @@ pub fn prop_anim_census(
     *frames = 0;
     let view = seen.view();
     let cam = view.0.as_ref().map(|(c, _)| *c);
+    // Big rigs (posed every frame while seen, `BIG_RIG_M`), whatever their joint count.
+    let big: Vec<String> = rigs
+        .iter()
+        .filter(|(_, a, ..)| a.reach > BIG_RIG_M)
+        .map(|(e, a, sk, gt, meshes, _)| {
+            let id = parents.iter_ancestors(e).find_map(|p| objects.get(p).ok()).map_or("?", |o| o.id.as_str());
+            let clip = sk.clip.as_ref().and_then(|h| h.path()).map_or("-".to_owned(), |p| p.to_string());
+            let d = cam.map_or(-1.0, |c| (gt.translation().distance(c) - a.reach).max(0.0));
+            let p = gt.translation();
+            format!("{id} [{clip}] at ({:.0}, {:.0}, {:.0}) reach {:.0} m, stride {}, {d:.0} m{}", p.x, p.y, p.z, a.reach, a.lod_stride, if seen.seen(&view, meshes, gt.translation()) { " seen" } else { " unseen" })
+        })
+        .collect();
     let mut v: Vec<(usize, String)> = rigs
         .iter()
         .map(|(e, a, sk, gt, meshes, armour)| {
@@ -1637,11 +1674,12 @@ pub fn prop_anim_census(
         .collect();
     v.sort_by(|a, b| b.0.cmp(&a.0));
     info!(
-        "objects: prop anims: {} rigs, posed {:.1}/frame, skipped (not seen) {:.1}/frame | biggest: {}",
+        "objects: prop anims: {} rigs, posed {:.1}/frame, skipped (not seen) {:.1}/frame | biggest: {} | big rigs: {}",
         v.len(),
         stats.posed as f64 / f,
         stats.skipped as f64 / f,
-        v.iter().take(6).map(|x| x.1.as_str()).collect::<Vec<_>>().join(" | ")
+        v.iter().take(6).map(|x| x.1.as_str()).collect::<Vec<_>>().join(" | "),
+        if big.is_empty() { "none".to_owned() } else { big.join(" | ") }
     );
     *stats = PropAnimStats::default();
 }

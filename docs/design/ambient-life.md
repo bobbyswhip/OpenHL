@@ -60,9 +60,11 @@ The objects layer this builds on: [objects-format.md](objects-format.md).
   apart (rc92, HL's rule; see below), on the server and in every client's prediction alike.
 
 ### Server (`population.rs`, `stations.rs`) — see npc-schedules.md
-Ghosts: named ghosts follow their rows (and drift to a new point of their location every
-20–40 s); `T3Ghost` crowd rows and ghost spawners make kinematic ghosts that drift at 0.7 m/s
-between points of their place.
+Ghosts: named ghosts follow their rows and, once there, drift between the spots of their haunt
+(HL's station points in the location, else points of its volume; each at least 3 m on, a 3–9 s hover
+between: `haunt_point`). They are no physics bodies: they glide straight at `npc.ghost_speed`
+(0.7 m/s) through walls and doors, no path search (`glide_ghosts`). `T3Ghost` crowd rows and ghost
+spawners make kinematic ghosts that drift at the same speed between points of their place.
 
 ### Client
 - `objects::behave::AmbientClock`: the shared clock (`net::npcs::ambient_clock`: the remote

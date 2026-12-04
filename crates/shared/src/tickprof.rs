@@ -55,6 +55,8 @@ struct Prof {
     phys_ms_sum: f32,
     phys_ms_max: f32,
     narrow_ms_max: f32,
+    narrow_ms_sum: f32,
+    solver_ms_sum: f32,
     broad_ms_max: f32,
     solver_ms_max: f32,
     contacts_max: u32,
@@ -83,6 +85,8 @@ impl Default for Prof {
             phys_ms_sum: 0.0,
             phys_ms_max: 0.0,
             narrow_ms_max: 0.0,
+            narrow_ms_sum: 0.0,
+            solver_ms_sum: 0.0,
             broad_ms_max: 0.0,
             solver_ms_max: 0.0,
             contacts_max: 0,
@@ -129,16 +133,40 @@ fn phys_end(mut p: ResMut<Prof>, col: Option<Res<CollisionDiagnostics>>, sol: Op
     p.phys_ms_max = p.phys_ms_max.max(phys);
     if let Some(c) = col {
         p.narrow_ms_max = p.narrow_ms_max.max(ms(c.narrow_phase));
+        p.narrow_ms_sum += ms(c.narrow_phase);
         p.broad_ms_max = p.broad_ms_max.max(ms(c.broad_phase));
         p.contacts_max = p.contacts_max.max(c.contact_count);
     }
     if let Some(s) = sol {
         let total = s.prepare_constraints + s.warm_start + s.solve_constraints + s.relax_velocities + s.integrate_velocities + s.integrate_positions + s.swept_ccd;
         p.solver_ms_max = p.solver_ms_max.max(ms(total));
+        p.solver_ms_sum += ms(total);
     }
 }
 
-fn frame_end(mut p: ResMut<Prof>, bodies: Query<(), With<RigidBody>>, colliders: Query<(), With<Collider>>) {
+/// Active contact pairs by the two bodies' kinds (`D` dynamic, `K` kinematic, `S` static, `-` no
+/// body), touching / all, largest first: which pairs the narrow phase pays for each tick.
+fn pair_census(graph: &avian3d::collision::contact_types::ContactGraph, kinds: &Query<&RigidBody>) -> String {
+    let kind = |b: Option<Entity>| match b.and_then(|b| kinds.get(b).ok()) {
+        Some(RigidBody::Dynamic) => 'D',
+        Some(RigidBody::Kinematic) => 'K',
+        Some(RigidBody::Static) => 'S',
+        None => '-',
+    };
+    let mut n: std::collections::BTreeMap<String, (u32, u32)> = Default::default();
+    for p in graph.iter_active() {
+        let mut k = [kind(p.body1), kind(p.body2)];
+        k.sort_unstable();
+        let e = n.entry(k.iter().collect()).or_default();
+        e.0 += p.is_touching() as u32;
+        e.1 += 1;
+    }
+    let mut v: Vec<_> = n.into_iter().collect();
+    v.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    v.iter().map(|(k, (t, a))| format!("{k} {t}/{a}")).collect::<Vec<_>>().join(", ")
+}
+
+fn frame_end(mut p: ResMut<Prof>, bodies: Query<(), With<RigidBody>>, colliders: Query<(), With<Collider>>, graph: Option<Res<avian3d::collision::contact_types::ContactGraph>>, kinds: Query<&RigidBody>) {
     let frame = ms(p.frame_t0.elapsed());
     let (ticks, loop_ms) = (p.ticks, ms(p.loop_time));
     p.frames += 1;
@@ -157,7 +185,7 @@ fn frame_end(mut p: ResMut<Prof>, bodies: Query<(), With<RigidBody>>, colliders:
     let pct = |q: f32| v.get(((v.len() as f32 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
     let n = p.ticks_total.max(1) as f32;
     info!(
-        "tickprof: {} frames, frame ms p50 {:.1} p99 {:.1} max {:.1} (worst: {} ticks, fixed loop {:.1} ms) | ticks/frame max {} total {} | per tick: logic mean {:.2} max {:.2} ms, physics mean {:.2} max {:.2} ms (narrow max {:.2}, broad max {:.2}, solver max {:.2}), contacts max {} | {} bodies, {} colliders",
+        "tickprof: {} frames, frame ms p50 {:.1} p99 {:.1} max {:.1} (worst: {} ticks, fixed loop {:.1} ms) | ticks/frame max {} total {} | per tick: logic mean {:.2} max {:.2} ms, physics mean {:.2} max {:.2} ms (narrow mean {:.2} max {:.2}, broad max {:.2}, solver mean {:.2} max {:.2}), contacts max {} | {} bodies, {} colliders | pairs touching/active by body kinds: {}",
         p.frames,
         pct(0.5),
         pct(0.99),
@@ -170,12 +198,15 @@ fn frame_end(mut p: ResMut<Prof>, bodies: Query<(), With<RigidBody>>, colliders:
         p.logic_ms_max,
         p.phys_ms_sum / n,
         p.phys_ms_max,
+        p.narrow_ms_sum / n,
         p.narrow_ms_max,
         p.broad_ms_max,
+        p.solver_ms_sum / n,
         p.solver_ms_max,
         p.contacts_max,
         bodies.iter().count(),
         colliders.iter().count(),
+        graph.map_or_else(String::new, |g| pair_census(&g, &kinds)),
     );
     *p = Prof { frame_ms: v.split_off(v.len()), ..Prof::default() };
 }

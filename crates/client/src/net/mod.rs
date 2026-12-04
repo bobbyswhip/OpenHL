@@ -1228,8 +1228,24 @@ fn mark_transform_synced(rollback: Option<Res<Rollback>>, mut c: ResMut<CatchUp>
 fn tag_client_only_collider(trigger: On<Add, crate::objects::ObjectOwned>, mut commands: Commands, q: Query<(&CollisionLayers, Has<crate::objects::behave::SharedCollider>), With<Collider>>) {
     // (`CollisionLayers` is a required component of `Collider`: only replace the default.)
     if q.get(trigger.entity).is_ok_and(|(l, shared)| !shared && *l == CollisionLayers::default()) {
-        commands.entity(trigger.entity).insert(shared::net::client_only_layers());
+        commands.entity(trigger.entity).insert(object_only_layers());
     }
+}
+
+/// Layers of an object-owned client-only collider (door leaves, interior object parts) on a
+/// networked client: the client-only bit, colliding with nothing. The predicted player, the
+/// client's only body, ignores that bit already (remote players, NPCs and creatures carry no
+/// body), so with `ALL` filters the only pairs these colliders made were with the static world:
+/// at the Clock Tower entrance the kinematic door leaves held 250 contact pairs with the walls
+/// around them, none touching, which the narrow phase updated on every fixed tick. Spatial queries
+/// still see them (by membership). `OPENHL_NET_PREDICT_ALL_COLLIDERS=1` (the player collides with
+/// them) or `OPENHL_OBJECT_COLLIDER_FILTERS=0` keep `ALL`.
+pub(crate) fn object_only_layers() -> CollisionLayers {
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OLD.get_or_init(|| env_flag("OPENHL_NET_PREDICT_ALL_COLLIDERS") || std::env::var("OPENHL_OBJECT_COLLIDER_FILTERS").is_ok_and(|v| v.trim() == "0")) {
+        return shared::net::client_only_layers();
+    }
+    CollisionLayers::new(shared::net::CLIENT_ONLY_LAYER, avian3d::prelude::LayerMask::NONE)
 }
 
 /// Gives the local player its physics body once the world under the server's
@@ -2112,6 +2128,24 @@ mod focus_catch_up_tests {
 mod stair_layer_tests {
     use super::*;
 
+    /// An object-owned client-only collider (a kinematic door leaf) pairs with nothing: not the
+    /// static world around it (the per-tick narrow-phase pairs this removes), not the predicted
+    /// player (as before); rays and casts still see it.
+    #[test]
+    fn object_colliders_pair_with_nothing_and_stay_queryable() {
+        let o = object_only_layers();
+        if o == shared::net::client_only_layers() {
+            return; // OPENHL_OBJECT_COLLIDER_FILTERS=0 / OPENHL_NET_PREDICT_ALL_COLLIDERS=1
+        }
+        assert!(shared::net::client_only_layers().interacts_with(CollisionLayers::default()), "before: a door leaf paired with every static");
+        assert!(!o.interacts_with(CollisionLayers::default()));
+        assert!(!o.interacts_with(shared::net::predicted_player_layers()));
+        assert!(!o.interacts_with(crate::world::colliders::blocker_layers(avian3d::prelude::LayerMask::DEFAULT.0)));
+        for mask in [avian3d::prelude::LayerMask::ALL, crate::world::colliders::WITHOUT_BLOCKERS] {
+            assert_ne!(o.memberships & mask, avian3d::prelude::LayerMask::NONE, "spatial queries keep seeing it");
+        }
+    }
+
     /// rc92 (owner log 2026-11-17 10:03: climbing the Grand Staircase with `grounded=0 anim=Fall`,
     /// 54-145 rollbacks per 5 s): a stair proxy the server simulates must keep the default layers
     /// the predicted player collides with, through the real observer and command order. Before,
@@ -2136,8 +2170,8 @@ mod stair_layer_tests {
         };
         app.update();
         assert_eq!(*app.world().get::<CollisionLayers>(stair).unwrap(), CollisionLayers::default(), "the stair proxy stays server-simulated");
-        assert_eq!(*app.world().get::<CollisionLayers>(door).unwrap(), shared::net::client_only_layers(), "an ordinary object collider is client-only");
-        assert_eq!(*app.world().get::<CollisionLayers>(old).unwrap(), shared::net::client_only_layers(), "rc91 order: tagged client-only (the owner's rollbacks)");
+        assert_eq!(*app.world().get::<CollisionLayers>(door).unwrap(), object_only_layers(), "an ordinary object collider is client-only");
+        assert_eq!(*app.world().get::<CollisionLayers>(old).unwrap(), object_only_layers(), "rc91 order: tagged client-only (the owner's rollbacks)");
     }
 
     /// rc93 (owner log 2026-11-17 12:57, rc92 client + server: `grounded=0 anim=Fall` standing on
@@ -2166,7 +2200,7 @@ mod stair_layer_tests {
         assert_eq!(live.len(), 4);
         let first: Vec<Entity> = live.iter().map(|l| l.1).collect();
         for &e in &first {
-            assert_eq!(*app.world().get::<CollisionLayers>(e).unwrap(), shared::net::client_only_layers(), "offline proxies are client-only");
+            assert_eq!(*app.world().get::<CollisionLayers>(e).unwrap(), object_only_layers(), "offline proxies are client-only");
         }
         // The phase arrives with the flight built: every proxy is now one the prediction stands on.
         sync(&mut app, &mut live, 2, true);
@@ -2186,7 +2220,7 @@ mod stair_layer_tests {
         // Offline again (disconnected): back to client-only; apart: none.
         sync(&mut app, &mut live, 2, false);
         for l in &live {
-            assert_eq!(*app.world().get::<CollisionLayers>(l.1).unwrap(), shared::net::client_only_layers());
+            assert_eq!(*app.world().get::<CollisionLayers>(l.1).unwrap(), object_only_layers());
         }
         sync(&mut app, &mut live, 0, true);
         assert!(live.is_empty());

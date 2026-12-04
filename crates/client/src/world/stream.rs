@@ -1370,6 +1370,12 @@ fn load_priority(r: &RegionState, areas: &super::areas::AreaState) -> f32 {
     areas.lead.map_or(r.dist, |l| r.dist.min(aabb_dist(l, r.stream_bounds)))
 }
 
+/// The stream pass's own clock: 20 Hz, never on two frames in a row (`frames` since the last pass,
+/// counting this one). On a 60 fps machine that is every third frame as before.
+fn periodic_pass_due(since_s: f32, frames: u32) -> bool {
+    since_s.is_infinite() || (since_s >= 0.05 && frames >= 2)
+}
+
 fn choose_tiers(
     stream: Option<ResMut<WorldStream>>,
     mut tiers: ResMut<Tiers>,
@@ -1386,6 +1392,7 @@ fn choose_tiers(
     real: Res<Time<Real>>,
     render: Option<Res<crate::render::RenderSettings>>,
     (shelter, mut indoor_state, mut churn, mut indoor_held): (Option<Res<crate::render::rainocc::CameraShelter>>, Local<InteriorFarState>, Local<(f32, u64, u64, u64)>, Local<HeldFlag>),
+    mut frames_since: Local<u32>,
 ) {
     let Some(mut stream) = stream else { return };
     if hold.is_some_and(|h| h.0) {
@@ -1455,7 +1462,10 @@ fn choose_tiers(
     // focus jumped (teleport, fast travel).
     let since = last.0.map_or(f32::INFINITY, |t| t.elapsed().as_secs_f32());
     let moved = last.1.distance(focus.pos);
-    let due = since >= 0.05
+    // The 20 Hz pass skips the frame right after one (a 22 fps laptop ran it on most frames, ~1 ms
+    // of main thread each); what changed still runs it at once.
+    *frames_since = frames_since.saturating_add(1);
+    let due = periodic_pass_due(since, *frames_since)
         || moved > 30.0
         || (moved > 0.5 && !rate_limit)
         || last.2 != areas.generation
@@ -1466,6 +1476,7 @@ fn choose_tiers(
         return;
     }
     *last = (Some(Instant::now()), focus.pos, areas.generation, ready_now);
+    *frames_since = 0;
     // M2.6 / M4d: regions currently wanted in detail (far foliage yields to their tiles;
     // seasonal / holiday regions follow their parent).
     let tile_detail: std::collections::HashSet<String> = ws.regions.iter().filter(|r| r.want == Some(TierKind::Detail)).map(|r| r.key.clone()).collect();
@@ -1937,9 +1948,14 @@ fn frame_stats(
     // render world one frame later): (uploads, MiB, materials re-pointed, streamer ms).
     mut tex_prev: Local<[(usize, f32, usize, f32); 2]>,
     mut fixed_prev: Local<(f32, u32)>,
+    mut usual: Local<f32>,
 ) {
     let now = time.elapsed_secs();
     let ms = time.delta_secs() * 1000.0;
+    // A hitch is a frame that stands out from this machine's usual frame, not every frame of a slow one
+    // (a 22 fps laptop wrote 20 `hitch:` lines a second, which pushed everything else out of its report).
+    let stands_out = ms > *usual * 1.5;
+    *usual = if *usual == 0.0 { ms } else { *usual + (ms.min(*usual * 3.0) - *usual) * 0.02 };
     // What the loader did last frame (this frame's delta is last frame's duration).
     let last = *prev;
     let fixed_last = *fixed_prev;
@@ -1953,7 +1969,7 @@ fn frame_stats(
     if ms <= 0.0 {
         return;
     }
-    if ms > 33.4 && stream.is_some_and(|s| s.initial_ready) {
+    if ms > 33.4 && stands_out && stream.is_some_and(|s| s.initial_ready) {
         let t = |x: (usize, f32, usize, f32)| format!("{} up {:.1} MiB, {} mat, {:.2} ms", x.0, x.1, x.2, x.3);
         warn!(
             "hitch: {ms:.1} ms frame (that frame: fixed loop {:.1} ms / {} ticks, tier work {:.2} ms, {} entities spawned, despawn queue {} ({} despawned in {:.1} ms), texture jobs {}; texstream [{}] [prev {}])",
@@ -2449,6 +2465,38 @@ mod interior_far_tests {
         assert!(st.update_for(false, "", 20.0));
         assert!(!st.update_for(false, "", 20.1 + interior_exit_s()));
         assert!(st.dropped.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod pass_rate_tests {
+    use super::*;
+
+    /// Passes per second of the periodic clock at a steady frame time (the triggers aside).
+    fn passes(dt: f32) -> u32 {
+        let (mut since, mut frames, mut n) = (f32::INFINITY, 0u32, 0);
+        for _ in 0..(10.0 / dt).round() as u32 {
+            frames += 1;
+            if periodic_pass_due(since, frames) {
+                n += 1;
+                since = 0.0;
+                frames = 0;
+            }
+            since += dt;
+        }
+        n / 10
+    }
+
+    #[test]
+    fn periodic_pass_never_on_consecutive_frames() {
+        // 60 fps: every third frame (20 Hz) as before.
+        assert_eq!(passes(1.0 / 60.0), 20);
+        // 22 fps: every other frame (was most frames).
+        assert_eq!(passes(1.0 / 22.0), 11);
+        // A hitch frame does not make the next one pass too.
+        assert!(periodic_pass_due(0.2, 2) && !periodic_pass_due(0.2, 1));
+        // The first pass is never held.
+        assert!(periodic_pass_due(f32::INFINITY, 1));
     }
 }
 

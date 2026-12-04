@@ -1956,7 +1956,7 @@ impl Plugin for PopulationPlugin {
                     .init_resource::<NpcStalls>()
                     .add_systems(
                         Update,
-                        (follow_weather, stage_in, npc_audit, commands_in, resolve, embody, use_stations, invalidate_nav_cache, plan_paths, steer, log_stalls, npc_tasks, crowd, drift_crowd, spell_clear, stroll_crowd, npc_rooms, walker_spacing, log_population).chain(),
+                        (follow_weather, stage_in, npc_audit, commands_in, resolve, embody, use_stations, invalidate_nav_cache, plan_paths, (steer, glide_ghosts).chain(), log_stalls, npc_tasks, crowd, drift_crowd, spell_clear, stroll_crowd, npc_rooms, walker_spacing, log_population).chain(),
                     )
                     .add_systems(FixedUpdate, pin_staged);
             }
@@ -2700,6 +2700,7 @@ fn embody(
         });
         let d = &pop.npcs[n];
         let (name, id, look, activity, kind, appearance) = (d.name.clone(), d.id.clone(), d.look.clone(), pop.activity(n), d.kind, d.appearance.clone());
+        let ghost = kind == NpcKind::Ghost;
         let cell = settings.world.as_ref().and_then(|w| w.cell_at(feet));
         let (target, legs) = if arrived { (goal, vec![]) } else { route_to(settings.world.as_deref(), &room_graph, feet, goal) };
         let body = feet + Vec3::Y * (FLOAT_HEIGHT + 0.05);
@@ -2713,8 +2714,7 @@ fn embody(
                 Transform::from_translation(body).with_rotation(rot),
                 Position(body),
                 Rotation(rot),
-                NetLoco::default(),
-                Character,
+                NetLoco { grounded: true, ..default() },
                 NpcBrain {
                     idx: n,
                     goal,
@@ -2736,7 +2736,8 @@ fn embody(
                     indoor: false,
                     inside: false,
                     island: false,
-                    next_drift: now + 5.0 + (hash(&name, 4) % 20) as f32,
+                    // A ghost sets off about its haunt within seconds of appearing.
+                    next_drift: now + if ghost { 1.0 + (hash(&name, 4) % 4) as f32 } else { 5.0 + (hash(&name, 4) % 20) as f32 },
                     react_until: 0.0,
                     react_back: None,
                     flinch_until: 0.0,
@@ -2746,6 +2747,13 @@ fn embody(
                 Replicate::to_clients(NetworkTarget::All),
             ))
             .id();
+        // Ghosts are no physics characters: they glide through walls and doors ([`glide_ghosts`]),
+        // like the crowd's ghosts. Everyone else walks as a capsule (`Character`).
+        if ghost {
+            commands.entity(e).insert(LinearVelocity::ZERO);
+        } else {
+            commands.entity(e).insert(Character);
+        }
         if pin {
             commands.entity(e).insert((StagedPin(body), GravityScale(0.0)));
         }
@@ -2803,17 +2811,15 @@ fn use_stations(
         let feet = pos.0 - Vec3::Y * FLOAT_HEIGHT;
         if pop.npcs[n].kind == NpcKind::Ghost {
             if now >= brain.next_drift {
-                // A new point of the location every 20-40 s (HL's ghosts float about their haunt).
-                let bucket = (now / 20.0) as u64;
-                let h = hash(&pop.npcs[n].id, bucket);
-                let l = &pop.locs[loc];
-                let r = l.vol.map_or(l.radius, |v| v.half.min_element()).clamp(1.5, 8.0);
-                let a = (h % 3600) as f32 / 3600.0 * std::f32::consts::TAU;
-                let to = l.feet + Vec3::new(a.cos(), 0.0, a.sin()) * (((h >> 16) % 1000) as f32 / 1000.0).sqrt() * r;
+                // HL's ghosts float about their haunt: on to another of its spots (HL's own station
+                // points in the location, else a point of its volume), a short hover there, again.
+                let h = hash(&pop.npcs[n].id, (now * 10.0) as u64);
+                let spots: Vec<Vec3> = pop.stations_of(loc, &stations).into_iter().map(|i| stations.all[i].pos).collect();
+                let to = haunt_point(&pop.locs[loc], &spots, feet, h);
                 let face = f32::atan2(-(to - feet).x, -(to - feet).z);
                 brain.go(to, face, settings.world.as_deref(), &room_graph, feet);
                 brain.goal_loc = Some(loc);
-                brain.next_drift = now + 20.0 + (h % 20) as f32;
+                brain.next_drift = now + to.distance(feet) / tuning::GHOST_SPEED.get() + GHOST_HOVER_SECS.0 + (h % 1000) as f32 / 1000.0 * (GHOST_HOVER_SECS.1 - GHOST_HOVER_SECS.0);
             }
             continue;
         }
@@ -2941,6 +2947,20 @@ fn plan_paths(
             break;
         }
         let feet = pos.0 - Vec3::Y * FLOAT_HEIGHT;
+        if brain.needs_path && pop.npcs[brain.idx].kind == NpcKind::Ghost {
+            // Ghosts need no path: they glide straight to the goal, through walls ([`glide_ghosts`]).
+            // Its floor when there is one near; none = an interior we don't have (in they go on arrival).
+            brain.needs_path = false;
+            let (goal, indoor) = match nav::snap_to_ground(&spatial, &filter, brain.goal, 2.5) {
+                Some(g) => (g, false),
+                None => (brain.goal, true),
+            };
+            brain.legs.clear();
+            (brain.goal, brain.target, brain.indoor) = (goal, goal, indoor);
+            brain.path = vec![goal];
+            (brain.wp, brain.complete, brain.search) = (0, true, None);
+            continue;
+        }
         if brain.needs_path {
             brain.needs_path = false;
             // The leg's target on real ground; none within 2.5 m = an interior we don't
@@ -3753,6 +3773,91 @@ fn drift_crowd(
         vel.0 = dir * tuning::GHOST_SPEED.get();
         net.tick = tick;
     }
+}
+
+/// How long a named ghost hovers at a spot of its haunt before drifting on (s, min / max).
+const GHOST_HOVER_SECS: (f32, f32) = (3.0, 9.0);
+/// A ghost's next spot at least this far from where it hovers (m), when its haunt has one.
+const GHOST_MIN_DRIFT_M: f32 = 3.0;
+
+/// Where a named ghost drifts next in its haunt `l` (HL's ghosts float about the place their round has
+/// them at): one of HL's own station points there (`spots`: on the floor, inside the room), else a
+/// point of the location's volume, else of its spread radius. A spot at least [`GHOST_MIN_DRIFT_M`]
+/// from `from` is preferred, so every drift is a visible move. `h` picks (stable per ghost and time).
+fn haunt_point(l: &Loc, spots: &[Vec3], from: Vec3, h: u64) -> Vec3 {
+    let far: Vec<Vec3> = spots.iter().copied().filter(|s| s.distance(from) >= GHOST_MIN_DRIFT_M).collect();
+    if !far.is_empty() {
+        return far[(h % far.len() as u64) as usize];
+    }
+    let (u, w) = (((h >> 8) % 1000) as f32 / 999.0 * 2.0 - 1.0, ((h >> 24) % 1000) as f32 / 999.0 * 2.0 - 1.0);
+    match l.vol {
+        // Inverse of `Vol::contains`'s local frame; at the location's floor height.
+        Some(v) => {
+            let (lx, lz) = (u * v.half.x * 0.85, w * v.half.y * 0.85);
+            let (s, c) = v.rot.sin_cos();
+            Vec3::new(v.center.x + lx * c - lz * s, l.feet.y, v.center.z + lx * s + lz * c)
+        }
+        None => {
+            let a = u * std::f32::consts::PI;
+            l.feet + Vec3::new(a.cos(), 0.0, a.sin()) * w.abs().sqrt() * l.radius.max(GHOST_MIN_DRIFT_M)
+        }
+    }
+}
+
+/// Named ghosts glide (HL's ghosts pass through walls and doors): straight at `npc.ghost_speed` to
+/// their brain's goal, no physics body, no path. Their state is re-stamped each frame they move
+/// (remote interpolation), as the crowd's ghosts' is ([`drift_crowd`]).
+#[allow(clippy::type_complexity)]
+fn glide_ghosts(
+    time: Res<Time<Real>>,
+    timeline: Res<LocalTimeline>,
+    mut pop: ResMut<Population>,
+    mut q: Query<(&mut Position, &mut Rotation, &mut Transform, &mut LinearVelocity, &mut NetLoco, &mut NpcBrain), (Without<Character>, Without<CrowdMember>)>,
+) {
+    let dt = time.delta_secs().min(0.1);
+    let tick = timeline.tick().0;
+    let speed = tuning::GHOST_SPEED.get();
+    for (mut pos, mut rot, mut tf, mut vel, mut net, mut brain) in &mut q {
+        if net.tick == 0 {
+            net.tick = tick;
+        }
+        if brain.arrived || brain.needs_path {
+            if vel.0 != Vec3::ZERO {
+                vel.0 = Vec3::ZERO;
+                net.tick = tick;
+            }
+            continue;
+        }
+        let body = brain.goal + Vec3::Y * (FLOAT_HEIGHT + 0.05);
+        let (next, v, done) = glide_step(pos.0, body, speed, dt);
+        pos.0 = next;
+        tf.translation = next;
+        vel.0 = v;
+        let flat = v.with_y(0.0);
+        let yaw = if done { brain.face_yaw } else if flat.length() > 1e-3 { f32::atan2(-flat.x, -flat.z) } else { rot.0.to_euler(EulerRot::YXZ).0 };
+        let r = Quat::from_rotation_y(yaw);
+        rot.0 = r;
+        tf.rotation = r;
+        net.tick = tick;
+        if done {
+            brain.arrived = true;
+            // A goal with no floor near it is a room the world export lacks: in it goes (dissolves).
+            brain.inside = brain.indoor;
+            pop.stats.arrivals += 1;
+        }
+    }
+}
+
+/// One frame of a ghost's glide from `at` toward `to` at `speed` (m/s) over `dt`: the new position, the
+/// velocity, and whether it is there.
+fn glide_step(at: Vec3, to: Vec3, speed: f32, dt: f32) -> (Vec3, Vec3, bool) {
+    let d = to - at;
+    let len = d.length();
+    if len <= speed * dt || len < 0.02 {
+        return (to, Vec3::ZERO, true);
+    }
+    let dir = d / len;
+    (at + dir * speed * dt, dir * speed, false)
 }
 
 /// Is the straight walk `from` → `to` (feet) on the ground and clear? Every ~0.75 m the ground
@@ -5269,5 +5374,55 @@ mod tests {
     fn ghost_looks() {
         assert_eq!(ghost_look("FatFriar", false), "SK_Ghost_FatFriar_Master");
         assert!(ghost_look("T3GhostFemale1", true).contains("_F_"));
+    }
+
+    /// Owner report (1.0.5, Clock Tower): the Fat Friar hung in place. A ghost's haunt points are spread
+    /// over its location (HL's station spots there, else its volume), each a visible drift away.
+    #[test]
+    fn ghost_haunt_points_move() {
+        // HL's `HOG_ClockTower`: a 8.4 x 26.5 m volume turned 117 degrees.
+        let vol = Vol { center: Vec3::new(10.0, 2.4, -20.0), half: Vec2::new(4.2, 13.25), half_y: 2.4, rot: 117f32.to_radians() };
+        let l = Loc { id: "HOG_ClockTower".into(), feet: Vec3::new(10.0, 0.0, -20.0), yaw: 0.0, radius: 2.5, vol: Some(vol), siblings: vec![] };
+        let from = l.feet;
+        let pts: Vec<Vec3> = (0..64u64).map(|k| haunt_point(&l, &[], from, hash("FatFriar", k))).collect();
+        for p in &pts {
+            assert!(vol.contains(*p, 0.01), "{p} outside the haunt");
+            assert_eq!(p.y, 0.0);
+        }
+        let span = pts.iter().flat_map(|a| pts.iter().map(move |b| a.distance(*b))).fold(0.0, f32::max);
+        assert!(span > 15.0, "the haunt's points span only {span:.1} m");
+        // HL's spots win, and never the one the ghost hovers at.
+        let spots = [from + Vec3::new(1.0, 0.0, 0.0), from + Vec3::new(8.0, 0.0, 3.0), from + Vec3::new(-6.0, 0.0, -9.0)];
+        for k in 0..16u64 {
+            let p = haunt_point(&l, &spots, from, hash("FatFriar", k));
+            assert!(spots[1..].contains(&p), "{p}");
+        }
+        // Only a spot beside it: a point of the volume instead.
+        assert!(haunt_point(&l, &spots[..1], from, 7).distance(from) > 0.0);
+    }
+
+    #[test]
+    fn ghost_glides_through_to_its_goal() {
+        let (mut at, to) = (Vec3::ZERO, Vec3::new(6.0, 0.5, -8.0));
+        let mut secs = 0.0;
+        loop {
+            let (next, v, done) = glide_step(at, to, 0.7, 0.05);
+            secs += 0.05;
+            if done {
+                assert_eq!((next, v), (to, Vec3::ZERO));
+                break;
+            }
+            assert!((v.length() - 0.7).abs() < 1e-4 && next.distance(at) <= 0.7 * 0.05 + 1e-4);
+            at = next;
+            assert!(secs < 30.0, "never arrived");
+        }
+        assert!((secs - to.length() / 0.7).abs() < 0.1, "{secs}");
+    }
+
+    #[test]
+    fn glide_ghosts_initialises() {
+        let mut w = World::new();
+        let mut s = IntoSystem::into_system(glide_ghosts);
+        s.initialize(&mut w);
     }
 }

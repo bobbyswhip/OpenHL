@@ -8,6 +8,20 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.6] - 2026-12-03
+
+### Changed
+
+- [npcs] The castle's ghosts glide about the rooms they haunt, through walls and doors, instead of hanging in one place.
+- [performance] Slower computers run smoother indoors: doors no longer cost physics time against every wall, and two per-frame world passes do less work.
+- [performance] The log notes the frame rate and where each frame's time goes once a minute (and whether a laptop is on battery), so a report shows what to speed up. Slow-frame warnings are written only for frames that stand out.
+
+### Fixed
+
+- [fixes] Characters with long outfits no longer show as a floating head and hands.
+- [fixes] Snow and rain no longer fall inside the Clock Tower and other very tall halls.
+- [fixes] The Clock Tower's giant pendulum swings smoothly from a distance.
+
 ## [1.0.5] - 2026-12-03
 
 ### Changed

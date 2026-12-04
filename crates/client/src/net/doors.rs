@@ -233,7 +233,7 @@ fn locked_door_layers(mut commands: Commands, doors: Query<(&InteractState, &cra
     for (st, door) in &doors {
         let Some(c) = door.collider() else { continue };
         let Ok(l) = layers.get(c) else { continue };
-        let want = if st.locked && !st.open { avian3d::prelude::CollisionLayers::default() } else { shared::net::client_only_layers() };
+        let want = if st.locked && !st.open { avian3d::prelude::CollisionLayers::default() } else { super::object_only_layers() };
         if *l != want {
             commands.entity(c).try_insert(want);
         }

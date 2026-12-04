@@ -245,10 +245,31 @@ impl Sanitize for crate::net::Npc {
         };
         let mut c = cap(&mut self.character) | cap(&mut self.activity);
         if let Some(l) = self.look.as_mut() {
-            c |= cap(l);
+            c |= cap_look(l);
         }
         c
     }
+}
+
+/// Longest `Npc::look` kept (chars). A look is a `cc` wire string (`cc;def=<package>;<mesh>;<mesh>...`)
+/// naming every HL piece; a named student's runs 150-250 chars. The old 128-char id cap cut it mid-name,
+/// so the outfit piece was lost and only the head and hands were drawn (owner report 1.0.5, Clock Tower:
+/// "a floating student head", Lucan Brattleby).
+pub const LOOK_MAX_CHARS: usize = 1024;
+
+/// [`LOOK_MAX_CHARS`], hidden characters out; an over-long look loses whole trailing pieces (cut at a
+/// `;`), never part of a mesh name. True if it changed.
+fn cap_look(s: &mut String) -> bool {
+    let changed = s.chars().count() > LOOK_MAX_CHARS || s.chars().any(is_hidden_char);
+    if changed {
+        let mut t: String = s.chars().filter(|c| !is_hidden_char(*c)).collect();
+        if t.chars().count() > LOOK_MAX_CHARS {
+            t = t.chars().take(LOOK_MAX_CHARS + 1).collect();
+            t.truncate(t.rfind(';').unwrap_or(0));
+        }
+        *s = t;
+    }
+    changed
 }
 
 #[cfg(feature = "net")]
@@ -286,6 +307,29 @@ mod tests {
         assert_eq!(display_text("ab cd", 3), "ab", "no trailing space at the cap");
         assert_eq!(display_text("Château", 64), "Château");
         assert_eq!(display_text("\u{200b}\n\t ", 64), "");
+    }
+
+    /// Owner report (1.0.5): Lucan Brattleby drew as a head and hands. His look reached the client cut at
+    /// 128 chars ("...;SK_"), the outfit gone. A named student's whole look now arrives intact.
+    #[cfg(feature = "net")]
+    #[test]
+    fn npc_look_is_not_cut() {
+        let look = "cc;def=/Game/Data/CC/Student/DA_LucanBrattleby;SK_HUM_M_Hair_STUHair30_MopTop_Master;SK_NPC_YM_Student_LucanBrattleby_Master;SK_HUM_M_CMBH_StuUni01_Robed_Master_ClothJoint";
+        assert!(look.len() > 128);
+        let npc = |look: &str| crate::net::Npc { character: "LucanBrattleby".into(), activity: "HOG_ClockTowerLucanMain".into(), kind: crate::ambient::NpcKind::Student, task: crate::ambient::NpcTask::Talk, look: Some(look.into()) };
+        let mut n = npc(look);
+        assert!(!n.sanitize());
+        assert_eq!(n.look.as_deref(), Some(look));
+        // Over the cap: whole pieces dropped from the end, never half a mesh name.
+        let long = format!("cc;{}", (0..200).map(|i| format!("SK_Piece_{i:03}_Master")).collect::<Vec<_>>().join(";"));
+        let mut n = npc(&long);
+        assert!(n.sanitize());
+        let got = n.look.unwrap();
+        assert!(got.chars().count() <= LOOK_MAX_CHARS && long.starts_with(&got) && long[got.len()..].starts_with(';'), "{got}");
+        // Hidden characters still go.
+        let mut n = npc("cc;SK_A\u{202e}_Master");
+        assert!(n.sanitize());
+        assert_eq!(n.look.as_deref(), Some("cc;SK_A_Master"));
     }
 
     #[test]

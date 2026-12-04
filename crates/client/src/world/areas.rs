@@ -1403,15 +1403,23 @@ fn apply_visibility(
                 }
             }
         }
+        // The active tiers by borrowed (region, kind): this pass looks every region (~2k) up each
+        // frame, and a `TierKey` per lookup was a String allocation each.
+        let by_region: HashMap<(&str, TierKind), &super::tier::Tier> = tiers.iter().map(|t| ((t.key.region.as_str(), t.key.tier), t)).collect();
         for r in &ws.regions {
+            // Only regions with an active tier have anything to show or hide.
+            let tiers_here = [TierKind::Detail, TierKind::Proxy].map(|k| by_region.get(&(r.key.as_str(), k)).copied());
+            if tiers_here.iter().all(Option::is_none) {
+                continue;
+            }
             let exterior = match r.kind.as_str() {
                 "shell" | "feature" | "overland_tile" | "farfoliage" => true,
                 // HL hides only exterior-flagged, non-exempt sets' levels (`culled_by_deep_interior`).
                 "castle_wing" | "town" => !hl_ext_flags() || st.index.as_ref().is_none_or(|ix| ix.ext_culled.contains(&r.key)),
                 _ => false,
             };
-            for k in [TierKind::Detail, TierKind::Proxy] {
-                let Some(t) = tiers.get(&TierKey { region: r.key.clone(), tier: k }) else { continue };
+            for (k, t) in [TierKind::Detail, TierKind::Proxy].into_iter().zip(tiers_here) {
+                let Some(t) = t else { continue };
                 dist.insert(t.id.0, r.dist);
                 if exterior {
                     exterior_ids.insert(t.id.0);
