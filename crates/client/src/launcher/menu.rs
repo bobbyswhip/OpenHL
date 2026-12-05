@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use super::{
     Screen,
     flow::Phase,
-    ui::{Act, Focus, LauncherState},
+    ui::{Act, LauncherState},
 };
 use crate::ui_theme::{FontRole, UiTheme};
 
@@ -119,7 +119,7 @@ fn status_line(commands: &mut Commands, parent: Entity, st: &LauncherState, them
 }
 
 pub(super) fn main_menu(commands: &mut Commands, panel: Entity, st: &LauncherState, theme: &UiTheme, s: f32) {
-    if st.recovery_shown.is_some() || st.server_confirm.is_some() || st.update.asking() {
+    if st.server_confirm.is_some() || st.update.asking() {
         // A modal is up (`modal`): the menu waits under it, not through it.
         return;
     }
@@ -506,27 +506,6 @@ pub(super) fn address_label(addr: &str) -> String {
     k.strip_suffix(&format!(":{}", shared::net::DEFAULT_PORT)).map_or(k.clone(), str::to_owned)
 }
 
-/// The account screen's title. A community server is named by its ADDRESS, never by the name its
-/// host chose (which could copy a realm's: F4, docs/design/security.md). The OpenHL account's screen is
-/// "Sign in"; a claim names the account and the server.
-pub(super) fn account_title(st: &LauncherState) -> String {
-    match &st.account_target {
-        Some(t) if st.acct_form == super::ui::AcctForm::Claim => format!("Claim {} on {}", st.claim_name, address_label(&t.addr)),
-        Some(t) if !t.realm && !t.openhl => format!("Sign in to {}", address_label(&t.addr)),
-        _ if st.acct_form == super::ui::AcctForm::Recover => "Reset password".into(),
-        _ if st.sign_in || st.openhl_form() => "Sign in".into(),
-        _ => "Create account".into(),
-    }
-}
-
-/// Under a community server's title (its own accounts): the host's chosen name, quoted, and the one
-/// fixed line that it is not an OpenHL realm.
-pub(super) fn account_subtitle(st: &LauncherState) -> Option<String> {
-    let t = st.account_target.as_ref().filter(|t| !t.realm && !t.openhl)?;
-    let name = shared::untrusted::display_text(&t.name, 32);
-    Some(if name.is_empty() || name == t.addr { "Community server with its own accounts".into() } else { format!("\u{201c}{name}\u{201d} · community server with its own accounts") })
-}
-
 /// The account screen's error / progress line: PLAY's line while it works or after it failed,
 /// else the screen's own sentence.
 pub(super) fn account_line(st: &LauncherState) -> Option<(String, bool)> {
@@ -535,86 +514,27 @@ pub(super) fn account_line(st: &LauncherState) -> Option<(String, bool)> {
         return Some((p.line(st.flow.machine.eta_left(st.now())), matches!(p, Phase::Failed(_))));
     }
     if st.job.is_some() {
-        return Some((if !st.status.is_empty() { st.status.clone() } else if st.sign_in { "Signing in…".into() } else { "Creating your account…".into() }, false));
+        return Some((if st.status.is_empty() { "Signing in…".into() } else { st.status.clone() }, false));
     }
     (!st.status.is_empty()).then(|| (st.status.clone(), true))
 }
 
-/// The account screen's buttons: (label, act, primary). The primary one is the full-width button;
-/// the rest are text links under it.
-pub(super) fn account_actions(st: &LauncherState) -> Vec<(&'static str, Act, bool)> {
-    let busy = st.flow.machine.phase.busy() || st.job.is_some();
-    if busy {
-        return vec![("Cancel", Act::CancelPlay, false)];
-    }
-    if st.acct_form == super::ui::AcctForm::Claim {
-        return vec![("Claim", Act::LoginContinue, true)];
-    }
-    if st.acct_form == super::ui::AcctForm::Recover {
-        // (Back to the sign-in is the header's Back: one Back per screen.)
-        return vec![("Reset password", Act::SubmitRecover, true)];
-    }
-    // The OpenHL account signs in through the browser (docs/design/login.md): one button.
-    if st.browser_form() {
-        return vec![("Sign in", Act::BrowserSignIn, true)];
-    }
-    let third_party = st.account_target.as_ref().is_some_and(|t| !t.realm && !t.openhl);
-    let mut v: Vec<(&'static str, Act, bool)> = if st.sign_in {
-        vec![("Sign in", Act::LoginContinue, true), ("Create an account", Act::ToggleSignIn, false), ("Forgot password", Act::ForgotPassword, false)]
-    } else {
-        vec![("Create account", Act::LoginContinue, true), ("I have an account", Act::ToggleSignIn, false)]
-    };
-    if third_party {
-        v.push(("Join without an account", Act::JoinWithoutAccount, false));
-    }
-    if st.cert_changed.is_some() {
-        v.push(("Trust the new certificate", Act::ForgetLoginCert, false));
-    }
-    // (Back is the header's, top left, on every account screen: RC83.)
-    v
+/// The account screen's one button: Sign in (the OpenHL account, in the browser: docs/design/login.md),
+/// or Cancel while PLAY or the sign-in works. Back is the header's.
+pub(super) fn account_action(st: &LauncherState) -> (&'static str, Act, Btn) {
+    if st.flow.machine.phase.busy() || st.job.is_some() { ("Cancel", Act::CancelPlay, Btn::Normal) } else { ("Sign in", Act::BrowserSignIn, Btn::Primary) }
 }
 
-/// The account screen: Back and the title in one row, the fields, one full-width primary button, the
-/// line (progress or error), and text links (Sign in <-> Create account, Forgot password). Every
-/// piece keeps its size: the form is a column that never shrinks its fields (three fields, a
-/// subtitle and an error line fit the panel under the lockup at every 16:9 size).
+/// The account screen, for every server: Back and "Sign in" in one row, one full-width button, the line
+/// (progress or error). No fields: the OpenHL account signs in through the browser.
 pub(super) fn account(commands: &mut Commands, panel: Entity, st: &LauncherState, theme: &UiTheme, s: f32) {
     let w = 400.0 * s;
-    header(commands, panel, theme, &account_title(st), s);
+    header(commands, panel, theme, "Sign in", s);
     let panel = commands.spawn((Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(8.0 * s), width: percent(100), flex_shrink: 0.0, ..default() }, ChildOf(panel))).id();
-    if let Some(sub) = account_subtitle(st) {
-        commands.spawn((theme.text(sub, 15.0 * s, theme.text, FontRole::Body), TextLayout::justify(Justify::Center), ChildOf(panel)));
-    }
-    let masked = |v: &str| "*".repeat(v.chars().count());
-    if st.acct_form == super::ui::AcctForm::Claim {
-        field(commands, panel, theme, &masked(&st.password), "Password", Act::FocusPassword, st.focus == Focus::Password, w, s);
-    } else if st.acct_form == super::ui::AcctForm::Recover {
-        field(commands, panel, theme, &st.login_name, "Username", Act::FocusLogin, st.focus == Focus::Login, w, s);
-        field(commands, panel, theme, &st.recovery_typed, "Recovery code", Act::FocusRecoveryCode, st.focus == Focus::RecoveryCode, w, s);
-        field(commands, panel, theme, &masked(&st.new_password), "New password", Act::FocusNewPassword, st.focus == Focus::NewPassword, w, s);
-    } else if !st.browser_form() {
-        field(commands, panel, theme, &st.login_name, "Username", Act::FocusLogin, st.focus == Focus::Login, w, s);
-        field(commands, panel, theme, &masked(&st.password), "Password", Act::FocusPassword, st.focus == Focus::Password, w, s);
-    }
-    let acts = account_actions(st);
-    let mut links = vec![];
-    for (label, act, primary) in acts {
-        if primary {
-            btn(commands, panel, theme, label, act, Btn::Primary, w, 48.0 * s, s);
-        } else if label == "Cancel" {
-            btn(commands, panel, theme, label, act, Btn::Normal, w, 48.0 * s, s);
-        } else {
-            links.push((label, act));
-        }
-    }
+    let (label, act, kind) = account_action(st);
+    btn(commands, panel, theme, label, act, kind, w, 48.0 * s, s);
     if let Some((line, err)) = account_line(st) {
         commands.spawn((theme.text(line, 16.0 * s, if err { theme.error } else { theme.gold }, FontRole::Body), FlowLine, TextLayout::justify(Justify::Center), ChildOf(panel)));
-    }
-    if !links.is_empty() {
-        let row = commands.spawn((Node { flex_direction: FlexDirection::Row, flex_wrap: FlexWrap::Wrap, justify_content: JustifyContent::Center, column_gap: px(14.0 * s), ..default() }, ChildOf(panel))).id();
-        for (label, act) in links {
-            btn(commands, row, theme, label, act, Btn::Link, 0.0, 0.0, s);
-        }
     }
 }
 
@@ -770,89 +690,17 @@ mod tests {
         assert!(st.update.updating && st.job.is_some() && !st.update.asking());
     }
 
-    /// F4: nothing typed or remembered for one server is offered on another server's form.
+    /// The account screen's one button: Sign in while idle, Cancel alone while PLAY works.
     #[test]
-    fn credentials_never_cross_servers() {
-        let _g = crate::net::account::PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // SAFETY: test-only env under PIN_ENV_LOCK; an empty session file.
-        let p = std::env::temp_dir().join(format!("openhl-cred-cross-{}-none.json", std::process::id()));
-        unsafe { std::env::set_var("OPENHL_SESSION_FILE", &p) };
-        let mut settings = super::super::Settings::default();
-        settings.account_user = Some("realmuser".into());
-        let mut st = LauncherState::new(Screen::Login, settings, None);
-        st.set_account_target(super::super::ui::AccountTarget { addr: "a.example:5000".into(), name: "A".into(), realm: false, openhl: false });
-        assert_eq!(st.login_name, "", "the realm username is not offered to a community server");
-        st.login_name = "alice".into();
-        st.password = "secret-for-a".into();
-        st.recovery_typed = "code-for-a".into();
-        st.set_account_target(super::super::ui::AccountTarget { addr: "A.Example.".into(), name: "A".into(), realm: false, openhl: false });
-        assert_eq!((st.login_name.as_str(), st.password.as_str()), ("alice", "secret-for-a"), "same server (another spelling): kept");
-        st.set_account_target(super::super::ui::AccountTarget { addr: "b.example:5000".into(), name: "B".into(), realm: false, openhl: false });
-        assert!(st.login_name.is_empty() && st.password.is_empty() && st.recovery_typed.is_empty() && st.pending_cred.is_none());
-        st.set_account_target(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Realm".into(), realm: true, openhl: false });
-        assert_eq!(st.login_name, "realmuser");
-        unsafe { std::env::remove_var("OPENHL_SESSION_FILE") };
-    }
-
-    /// The account screen's buttons (a realm with its own accounts): one primary, Cancel alone while working,
-    /// Back only the header's.
-    #[test]
-    fn account_actions_are_short() {
+    fn account_action_is_one_button() {
         let mut st = LauncherState::new(Screen::Login, super::super::Settings::default(), None);
-        st.sign_in = false;
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Hogwarts".into(), realm: true, openhl: false });
-        let a = account_actions(&st);
-        assert_eq!(a.iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Create account", "I have an account"]);
-        assert_eq!(a.iter().filter(|x| x.2).count(), 1);
-        st.sign_in = true;
-        assert_eq!(account_actions(&st)[0].0, "Sign in");
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false, openhl: false });
-        let a = account_actions(&st);
-        assert!(a.iter().any(|x| x.0 == "Join without an account") && !a.iter().any(|x| x.0 == "Back"), "Back is the header's");
-        assert_eq!(account_title(&st), "Sign in to a");
-        // F4: a community server named like a realm is still shown by its address.
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "Evil.Example:5001".into(), name: "Hogwarts\u{202e}".into(), realm: false, openhl: false });
-        assert_eq!(account_title(&st), "Sign in to evil.example:5001");
-        assert_eq!(account_subtitle(&st).as_deref(), Some("\u{201c}Hogwarts\u{201d} · community server with its own accounts"));
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Hogwarts".into(), realm: true, openhl: false });
-        assert_eq!(account_subtitle(&st), None, "realms: no extra line");
+        st.account_target = Some(super::super::ui::AccountTarget { addr: "realm1.example:5000".into(), name: "Hogwarts".into(), realm: true });
+        let (label, act, kind) = account_action(&st);
+        assert_eq!((label, kind), ("Sign in", Btn::Primary));
+        assert!(matches!(act, Act::BrowserSignIn));
         st.flow.machine.phase = Phase::Waking { name: "Hogwarts".into() };
-        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Cancel"]);
+        assert_eq!(account_action(&st).0, "Cancel");
         assert_eq!(account_line(&st), Some(("Waking Hogwarts…".into(), false)));
-    }
-
-    /// wincheck188: a form with three fields, a subtitle or an error line squeezed its fields from ~40 to
-    /// ~24 px. Every field keeps [`FIELD_H`] and never shrinks; Reset password has one Back (the header's).
-    #[test]
-    fn account_fields_keep_their_height() {
-        let theme = {
-            let mut w = World::new();
-            w.init_resource::<UiTheme>();
-            w.remove_resource::<UiTheme>().unwrap()
-        };
-        let build = |st: &LauncherState| {
-            let mut world = World::new();
-            let panel = world.spawn(Node::default()).id();
-            let mut q = bevy::ecs::world::CommandQueue::default();
-            account(&mut Commands::new(&mut q, &world), panel, st, &theme, 1.0);
-            q.apply(&mut world);
-            world.query::<(&Act, &Node)>().iter(&world).map(|(a, n)| (a.clone(), n.clone())).collect::<Vec<_>>()
-        };
-        let field = |a: &Act| matches!(a, Act::FocusLogin | Act::FocusPassword | Act::FocusRecoveryCode | Act::FocusNewPassword);
-        let mut st = LauncherState::new(Screen::Login, super::super::Settings::default(), None);
-        st.sign_in = false;
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "a.example:5000".into(), name: "A".into(), realm: false, openhl: false });
-        st.status = "Invalid username or password.".into();
-        let nodes = build(&st);
-        assert_eq!(nodes.iter().filter(|(a, _)| field(a)).count(), 2, "create account: two fields");
-        for (_, n) in nodes.iter().filter(|(a, _)| field(a)) {
-            assert_eq!((n.height, n.flex_shrink), (px(FIELD_H), 0.0));
-        }
-        st.acct_form = super::super::ui::AcctForm::Recover;
-        let nodes = build(&st);
-        assert_eq!(nodes.iter().filter(|(a, _)| field(a)).count(), 3, "reset password: three fields");
-        assert!(nodes.iter().filter(|(a, _)| field(a)).all(|(_, n)| n.height == px(FIELD_H) && n.flex_shrink == 0.0));
-        assert_eq!(nodes.iter().filter(|(a, _)| matches!(a, Act::Back | Act::BackToSignIn)).count(), 1, "one Back");
     }
 
     /// The link dialog's title: the question only while there is something to send; a statement when this
@@ -877,45 +725,25 @@ mod tests {
         assert_eq!(MODAL_BG.alpha(), 1.0, "an opaque card: nothing reads through it");
     }
 
-    /// The OpenHL account signs in through the browser only (docs/design/login.md): one button, no fields, no
-    /// password form to fall back to, never "Join without an account"; a claim names the account and the
-    /// server's address; a server's own accounts keep their form.
+    /// Every account screen is the OpenHL account's browser sign-in (docs/design/login.md): first run, a realm
+    /// and a community server alike get one Sign in button, Back, and no field or password form.
     #[test]
-    fn openhl_forms() {
+    fn sign_in_is_the_browser_only() {
         let theme = test_theme();
-        let fields = |st: &LauncherState| {
+        let acts = |st: &LauncherState| {
             let mut world = World::new();
             let panel = world.spawn(Node::default()).id();
             let mut q = bevy::ecs::world::CommandQueue::default();
             account(&mut Commands::new(&mut q, &world), panel, st, &theme, 1.0);
             q.apply(&mut world);
-            world.query::<&Act>().iter(&world).filter(|a| matches!(a, Act::FocusLogin | Act::FocusPassword | Act::FocusRecoveryCode | Act::FocusNewPassword)).count()
+            world.query::<&Act>().iter(&world).cloned().collect::<Vec<_>>()
         };
         let mut st = LauncherState::new(Screen::Login, super::super::Settings::default(), None);
-        assert!(st.openhl_form() && st.browser_form(), "first run: the OpenHL account");
-        for sign_in in [true, false] {
-            st.sign_in = sign_in;
-            assert_eq!(account_title(&st), "Sign in");
-            assert_eq!(account_actions(&st).iter().map(|x| (x.0, x.2)).collect::<Vec<_>>(), vec![("Sign in", true)]);
-            assert!(matches!(account_actions(&st)[0].1, Act::BrowserSignIn));
-            assert_eq!(fields(&st), 0);
+        for target in [None, Some(("realm1.example:5000", true)), Some(("Play.Example.com:5000", false))] {
+            st.account_target = target.map(|(addr, realm)| super::super::ui::AccountTarget { addr: addr.into(), name: "Hogwarts\u{202e}".into(), realm });
+            let a = acts(&st);
+            assert_eq!(a.len(), 2, "{a:?}");
+            assert!(a.iter().any(|a| matches!(a, Act::BrowserSignIn)) && a.iter().any(|a| matches!(a, Act::Back)), "{a:?}");
         }
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "Play.Example.com:5000".into(), name: "Hogwarts\u{202e}".into(), realm: false, openhl: true });
-        assert!(st.browser_form());
-        assert_eq!((account_title(&st).as_str(), account_subtitle(&st)), ("Sign in", None));
-        assert!(!account_actions(&st).iter().any(|x| x.0 == "Join without an account"));
-        st.acct_form = super::super::ui::AcctForm::Claim;
-        st.claim_name = "Ada".into();
-        assert!(!st.browser_form());
-        assert_eq!(account_title(&st), "Claim Ada on play.example.com");
-        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Claim"]);
-        st.acct_form = super::super::ui::AcctForm::Login;
-        st.account_target = Some(super::super::ui::AccountTarget { addr: "a:5000".into(), name: "A".into(), realm: false, openhl: false });
-        assert!(!st.openhl_form() && !st.browser_form(), "a server with its own accounts: its own form");
-        st.sign_in = true;
-        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Sign in", "Create an account", "Forgot password", "Join without an account"]);
-        assert_eq!(fields(&st), 2);
-        st.acct_form = super::super::ui::AcctForm::Recover;
-        assert_eq!(account_actions(&st).iter().map(|x| x.0).collect::<Vec<_>>(), vec!["Reset password"], "Back is the header's alone");
     }
 }

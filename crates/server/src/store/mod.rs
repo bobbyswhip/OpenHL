@@ -74,8 +74,6 @@ pub fn slot_limit(dev: bool, membership: u8) -> usize {
 pub struct AccountRow {
     pub id: i64,
     pub username: String,
-    /// PHC string (`$argon2id$...`); `!` for dev accounts (never matches a password).
-    pub pass_hash: String,
     pub imported: bool,
     pub dev: bool,
     /// The OpenHL account (a join ticket's `sub`) this account is bound to, if any (migration 22).
@@ -196,6 +194,8 @@ pub struct CharacterSave {
 /// user-facing refusal (name taken...) is an inner `Err(String)`.
 pub trait Repo: Send {
     // -- accounts & sessions --
+    /// An account with a password hash, as servers made them when they kept their own accounts (tests: older rows).
+    #[cfg(test)]
     fn create_account(&mut self, username: &str, pass_hash: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>>;
     fn account_by_name(&mut self, username: &str) -> anyhow::Result<Option<AccountRow>>;
     fn account_by_id(&mut self, id: i64) -> anyhow::Result<Option<AccountRow>>;
@@ -218,19 +218,13 @@ pub trait Repo: Send {
     /// A new account bound to OpenHL account `sub` under `username`, with no password. `Ok(Err(why))`: the
     /// name (or the sub) is taken.
     fn create_linked_account(&mut self, username: &str, sub: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>>;
-    /// Binds the existing local `account` to OpenHL account `sub` (a claim): its password and recovery code
-    /// are cleared, its sessions end, and it is renamed to `rename` when that name is free. `Ok(Err(why))`:
-    /// already bound, a dev account, or `sub` already has an account here.
-    fn link_account(&mut self, account: i64, sub: &str, rename: Option<&str>) -> anyhow::Result<Result<(), String>>;
+    /// Frees the name of an account with no OpenHL account (from when servers kept their own): it is renamed
+    /// `<name>~<id>` and its sessions end. Nothing else of it changes.
+    fn set_aside_account(&mut self, account: i64) -> anyhow::Result<()>;
     fn session_by_refresh(&mut self, refresh_hash: &[u8; 32]) -> anyhow::Result<Option<SessionRow>>;
     fn session(&mut self, id: i64) -> anyhow::Result<Option<SessionRow>>;
     fn revoke_session(&mut self, id: i64) -> anyhow::Result<()>;
     fn revoke_all_sessions(&mut self, account: i64) -> anyhow::Result<()>;
-    /// M11: a new password hash (the caller revokes the sessions).
-    fn set_password(&mut self, account: i64, pass_hash: &str) -> anyhow::Result<()>;
-    /// M11: the argon2 hash of the account's recovery code, if it has one.
-    fn recovery_hash(&mut self, account: i64) -> anyhow::Result<Option<String>>;
-    fn set_recovery_hash(&mut self, account: i64, hash: &str) -> anyhow::Result<()>;
     /// Deletes the account, its sessions and characters and everything keyed by them ([`erase`]). With
     /// `keep_name` (a banned account) the account row stays, locked, holding only its username. `None`: no such account.
     fn delete_account(&mut self, account: i64, keep_name: bool) -> anyhow::Result<Option<erase::Erased>>;

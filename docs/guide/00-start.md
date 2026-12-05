@@ -10,7 +10,7 @@
 
 - The launcher's server list shows the official realms first, then community servers with their flag, players and ping. **Play** on this site's server list opens OpenHL on that server.
 - Any server can be added by its address (`host:port`).
-- One OpenHL account signs you in to the official realms and to every server that uses OpenHL accounts. Servers with their own accounts show their address on the sign-in screen.
+- One OpenHL account signs you in to the official realms and to every server.
 - "Wrong version" means your OpenHL and the server's differ. Use the version its host uses.
 - Some servers send custom content (models, images, sounds, music). OpenHL asks first.
 

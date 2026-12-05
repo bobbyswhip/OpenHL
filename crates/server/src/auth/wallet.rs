@@ -8,7 +8,7 @@
 //! Server code reads it by account ([`of_account`]) or from the frame's player snapshot
 //! (`plugins::hub::PlayerSnap::wallet`). Plugins read it with the frozen 0.1 API, no new function:
 //! `host::data_get(player, "openhl:wallet")` (capability `player.wallet`) gives the address as text, or nothing
-//! for a player without one (`--auth local`, `--auth dev`, an account that has no wallet yet).
+//! for a player without one (`--auth dev`, an account that has no wallet yet).
 //!
 //! An address is public on-chain but links a player to a wallet: it is never sent to other players and never
 //! logged.

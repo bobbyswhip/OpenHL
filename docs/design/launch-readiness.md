@@ -246,7 +246,7 @@ by size:
 - people: `/kick <name> [reason]` (`main.rs:2242`), `/list`, `/tp`, `/vmute`;
 - broadcast and shutdown: `/say` (server notice), `/quit` / `/restart`;
 - economy: `/gold`, `/give`, `/economy report`, `/cheats` (anti-cheat counters);
-- discipline and tuning: `/dungeon jail` (off: `jail.enabled` false), `/prop set`, `/resetpassword`.
+- discipline and tuning: `/dungeon jail` (off: `jail.enabled` false), `/prop set`.
 
 **Missing:**
 - **text mute;**

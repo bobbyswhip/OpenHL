@@ -122,7 +122,8 @@ pub struct NetArgs {
     pub stats_secs: f32,
     /// Remote interpolation delay, ms.
     pub interp_ms: f32,
-    /// M8: play as an account's character (a per-session connect token) instead of a dev name.
+    /// M8: play as an account's character (a per-session connect token) instead of a dev name: the
+    /// launcher's sign-in.
     pub account: Option<AccountJoin>,
 }
 
@@ -134,11 +135,7 @@ pub struct AccountJoin {
 }
 
 pub const USAGE: &str = "  --connect <addr[:port]>   join an openhl-server (default port 5000); without it play stays offline
-  --name <name>             dev-token name (default: %USERNAME%); with --account, the character to play
-  --account <user>          M8: log in to the server's account endpoints (password from env OPENHL_PASSWORD,
-                            or --password-env <VAR>; never on the command line) and join with a connect token;
-                            the character (--name) is created on the account if missing
-  --register                with --account: create the account first
+  --name <name>             dev-token name (default: %USERNAME%)
   --bot <random-walk|square|<file>>  scripted input (file lines: goto x z [walk|jog|sprint] | run <gait> <yaw_deg> <s> | idle <s> | jump | loop)
   --headless                no window/GPU (needs --connect and --bot); takes no gpu.lock
   --lag <ms[,jitter[,loss%]]>  link conditioner on what this client RECEIVES (e.g. 150,30,2)
@@ -165,10 +162,6 @@ pub struct NetFlags {
     pub lag: Option<String>,
     pub stats_secs: Option<f32>,
     pub interp_ms: Option<f32>,
-    /// M8 `--account <user>` / `--password-env <VAR>` / `--register`.
-    pub account: Option<String>,
-    pub password_env: Option<String>,
-    pub register: bool,
 }
 
 impl NetFlags {
@@ -182,9 +175,6 @@ impl NetFlags {
             "--lag" => self.lag = Some(value()?),
             "--net-stats" => self.stats_secs = Some(value()?.parse().context("--net-stats")?),
             "--interp-ms" => self.interp_ms = Some(value()?.parse().context("--interp-ms")?),
-            "--account" => self.account = Some(value()?),
-            "--password-env" => self.password_env = Some(value()?),
-            "--register" => self.register = true,
             _ => return Ok(false),
         }
         Ok(true)
@@ -213,34 +203,8 @@ impl NetFlags {
             .name
             .or_else(|| std::env::var("USERNAME").ok())
             .unwrap_or_else(|| "player".into());
-        // M8: log in now (fail fast on a wrong password); the connect token itself is fetched
-        // right before connecting (it lives a minute).
-        let account = match &self.account {
-            None => None,
-            Some(user) => {
-                let var = self.password_env.as_deref().unwrap_or("OPENHL_PASSWORD");
-                let password = std::env::var(var).with_context(|| format!("--account: set the password in env {var}"))?;
-                let session = account::AccountSession::login(&connect, user, &password, self.register).map_err(|e| anyhow::anyhow!("--account {user}: {e}"))?;
-                let list = session.characters().map_err(|e| anyhow::anyhow!("--account {user}: {e}"))?;
-                let existing = list.characters.iter().find(|c| c.name.eq_ignore_ascii_case(name.trim())).map(|c| c.name.clone());
-                let character = match existing {
-                    Some(n) => n,
-                    None => {
-                        let look = crate::appearance::load_character(name.trim()).unwrap_or_default();
-                        session
-                            .save_character(&shared::account::CharacterEntry { name: name.trim().to_owned(), appearance: look })
-                            .map_err(|e| anyhow::anyhow!("--account {user}: creating character \"{name}\": {e}"))?;
-                        info!("net: created character \"{name}\" on account \"{user}\"");
-                        name.trim().to_owned()
-                    }
-                };
-                info!("net: logged in as \"{}\" ({} character(s)); playing \"{character}\"", session.account(), list.characters.len().max(1));
-                Some(AccountJoin { session, character })
-            }
-        };
-        let name = account.as_ref().map_or(name, |a| a.character.clone());
         Ok(Some(NetArgs {
-            account,
+            account: None,
             server,
             name,
             bot: self.bot,

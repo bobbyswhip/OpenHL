@@ -1,8 +1,7 @@
 //! RC83: hosting a server on this PC from the launcher (owner 2026-11-15: "localhosts are servers
 //! that can get spun up in the client"). Servers > Host starts the release's own `openhl-server`
 //! (`..\server\` in the unzipped bundle, else the copy next to `openhl.exe`; `OPENHL_SERVER_EXE` overrides)
-//! with `--public --auth local` (every interface, this PC's own accounts so friends register without an OpenHL
-//! account or internet, 32 players) on [`PORT`], no
+//! with `--public` (every interface, OpenHL accounts: players sign in with a join ticket, 32 players) on [`PORT`], no
 //! console window, its output in `<home>\logs\hosted-server.log`. The launcher shows the address
 //! friends join (this PC's LAN address) and Stop; the row "This PC" lists it while it answers.
 //! Quitting the launcher stops it (`/quit`, then a kill after [`STOP_WAIT_S`]).
@@ -52,10 +51,11 @@ pub fn internet_line(port: u16) -> String {
     format!("Internet: forward UDP and TCP {port} to this PC")
 }
 
-/// The server's arguments: local accounts, so hosting works offline and without an OpenHL account.
+/// The server's arguments: the hosting preset (`--auth openhl`: the sign-in every server takes) plus `--lan`, so the
+/// host's own PC and home network join too (their tickets name the public address).
 /// `OPENHL_HOST_BIND=<ip>` (tests on a shared PC) keeps them but listens on that address only.
 fn args(port: u16) -> Vec<String> {
-    let mut v = vec!["--public".into(), "--auth".into(), "local".into(), "--port".into(), port.to_string()];
+    let mut v = vec!["--public".into(), "--lan".into(), "--port".into(), port.to_string()];
     if let Some(ip) = std::env::var("OPENHL_HOST_BIND").ok().filter(|ip| ip.trim().parse::<IpAddr>().is_ok()) {
         v.extend(["--bind".into(), ip.trim().to_owned()]);
     }
@@ -216,7 +216,7 @@ mod tests {
     fn share_address_and_args() {
         let a = share_addr(5000);
         assert!(a.ends_with(":5000") && !a.starts_with("0.0.0.0"), "{a}");
-        assert_eq!(args(5100), vec!["--public", "--auth", "local", "--port", "5100"]);
+        assert_eq!(args(5100), vec!["--public", "--lan", "--port", "5100"]);
         assert_eq!(internet_line(5000), "Internet: forward UDP and TCP 5000 to this PC");
     }
 

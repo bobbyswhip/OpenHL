@@ -1,7 +1,8 @@
 # Login: one wallet-backed account for the site and the game
 
 Status: phase 1 is built and tested behind switches on the service and the site
-([Switches](#switches)); the launcher has signed in only through the browser since 1.0.7. It follows the one-click `openhl://` link ([launcher.md](launcher.md)
+([Switches](#switches)); the launcher has signed in only through the browser since 1.0.7, and after
+1.0.7 for every server, community servers included ([Game servers](#game-servers)). It follows the one-click `openhl://` link ([launcher.md](launcher.md)
 "Links") and the account service's contract ([accounts.md](accounts.md)).
 
 An OpenHL account signs in with a wallet on Base. People sign in on openhl.app with email, Google
@@ -81,7 +82,7 @@ An account made with a password keeps its id, username, email and characters.
    account with a confirmed address (the recovery code mail, `{username, code}`).
 2. The page then asks for a wallet (email, Google, X or a browser wallet). Proving it attaches it
    to the account, and the password and recovery code are deleted at that moment. Sign-ins the
-   launcher already has keep working. The launcher itself has no password form (1.0.7): this
+   launcher already has keep working. The launcher has no password form for any account: this
    page is the only way back for such an account.
 3. From then on the old routes answer `401 use_wallet` for that account.
 
@@ -163,8 +164,26 @@ before.
   written.
 - A session that only refreshes keeps the address of its last ticket: a changed rewards address
   reaches a server at the player's next ticket sign-in there.
-- Servers with `--auth local` or `--auth dev` have no wallet addresses.
+- Servers with `--auth dev` have no wallet addresses.
 - A server never sees a wallet signature, a sign-in token or an email address.
+- **Every server, one sign-in.** OpenHL is the only sign-in. The launcher joins any server with
+  the OpenHL account (a remembered session, else a join ticket): realms, community servers and the
+  one Host starts (`openhl-server --public`). No game server keeps logins of its own: `--auth`
+  takes `openhl` or `dev`, and `--auth local` (once `accounts`) stops the server with "servers use
+  OpenHL sign-in: use --auth openhl, or dev on this PC only". There is no register, login,
+  password, recovery or claim route.
+  - A `--auth dev` server says `auth: local` in `/v1/health` and takes no ticket. On a loopback
+    address the launcher joins under the character's name (`--auth dev` is the default there);
+    anywhere else Join says "This server doesn't take OpenHL sign-in."
+  - An account a server kept from before (no OpenHL account) that holds a signing-in player's name
+    is set aside: renamed `<name>~<id>`, its sessions ended, nothing deleted. The OpenHL account
+    owns the name.
+  - Host's server listens on every interface, where a join from the host's own PC or the LAN
+    names the public address the service saw. Host starts it with `--lan`
+    (`auth.ticket_ip_check = false`), so loopback and private peers join; a public peer's ticket
+    must still match.
+  - Older accounts, their characters and their password and recovery hashes stay in the store
+    untouched; the server no longer reads the hashes.
 
 ## Approvals
 
@@ -201,8 +220,9 @@ The game builds nothing a wallet signs. Phase 1 signs a message only; real trans
 ## Switches
 
 The service and site switches are off by default. The launcher has none: since 1.0.7 it has no
-username and password form, recovery code or password reset for the OpenHL account, and
-`OPENHL_BROWSER_LOGIN` is gone.
+username and password form, recovery code or password reset for the OpenHL account, after 1.0.7
+none for a server's own accounts either, and `OPENHL_BROWSER_LOGIN` and `OPENHL_RECOVERY_COPY`
+are gone.
 
 | Where | Switch | Off | On |
 |---|---|---|---|
@@ -239,8 +259,7 @@ In order. Each step can be undone by turning its switch back.
    7. A password account made for the test: **Password account**, then a wallet; **Password
       account** again with the old password now answers "signs in with its wallet".
 5. **Launcher:** **Sign in** opens the page, which brings the launcher forward, signed in; join
-   an official realm (it must run `--auth openhl`: with `--auth accounts` Play asks for that
-   realm's own username and password). The realm's log shows the OpenHL sign-in; a `player.wallet` plugin or `auth::wallet::of_account` sees the address.
+   an official realm (it must run `--auth openhl`). The realm's log shows the OpenHL sign-in; a `player.wallet` plugin or `auth::wallet::of_account` sees the address.
 6. **Release** a launcher that signs in through the browser (1.0.4; the only way since 1.0.7)
    together with a server that reads the claim.
 7. `OPENHL_PASSWORDS=no_new` once that launcher is the released one; `migrate` once older
@@ -267,7 +286,7 @@ In order. Each step can be undone by turning its switch back.
 | Area | Files |
 |---|---|
 | Site | `site/build.mjs` (pages, bundle, CSP, switch), `site/cdp/entry.js`, `site/src/account.js`, `login-flow.js`, `wallet.js`, `session.js`, `src/mock/cdp.js`, `site/serve.mjs` (mock routes), `site/login.test.mjs` |
-| Launcher | `crates/client/src/net/openhl.rs` (`begin`, `finish`, `DeviceRequest`, approvals), `launcher/link.rs` (`auth`, `done`), `launcher/ui.rs`, `launcher/menu.rs` |
+| Launcher | `crates/client/src/net/openhl.rs` (`begin`, `finish`, `DeviceRequest`, approvals), `net/account.rs` (`sign_in`), `launcher/link.rs` (`auth`, `done`), `launcher/ui.rs`, `launcher/menu.rs` |
 | Game server | `crates/server/src/auth/ticket.rs` (`wallet`), `auth/wallet.rs`, `auth/http.rs`, `store/openhl.rs` (migration 23), `plugins/ctx.rs` (`openhl:wallet`), `crates/plugin-host/src/manifest.rs` (`player.wallet`) |
 | Service | not in this repository: wallet identities on the account, the routes above, cookie sessions, signature recovery, the device flow, approvals, the ticket's claim, a `wallets` table |
 

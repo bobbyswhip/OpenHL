@@ -1017,8 +1017,6 @@ pub(super) fn profile(commands: &mut Commands, panel: Entity, st: &LauncherState
     if st.account.is_some() {
         button(commands, r, theme, "Account settings", Act::SettingsTab(SettingsTab::Account), false, s);
         button(commands, r, theme, "Log out", Act::Logout, false, s);
-    } else {
-        button(commands, r, theme, "Sign in with an account", Act::SignInAccount, false, s);
     }
 }
 
@@ -1177,28 +1175,13 @@ pub(super) fn settings(commands: &mut Commands, panel: Entity, st: &LauncherStat
             Some(a) => {
                 setting_row(commands, body, theme, "Account", a.session.account(), rw, s);
                 setting_row(commands, body, theme, "Server", a.session.server.clone(), rw, s);
-                // (A server's own account has a password; an OpenHL sign-in has none.)
-                let own = !a.session.openhl();
-                if own {
-                    commands.spawn((theme.text("CHANGE PASSWORD", 14.0 * s, theme.gold, FontRole::Header), ChildOf(body)));
-                    let old = "*".repeat(st.old_password.chars().count());
-                    input(commands, body, theme, &old, "current password", Act::FocusOldPassword, st.focus == Focus::OldPassword, rw.min(460.0 * s), s);
-                    let new = "*".repeat(st.new_password.chars().count());
-                    input(commands, body, theme, &new, "new password (8+ characters)", Act::FocusNewPassword, st.focus == Focus::NewPassword, rw.min(460.0 * s), s);
-                }
                 let r = rowbox(commands, body, 6.0 * s);
-                if own {
-                    button(commands, r, theme, if st.job.is_some() { "Please wait..." } else { "Change password" }, Act::ChangePassword, false, s);
-                }
                 button(commands, r, theme, if st.v3 { "Sign out" } else { "Log out" }, Act::Logout, false, s);
             }
             None if st.v3 => {
                 button(commands, body, theme, "Sign in", Act::SignInAccount, false, s);
             }
-            None => {
-                text(commands, body, theme, "You're playing without an account. Accounts keep your characters, inventory and progress on a server, so you can play from any PC.", 14.0 * s, theme.text);
-                button(commands, body, theme, "Sign in with an account", Act::SignInAccount, false, s);
-            }
+            None => {}
         },
     }
     if st.settings_tab == SettingsTab::Account {
@@ -1315,22 +1298,10 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
             commands.entity(r).insert(Node { margin: UiRect::top(px(8.0 * s)), ..default() });
             small(commands, r, theme, "Reset all keys", Act::Shell(ShellOp::ResetKeys), s);
         }
-        // One account area: a server's own account while signed in to one, else the OpenHL account.
-        SettingsTab::Account => match (st.account.as_ref().filter(|a| !a.session.openhl()), crate::net::openhl::current()) {
-            (Some(a), _) => {
-                vrow(commands, body, theme, "Account", a.session.account(), None, rw, s);
-                commands.spawn((theme.text("CHANGE PASSWORD", 14.0 * s, theme.gold, FontRole::Header), Node { margin: UiRect::top(px(12.0 * s)), ..default() }, ChildOf(body)));
-                let old = "*".repeat(st.old_password.chars().count());
-                super::menu::field(commands, body, theme, &old, "Current password", Act::FocusOldPassword, st.focus == Focus::OldPassword, rw.min(400.0 * s), s);
-                let new = "*".repeat(st.new_password.chars().count());
-                super::menu::field(commands, body, theme, &new, "New password", Act::FocusNewPassword, st.focus == Focus::NewPassword, rw.min(400.0 * s), s);
-                let r = rowbox(commands, body, 8.0 * s);
-                commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), column_gap: px(8.0 * s), ..default() });
-                button(commands, r, theme, if st.job.is_some() { "Please wait…" } else { "Change password" }, Act::ChangePassword, false, s);
-                button(commands, r, theme, "Sign out", Act::Logout, false, s);
-            }
-            (None, Some(c)) => openhl_account(commands, body, theme, &c.username(), rw, s),
-            (None, None) => {
+        // The OpenHL account: the only account there is.
+        SettingsTab::Account => match crate::net::openhl::current() {
+            Some(c) => openhl_account(commands, body, theme, &c.username(), rw, s),
+            None => {
                 button(commands, body, theme, "Sign in", Act::SignInAccount, false, s);
             }
         },

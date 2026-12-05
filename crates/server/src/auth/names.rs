@@ -13,9 +13,8 @@
 //! `server`: Observer; `system`) only as the whole name or one of its words (`Staff_1`, `the_owner`,
 //! `ServerBot`, `Server Bot`).
 //!
-//! The one exception: the account named `admin` (and its characters named `admin`) — it is created
-//! once, from the server console (`/admin claim`), and can't be registered over HTTP. Admin rights
-//! still come from `server.toml [permissions] admins` (default `["admin"]`).
+//! The one exception: the account named `admin` (and its characters named `admin`), which older servers
+//! made from their console. Admin rights come from `server.toml [permissions] admins` (default `["admin"]`).
 //! `OPENHL_RESERVED_NAMES=0`: no reserved names (rc75).
 
 use std::collections::HashSet;

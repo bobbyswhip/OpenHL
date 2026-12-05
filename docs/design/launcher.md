@@ -19,7 +19,7 @@ player's flow:
 | Who | Clicks | What they see |
 |---|---|---|
 | Returning player | **1**: launch, PLAY | main menu; PLAY wakes, signs in and joins Hogwarts behind one line ("Waking Hogwarts… 2:14", "Connecting to Hogwarts…") with Cancel |
-| First run | **3**: Create account, Done (the recovery code), PLAY | the OpenHL account screen (username + password, optional email, one primary button); the realm is woken if it sleeps and signed in to with a join ticket; a quick default character is made (the account's name, the catalog's quick preset) so PLAY works at once; Character customises it later |
+| First run | **2**: Sign in (finished in the browser), PLAY | the account screen (one Sign in button); the realm is woken if it sleeps and signed in to with a join ticket; a quick default character is made (the account's name, the catalog's quick preset) so PLAY works at once; Character customises it later |
 | First run on a PC with local characters | 4–5 | as above, then Character offers them once ("Bring Ada from this PC?") |
 
 ### Screens
@@ -39,34 +39,25 @@ player's flow:
 
 - **Main** (`menu::main_menu`): HL's own menu buttons (`menu_button`, one width, `spawn_sized`),
   floating on the backdrop (no panel). Nothing else: no news, balance, profile chip or tabs.
-- **Account** (`menu::account`): one screen, two kinds of account. The **OpenHL account**
-  (`net::openhl`; first run, Settings' Sign in, any `auth: openhl` server): title Create account /
-  Sign in / Reset password, Username, Password (+ Email (optional) when creating), one primary
-  button, the switch (Sign in <-> Create account), Forgot password (Username, Code: the recovery
-  code or one emailed by Send code, New password). A new account's recovery code shows once in a
-  modal ("Save this code", Copy, Done) before going on. **Claim <name> on <address>**: one
-  Password field, when an OpenHL server holds an unclaimed local account of the player's OpenHL
-  name (its old password, once). A **server with its own accounts** (`auth: local`): "Sign in to
-  <server address>" (named by its address, its host-chosen name quoted under it, "community server
-  with its own accounts"), Username, Password, "Join without an account"; the OpenHL password is
-  never offered there. No server field. Enter moves Username -> Password (-> Email) -> submit.
+- **Account** (`menu::account`): Back, "Sign in", one button. The OpenHL account is the only
+  account: wallet and website, through the browser ([login.md](login.md)), for first run,
+  Settings' Sign in, a realm and a community server alike.
 - **Servers** (the v2 browser, `shell::play`): a header (title + Back), realms first, "This PC"
   last, the first realm selected until the player picks a row. Direct connect, Play offline and
   hosting live here only. A realm's Join runs PLAY on that realm; another server is signed in to
-  the way its `/v1/health` says (`net::account::sign_in`: a remembered session, else a join ticket
-  on an `auth: openhl` server, else its own account screen) and never signs the realm out. Host
-  starts `openhl-server --public --auth local` (works offline, no OpenHL account needed). List
-  publicly shows the service's refusal for a server with its own accounts (`local_accounts`).
+  with the OpenHL account (`net::account::sign_in`: a remembered session, else a join ticket) and
+  never signs the realm out. A server whose `/v1/health` says `auth: local` takes no OpenHL
+  sign-in: on this PC (a loopback address, `--auth dev` by default) Join plays under the
+  character's name; anywhere else it says "This server doesn't take OpenHL sign-in." Host starts `openhl-server --public --lan` (OpenHL
+  accounts). List publicly shows the service's refusal for a server without OpenHL sign-in
+  (`local_accounts`).
 - **Character** (HL's character select, `hl_screens::character`): header + Back; New, Customize
   (the creator), Rename, Delete. Opening it before signing in signs in first (one press).
 - **Settings** (`shell::settings_v3`): header + Back; Graphics, Audio, Voice, Keys, Account. Each
   row's value is its control (click to cycle / toggle / set a key; volumes keep − / +). Quality
   cycles Auto (the detector's recommendation) -> Very Low .. Ultra; texture memory follows the
-  quality (`OPENHL_SETTINGS_ADVANCED=1` shows it). Account: one account area. While signed in to a
-  server with its own accounts: that account (change password, Sign out). Otherwise the OpenHL
-  account: its name, Email (Add email, then the emailed Code and Verify), Current password, New
-  password; Change password, Add email, Sign out, Delete account (the current password, pressed
-  twice). Signed out: Sign in.
+  quality (`OPENHL_SETTINGS_ADVANCED=1` shows it). Account: the OpenHL account's name, its page on
+  openhl.app, Sign out. Signed out: Sign in.
 - **Buttons and fields** (`menu::btn`, `menu::field`): v3's own, centred labels in HL's header
   face; PLAY and each screen's one primary action gold-filled and larger; secondary actions are
   text links; fields are dark wells with a neutral line (gold when focused) that always show their
@@ -94,9 +85,9 @@ directory, the wake and health; the launcher does the sign-in and the join.
    realm that doesn't answer yet is booting); the protocol is checked (newer: "This OpenHL is out
    of date." [Update OpenHL]; older: "<realm> is being updated. Try again soon."). Give-up 6 min.
 4. **Signing in** (`net::account::sign_in`): the account in memory, else the remembered session
-   (`session.json`), else on an `auth: openhl` realm a join ticket from the OpenHL account, else the
-   account screen (`NeedAccount`: the OpenHL account's, a claim, or the realm's own; submitting
-   resumes PLAY). Then a character: the last played, else this PC's are offered once (Character),
+   (`session.json`), else a join ticket from the OpenHL account, else the account screen
+   (`NeedAccount`; signing in resumes PLAY). A realm without OpenHL sign-in (`auth: local`) fails
+   with "This server doesn't take OpenHL sign-in." Then a character: the last played, else this PC's are offered once (Character),
    else the quick default.
 5. **Joining**: `Request::Play` (the v2 join: `net::arm`, the loading screen, HL's fade).
 
@@ -104,7 +95,7 @@ Failures are one sentence with one button (`Fail::line`, `Fail::action`): "Can't
 Check your connection." / "Every realm is full." / "<realm> can't start: <why>." / "<realm>
 didn't wake up." [Try again]; "<realm>'s certificate changed." [Trust it] (one click: pins the
 fingerprint shown and presses PLAY again; `OPENHL_TRUST_CONFIRM=1` = RC66's confirm popup; a realm whose
-HTTPS directory entry lists the same `cert` is re-pinned without asking); sign-in errors show on the account screen ("Invalid username or password.").
+HTTPS directory entry lists the same `cert` is re-pinned without asking); sign-in errors show on the account screen.
 
 **Remembered sign-ins** (`net::account::Sessions`, `<home>/session.json`, sealed with Windows DPAPI
 for the current user by `net::protect`; an older plain file is sealed on first load, one that can't
@@ -118,9 +109,8 @@ fresh ticket instead; signing out of OpenHL forgets these sessions.
 **OpenHL account and join tickets** (docs/design/accounts.md; `net::openhl`, `net::account`):
 
 - The account service is the realms URL (`OPENHL_REALMS_URL` / the `realms_url` setting / the
-  built-in `shared::account::SERVICE_URL`), over CA-verified HTTPS. Register, login, refresh,
-  logout, password, email, email/verify, recover/start, recover, delete and ticket are called as the
-  contract says. The sign-in token (a refresh token) is kept sealed in `<home>/openhl_account.json`
+  built-in `shared::account::SERVICE_URL`), over CA-verified HTTPS. The browser sign-in
+  ([login.md](login.md)), refresh, logout and ticket are called as the contract says. The sign-in token (a refresh token) is kept sealed in `<home>/openhl_account.json`
   (`net::protect`; `OPENHL_ACCOUNT_FILE` overrides the path), refreshed (rotated) once in the
   background at launch, and every use of it is serialised (a replaced token presented again ends the
   whole chain). `bad_token` / `revoked`: signed out at once, the account screen says why.
@@ -129,7 +119,8 @@ fresh ticket instead; signing out of OpenHL forgets these sessions.
   `POST /v1/ticket {"token", "server": <server_key>, "cert": <the fingerprint just seen>}`, then
   `POST /v1/session/ticket {"ticket"}` to the client pinned to exactly that certificate. `wrong_ip`,
   `ticket_used`, `ticket_expired`: one retry with a fresh ticket, then the server's one line (a VPN or
-  proxy). `claim_required`: the claim screen. `banned`: the server's sentence (the reason code and
+  proxy).
+  `banned`: the server's sentence (the reason code and
   the appeal address). The OpenHL token never goes to a game server; only tickets do.
 - Requests to the service prefer IPv4 (`shared::account::prefer_ipv4`), as the game connects over
   IPv4, so the ticket's `ip` is the address the server sees. The HTTP client can only prefer a family
@@ -148,7 +139,8 @@ PLAY always goes to the realm, and This PC / offline live only in Servers.
 
 - `--launcher-test sheet`: every screen and PLAY state set directly (no network), one shot each
   (`<stem>-NN-<name>.png`): account sign-in / waking / error, main, finding,
-  waking, connecting, each failure, the recovery code, Servers, Character, Settings, Account.
+  waking, connecting, each failure, Servers, a community server's sign-in, Character, Settings,
+  Account.
 - `--launcher-test live` with `OPENHL_NO_WAKE=1`: Sign in (finished in the browser), the real
   directory and join, shots on the way and in game.
 - `--launcher-test main` / `account`: one screen.
@@ -205,7 +197,7 @@ The realms service is also the community directory (docs/design/server-directory
   level, Galleons, time played, last seen) comes from the server's `GET /v1/me/summary` with a
   session this PC already has for it (the signed-in one, else the remembered one in
   `session.json`; `launcher/played.rs`); without one the block is simply absent: viewing never
-  asks for a password. One session job runs at a time (a remembered refresh token is never
+  asks to sign in. One session job runs at a time (a remembered refresh token is never
   restored twice at once; a Join waits for it).
 - **Report** is on the page only, and only once the summary shows 10 minutes of play (the
   directory's bar). Reason (Malware, Steals accounts, Shares game files, Abuse, Other), optional
@@ -444,9 +436,8 @@ with limits (`safe_png`). See [security.md](security.md).
 
 ### Screens kept as they were
 
-Sign-in (account and offline name), character select, the rename / delete / recovery popups and
-the Forget certificate / Remove server confirmations stay on HL's own front-end widgets
-(`hl_screens.rs`). The wide screens (server browser, friends, profile, settings, home) are built
+Character select, the rename / delete popups and the Forget certificate / Remove server
+confirmations stay on HL's own front-end widgets (`hl_screens.rs`); v2's name screen is themed. The wide screens (server browser, friends, profile, settings, home) are built
 from the theme (HL's fonts, panel and button art): HL's row widgets have no columns.
 
 ## HL UI theme (`ui_theme.rs`)

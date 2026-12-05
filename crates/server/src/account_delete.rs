@@ -349,7 +349,10 @@ mod tests {
         let b = r.create_account("victim", "h", 1).unwrap().unwrap();
         r.save_character(a.id, "Rook", &Appearance::default(), 1).unwrap().unwrap();
         r.create_session(a.id, &[8; 32], 1, 99).unwrap();
-        r.set_recovery_hash(a.id, "rh").unwrap();
+        {
+            use crate::store::db::DbExt;
+            r.db.execute("UPDATE accounts SET recovery_hash = 'rh' WHERE id = ?1", [a.id]).unwrap();
+        }
         let mut list = crate::moderation::List::default();
         list.apply(&crate::moderation::Op::Ban { account: a.id, ban: crate::moderation::Ban { who: "Rook".into(), why: "spam".into(), at: 1 } }, 1);
         list.apply(&crate::moderation::Op::Mute { account: a.id, until: 0 }, 1);
@@ -358,9 +361,9 @@ mod tests {
         r.set_world_state(crate::rp::WS_REPORTS, Some(&rep), 1).unwrap();
         let e = erase(&mut r, a.id, 5).unwrap().unwrap();
         assert!(e.kept_name);
-        let row = r.account_by_name("rogue").unwrap().expect("the name stays");
-        assert_eq!(row.pass_hash, "!");
-        assert!(r.recovery_hash(a.id).unwrap().is_none() && r.list_characters(a.id).unwrap().is_empty());
+        assert!(r.account_by_name("rogue").unwrap().is_some(), "the name stays");
+        assert_eq!(count(&mut r, "SELECT COUNT(*) FROM accounts WHERE id = ?1 AND pass_hash = '!' AND recovery_hash IS NULL", a.id), 1);
+        assert!(r.list_characters(a.id).unwrap().is_empty());
         assert!(r.create_account("rogue", "h2", 6).unwrap().is_err(), "the name can't be taken again");
         assert_eq!(count(&mut r, "SELECT COUNT(*) FROM sessions WHERE account_id = ?1", a.id), 0);
         let l = crate::moderation::List::parse(r.update_world_state(crate::moderation::KEY, &mut |_| None, 6).unwrap().as_deref());

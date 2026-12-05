@@ -6,8 +6,6 @@
 //!
 //! | method | path | auth | body -> answer |
 //! |---|---|---|---|
-//! | POST | /v1/register | - | `Credentials` -> `Tokens` |
-//! | POST | /v1/login | - | `Credentials` -> `Tokens` |
 //! | POST | /v1/refresh | - | `RefreshRequest` -> `Tokens` (rotates the refresh token) |
 //! | POST | /v1/logout | - | `RefreshRequest` -> `{}` |
 //! | GET | /v1/characters | Bearer | -> `CharacterList` |
@@ -22,14 +20,13 @@
 //! | GET | /v1/me/summary | Bearer | -> `PlaySummary` (the caller's own characters: house, year, level, gold, play time, last seen) |
 //! | POST | /v1/attest | Bearer | `{}` -> `Attest` (a one-time play proof, `auth::attest`) |
 //! | GET | /v1/attest/<code> | - | -> `AttestCheck` (`played`, `played_s`; the code is spent; 404 unknown or expired) |
-//! | POST | /v1/session/ticket | - | `TicketLogin` -> `Tokens` (`--auth openhl`: an OpenHL join ticket instead of a password) |
-//! | POST | /v1/session/claim | - | `ClaimRequest` -> `Tokens` (binds a local account to the ticket's OpenHL account, once) |
+//! | POST | /v1/session/ticket | - | `TicketLogin` -> `Tokens` (`--auth openhl`: the only sign-in) |
 //! | GET | /v1/pack | - | -> the content-pack manifest, byte for byte (404 without a pack; docs/design/content-packs.md) |
 //! | GET | /v1/pack/<sha256> | - | -> that pack file, streamed (`Range: bytes=N-` -> 206); its own connection and rate limits (`packs::Serve`) |
 //!
-//! With `--auth openhl`, `register`, `login`, `recover` and `password` answer 403 `central_accounts`. A
-//! session made from a ticket is bound to the address it was issued to: from any other its token and its
-//! refresh token answer 401 `session_ip_mismatch` (the launcher asks for a new ticket). Error bodies are
+//! A session made from a ticket is bound to the address it was issued to: from any other its token and its
+//! refresh token answer 401 `session_ip_mismatch` (the launcher asks for a new ticket). With `--auth dev`
+//! nothing signs in (`/v1/session/ticket` answers 403 `local_accounts`). Error bodies are
 //! `{"error": <sentence>, "code"?: <word>}` (`shared::account::ApiError`).
 
 use std::{
@@ -47,7 +44,7 @@ use bevy::log::{info, warn};
 use lightyear::netcode::ConnectToken;
 use serde::{Serialize, de::DeserializeOwned};
 use shared::{
-    account::{ApiError, CharacterEntry, ClaimRequest, DeleteCharacter, RenameCharacter, CharacterList, ConnectRequest, ConnectResponse, Credentials, ImportRequest, ImportResult, PasswordChange, RecoverRequest, RefreshRequest, TicketLogin, Tokens},
+    account::{ApiError, CharacterEntry, DeleteCharacter, RenameCharacter, CharacterList, ConnectRequest, ConnectResponse, ImportRequest, ImportResult, RefreshRequest, TicketLogin, Tokens},
     net::TokenBinding,
 };
 
@@ -77,11 +74,6 @@ fn err_code(status: u16, code: &str, msg: impl Into<String>) -> (u16, String) {
 /// `(code, sentence)` of an error message ([`err_code`]'s form, or a plain sentence with no code).
 fn split_code(msg: &str) -> (&str, &str) {
     msg.split_once(CODE_SEP).unwrap_or(("", msg))
-}
-
-/// The answer of every password endpoint on a server with OpenHL accounts.
-fn central_only() -> (u16, String) {
-    err_code(403, "central_accounts", "this server uses OpenHL accounts: sign in with your OpenHL account")
 }
 
 fn internal(e: impl std::fmt::Display) -> (u16, String) {
@@ -292,26 +284,17 @@ fn read_request(s: &mut impl Read, started: Instant, gate: impl FnOnce(&str) -> 
 fn route(ctx: &AuthContext, ip: IpAddr, local: Option<SocketAddr>, req: &Request) -> Reply {
     let path = req.path.split('?').next().unwrap_or_default();
     // RC64 cold start: until the netcode server listens, nothing looks ready and no connect token is issued.
-    if !ctx.status.is_ready() && matches!((req.method.as_str(), path), ("GET", "/v1/health") | ("POST", "/v1/login" | "/v1/connect")) {
+    if !ctx.status.is_ready() && matches!((req.method.as_str(), path), ("GET", "/v1/health") | ("POST", "/v1/connect")) {
         return Err(err(503, super::STILL_WAKING));
     }
     // Phase 6a: while the store can't reach its database nobody new comes in (play already under way goes on).
-    if ctx.store.down_for().is_some() && matches!((req.method.as_str(), path), ("GET", "/v1/health") | ("POST", "/v1/login" | "/v1/connect" | "/v1/register" | "/v1/refresh" | "/v1/session/ticket" | "/v1/session/claim")) {
+    if ctx.store.down_for().is_some() && matches!((req.method.as_str(), path), ("GET", "/v1/health") | ("POST", "/v1/connect" | "/v1/refresh" | "/v1/session/ticket")) {
         return Err(err(503, super::RECORDS_UNREACHABLE));
     }
-    // OpenHL accounts: no password ever reaches this server (a local account is claimed through a ticket).
-    if ctx.openhl.is_some() && req.method == "POST" && matches!(path, "/v1/register" | "/v1/login" | "/v1/password" | "/v1/recover") {
-        return Err(central_only());
-    }
     match (req.method.as_str(), path) {
-        ("POST", "/v1/register") => register(ctx, ip, parse(&req.body)?),
-        ("POST", "/v1/login") => login(ctx, ip, parse(&req.body)?),
         ("POST", "/v1/refresh") => refresh(ctx, ip, parse(&req.body)?),
         ("POST", "/v1/logout") => logout(ctx, parse(&req.body)?),
-        ("POST", "/v1/password") => change_password(ctx, ip, &authed(ctx, ip, req)?, parse(&req.body)?),
-        ("POST", "/v1/recover") => recover(ctx, ip, parse(&req.body)?),
         ("POST", "/v1/session/ticket") => ticket_login(ctx, ip, parse(&req.body)?),
-        ("POST", "/v1/session/claim") => claim(ctx, ip, parse(&req.body)?),
         ("GET", "/v1/characters") => characters(ctx, &authed(ctx, ip, req)?),
         ("POST", "/v1/characters") => save_character(ctx, &authed(ctx, ip, req)?, parse(&req.body)?),
         ("POST", "/v1/characters/delete") => delete_character(ctx, &authed(ctx, ip, req)?, parse(&req.body)?),
@@ -329,7 +312,7 @@ fn route(ctx: &AuthContext, ip: IpAddr, local: Option<SocketAddr>, req: &Request
         },
         ("GET", "/v1/health") => {
             let l = &ctx.status.listing;
-            let mut v = serde_json::json!({ "ok": true, "name": ctx.status.name.as_str(), "players": ctx.status.players.load(std::sync::atomic::Ordering::Relaxed), "capacity": ctx.status.capacity, "protocol": ctx.protocol_id, "version": format!("{} ({})", shared::version::VERSION, shared::version::build_stamp()), "description": l.description, "tags": l.tags, "rules": l.rules, "plugins": l.plugins, "banner": l.banner.is_some(), "auth": ctx.account_mode().word() });
+            let mut v = serde_json::json!({ "ok": true, "name": ctx.status.name.as_str(), "players": ctx.status.players.load(std::sync::atomic::Ordering::Relaxed), "capacity": ctx.status.capacity, "protocol": ctx.protocol_id, "version": format!("{} ({})", shared::version::VERSION, shared::version::build_stamp()), "description": l.description, "tags": l.tags, "rules": l.rules, "plugins": l.plugins, "banner": l.banner.is_some(), "auth": ctx.auth_mode().word() });
             if let Some(cc) = country(&crate::server_tuning::COUNTRY.get()) {
                 v["country"] = cc.into();
             }
@@ -351,22 +334,13 @@ fn route(ctx: &AuthContext, ip: IpAddr, local: Option<SocketAddr>, req: &Request
             Some(b) => json(&b),
             None => Err(err(404, "this server has no banner")),
         },
-        (_, "/v1/register" | "/v1/login" | "/v1/refresh" | "/v1/logout" | "/v1/password" | "/v1/recover" | "/v1/characters" | "/v1/characters/delete" | "/v1/characters/rename" | "/v1/import" | "/v1/connect" | "/v1/health" | "/v1/players" | "/v1/banner" | "/v1/me/summary" | "/v1/attest" | "/v1/session/ticket" | "/v1/session/claim") => Err(err(405, "method not allowed")),
+        (_, "/v1/refresh" | "/v1/logout" | "/v1/characters" | "/v1/characters/delete" | "/v1/characters/rename" | "/v1/import" | "/v1/connect" | "/v1/health" | "/v1/players" | "/v1/banner" | "/v1/me/summary" | "/v1/attest" | "/v1/session/ticket") => Err(err(405, "method not allowed")),
         _ => Err(err(404, "not found")),
     }
 }
 
-/// A username safe to log (attacker-supplied text never reaches the log raw).
-fn loggable(u: &str) -> &str {
-    if valid_username(u).is_ok() { u } else { "<invalid>" }
-}
-
-/// A new session (+ refresh token) for `acct`.
-fn issue(ctx: &AuthContext, acct: &AccountRow) -> Result<Tokens, (u16, String)> {
-    issue_bound(ctx, acct, None)
-}
-
-/// [`issue`], the session usable only from `bind` (a join-ticket sign-in).
+/// A new session (+ refresh token) for `acct`, usable only from `bind` (a join-ticket sign-in; `None`: a session
+/// from before sign-in was tickets only, refreshed as it was made).
 fn issue_bound(ctx: &AuthContext, acct: &AccountRow, bind: Option<String>) -> Result<Tokens, (u16, String)> {
     let (refresh, hash) = new_refresh().map_err(internal)?;
     let t = now();
@@ -381,155 +355,7 @@ fn issue_bound(ctx: &AuthContext, acct: &AccountRow, bind: Option<String>) -> Re
         .and_then(|r| r)
         .map_err(internal)?;
     let session = sign_session(&ctx.session_key, &Claims { v: 1, a: acct.id, u: acct.username.clone(), s: sid, e: t + SESSION_TTL });
-    Ok(Tokens { account: acct.username.clone(), session, session_expires_in: SESSION_TTL as u64, refresh, imported: acct.imported, recovery_code: None })
-}
-
-/// M11: a new recovery code for `account`, stored as its hash; the code itself is returned once.
-fn new_recovery(ctx: &AuthContext, account: i64) -> Result<String, (u16, String)> {
-    let code = new_recovery_code().map_err(internal)?;
-    let hash = hash_password(&normalize_recovery(&code)).map_err(internal)?;
-    ctx.store.auth_blocking(move |r| r.set_recovery_hash(account, &hash)).and_then(|r| r).map_err(internal)?;
-    Ok(code)
-}
-
-/// M11: a new password for `account`; every session is revoked (a thief's included).
-fn set_password_revoking(ctx: &AuthContext, account: i64, password: &str) -> Result<(), (u16, String)> {
-    let hash = hash_password(password).map_err(internal)?;
-    ctx.store
-        .auth_blocking(move |r| -> anyhow::Result<()> {
-            r.set_password(account, &hash)?;
-            r.revoke_all_sessions(account)
-        })
-        .and_then(|r| r)
-        .map_err(internal)
-}
-
-/// M11 `POST /v1/password`: the old password again (a stolen session alone can't change it),
-/// then the new one; all sessions end and the caller gets a fresh one.
-fn change_password(ctx: &AuthContext, ip: IpAddr, c: &Claims, req: PasswordChange) -> Reply {
-    let wait = ctx.limits.login_wait(&c.u, ip);
-    if wait > 0 {
-        return Err(err(429, format!("too many failed attempts; try again in {wait} s")));
-    }
-    valid_password(&req.new_password).map_err(|e| err(400, e))?;
-    let id = c.a;
-    let acct = ctx.store.auth_blocking(move |r| r.account_by_id(id)).and_then(|r| r).map_err(internal)?.ok_or_else(|| err(401, "log in first"))?;
-    if acct.dev || !verify_password(&req.old_password, &acct.pass_hash) {
-        ctx.limits.login_failed(&c.u, ip);
-        warn!("auth: failed password change for \"{}\" from {ip}", acct.username);
-        return Err(err(401, "the current password is wrong"));
-    }
-    ctx.limits.login_ok(&c.u);
-    set_password_revoking(ctx, acct.id, &req.new_password)?;
-    info!("auth: \"{}\" changed their password from {ip} (all sessions ended)", acct.username);
-    json(&issue(ctx, &acct)?)
-}
-
-/// M11 `POST /v1/recover`: username + recovery code + new password. Rate-limited like a login,
-/// and as slow for an unknown name or an account without a code. A success ends every session,
-/// replaces the code (the answer carries the new one) and logs in.
-fn recover(ctx: &AuthContext, ip: IpAddr, req: RecoverRequest) -> Reply {
-    let username = req.username.trim().to_owned();
-    let wait = ctx.limits.login_wait(&username, ip);
-    if wait > 0 {
-        return Err(err(429, format!("too many failed attempts; try again in {wait} s")));
-    }
-    valid_password(&req.new_password).map_err(|e| err(400, e))?;
-    let acct = if valid_username(&username).is_ok() {
-        let u = username.clone();
-        ctx.store.auth_blocking(move |r| r.account_by_name(&u)).and_then(|r| r).map_err(internal)?
-    } else {
-        None
-    };
-    let stored = match &acct {
-        Some(a) if !a.dev => {
-            let id = a.id;
-            ctx.store.auth_blocking(move |r| r.recovery_hash(id)).and_then(|r| r).map_err(internal)?
-        }
-        _ => None,
-    };
-    let code = normalize_recovery(&req.recovery_code);
-    let ok = match &stored {
-        Some(h) => verify_password(&code, h),
-        None => {
-            let _ = verify_password(&code, dummy_hash());
-            false
-        }
-    };
-    match acct {
-        Some(a) if ok => {
-            ctx.limits.login_ok(&username);
-            set_password_revoking(ctx, a.id, &req.new_password)?;
-            let fresh = new_recovery(ctx, a.id)?;
-            info!("auth: \"{}\" recovered their account from {ip} (all sessions ended, new recovery code)", a.username);
-            json(&Tokens { recovery_code: Some(fresh), ..issue(ctx, &a)? })
-        }
-        _ => {
-            ctx.limits.login_failed(&username, ip);
-            warn!("auth: failed recovery for \"{}\" from {ip}", loggable(&username));
-            Err(err(401, "invalid username or recovery code"))
-        }
-    }
-}
-
-fn register(ctx: &AuthContext, ip: IpAddr, c: Credentials) -> Reply {
-    let username = c.username.trim().to_owned();
-    valid_username(&username).map_err(|e| err(400, e))?;
-    // rc76 (A13): staff names are reserved; the `admin` account is made only from the console (`/admin claim`).
-    if let Some(why) = super::names::reserved(&username, None) {
-        return Err(err(409, why));
-    }
-    valid_password(&c.password).map_err(|e| err(400, e))?;
-    let wait = ctx.limits.register_wait(ip);
-    if wait > 0 {
-        return Err(err(429, format!("too many new accounts from this address; try again in {wait} s")));
-    }
-    let hash = hash_password(&c.password).map_err(internal)?;
-    let u = username.clone();
-    let created = ctx.store.auth_blocking(move |r| r.create_account(&u, &hash, now())).and_then(|r| r).map_err(internal)?;
-    ctx.limits.registered(ip);
-    match created {
-        Ok(acct) => {
-            info!("auth: registered account \"{username}\" from {ip}");
-            let code = new_recovery(ctx, acct.id)?;
-            json(&Tokens { recovery_code: Some(code), ..issue(ctx, &acct)? })
-        }
-        Err(msg) => Err(err(409, msg)),
-    }
-}
-
-fn login(ctx: &AuthContext, ip: IpAddr, c: Credentials) -> Reply {
-    let username = c.username.trim().to_owned();
-    let wait = ctx.limits.login_wait(&username, ip);
-    if wait > 0 {
-        return Err(err(429, format!("too many failed logins; try again in {wait} s")));
-    }
-    let acct = if valid_username(&username).is_ok() {
-        let u = username.clone();
-        ctx.store.auth_blocking(move |r| r.account_by_name(&u)).and_then(|r| r).map_err(internal)?
-    } else {
-        None
-    };
-    let ok = match &acct {
-        Some(a) if !a.dev => verify_password(&c.password, &a.pass_hash),
-        _ => {
-            // Same work as a real check: an unknown name must not answer faster.
-            let _ = verify_password(&c.password, dummy_hash());
-            false
-        }
-    };
-    match acct {
-        Some(a) if ok => {
-            ctx.limits.login_ok(&username);
-            info!("auth: login \"{}\" from {ip}", a.username);
-            json(&issue(ctx, &a)?)
-        }
-        _ => {
-            ctx.limits.login_failed(&username, ip);
-            warn!("auth: failed login for \"{}\" from {ip}", loggable(&username));
-            Err(err(401, "invalid username or password"))
-        }
-    }
+    Ok(Tokens { account: acct.username.clone(), session, session_expires_in: SESSION_TTL as u64, refresh, imported: acct.imported })
 }
 
 fn refresh(ctx: &AuthContext, ip: IpAddr, r: RefreshRequest) -> Reply {
@@ -547,6 +373,7 @@ fn refresh(ctx: &AuthContext, ip: IpAddr, r: RefreshRequest) -> Reply {
         Invalid,
     }
     let here = bind_key(ip);
+    let tickets_only = ctx.openhl.is_some();
     let outcome = ctx
         .store
         .auth_blocking(move |repo| -> anyhow::Result<Outcome> {
@@ -556,6 +383,10 @@ fn refresh(ctx: &AuthContext, ip: IpAddr, r: RefreshRequest) -> Reply {
                 return Ok(Outcome::Reused(s.account_id));
             }
             if s.expires <= t {
+                return Ok(Outcome::Invalid);
+            }
+            // An OpenHL server keeps only ticket sessions: one from an old password sign-in has no address and ends here.
+            if tickets_only && s.bind_ip.is_none() {
                 return Ok(Outcome::Invalid);
             }
             // A ticket session is refreshed only from its own address (nothing is rotated otherwise).
@@ -628,7 +459,7 @@ fn authed_session(ctx: &AuthContext, ip: IpAddr, req: &Request) -> Result<(Claim
 
 /// Checks a join ticket on this connection (`ticket::Verifier::verify`), its standing and the allow list.
 fn checked_ticket(ctx: &AuthContext, ip: IpAddr, raw: &str) -> Result<super::ticket::Ticket, (u16, String)> {
-    let Some(central) = ctx.openhl.as_ref() else { return Err(err_code(403, "local_accounts", "this server uses its own accounts, not OpenHL accounts")) };
+    let Some(central) = ctx.openhl.as_ref() else { return Err(err_code(403, "local_accounts", "this server doesn't take OpenHL sign-in")) };
     let want = super::ticket::Expect { aud: &central.aud, peer: ip, lan_ok: central.lan_bind || !tuning::TICKET_IP_CHECK.get() };
     let t = central.verifier.verify(raw, now(), &want).map_err(|r| {
         warn!("auth: refused a join ticket from {ip}: {}", r.code());
@@ -666,17 +497,23 @@ fn note_standing(ctx: &AuthContext, acct: &AccountRow, t: &super::ticket::Ticket
 }
 
 /// `POST /v1/session/ticket`: the account bound to the ticket's OpenHL account, created on first use under
-/// its OpenHL name. An unclaimed local account of that name blocks the creation (409 `claim_required`).
+/// its OpenHL name. An account of that name left from when servers kept their own accounts is set aside
+/// (renamed, nothing deleted): the OpenHL account owns the name.
 fn ticket_login(ctx: &AuthContext, ip: IpAddr, req: TicketLogin) -> Reply {
     let t = checked_ticket(ctx, ip, &req.ticket)?;
     let (sub, name) = (t.sub.clone(), t.name.clone());
     let (by_sub, by_name) = ctx.store.auth_blocking(move |r| -> anyhow::Result<_> { Ok((r.account_by_sub(&sub)?, r.account_by_name(&name)?)) }).and_then(|r| r).map_err(internal)?;
+    let by_name = match by_name {
+        Some(old) if by_sub.is_none() && old.sub.is_none() && !old.dev => {
+            let id = old.id;
+            ctx.store.auth_blocking(move |r| r.set_aside_account(id)).and_then(|r| r).map_err(internal)?;
+            info!("auth: OpenHL \"{}\" from {ip}: the older account of that name is set aside", t.name);
+            None
+        }
+        other => other,
+    };
     let acct = match (by_sub, by_name) {
         (Some(a), _) => a,
-        (None, Some(local)) if local.sub.is_none() && !local.dev => {
-            info!("auth: OpenHL \"{}\" from {ip}: a local account of that name is unclaimed", t.name);
-            return Err(err_code(409, "claim_required", format!("an account named {} already exists on this server: enter its password once to claim it", t.name)));
-        }
         (None, Some(_)) => return Err(err_code(409, "name_taken", format!("the name {} is taken on this server", t.name))),
         (None, None) => {
             if let Some(why) = super::names::reserved(&t.name, None) {
@@ -694,57 +531,6 @@ fn ticket_login(ctx: &AuthContext, ip: IpAddr, req: TicketLogin) -> Reply {
     };
     note_standing(ctx, &acct, &t);
     info!("auth: OpenHL sign-in \"{}\" from {ip}", acct.username);
-    json(&issue_bound(ctx, &acct, Some(bind_key(ip)))?)
-}
-
-/// `POST /v1/session/claim`: binds this server's local account `username` to the ticket's OpenHL account after
-/// checking its password once (rate-limited like a login, as slow for an unknown name). Its password and
-/// recovery code are cleared (password sign-in ends for it), its sessions end, and it takes the OpenHL name
-/// when that is free.
-fn claim(ctx: &AuthContext, ip: IpAddr, req: ClaimRequest) -> Reply {
-    let username = req.username.trim().to_owned();
-    let wait = ctx.limits.login_wait(&username, ip);
-    if wait > 0 {
-        return Err(err(429, format!("too many failed attempts; try again in {wait} s")));
-    }
-    let t = checked_ticket(ctx, ip, &req.ticket)?;
-    let acct = if valid_username(&username).is_ok() {
-        let u = username.clone();
-        ctx.store.auth_blocking(move |r| r.account_by_name(&u)).and_then(|r| r).map_err(internal)?
-    } else {
-        None
-    };
-    let ok = match &acct {
-        Some(a) if !a.dev && a.sub.is_none() => verify_password(&req.password, &a.pass_hash),
-        _ => {
-            let _ = verify_password(&req.password, dummy_hash());
-            false
-        }
-    };
-    let Some(a) = acct.filter(|_| ok) else {
-        ctx.limits.login_failed(&username, ip);
-        warn!("auth: failed claim of \"{}\" from {ip}", loggable(&username));
-        return Err(err_code(401, "claim_failed", "wrong username or password"));
-    };
-    ctx.limits.login_ok(&username);
-    let (id, sub, name) = (a.id, t.sub.clone(), t.name.clone());
-    let linked = ctx
-        .store
-        .auth_blocking(move |r| -> anyhow::Result<Result<Option<AccountRow>, String>> {
-            Ok(match r.link_account(id, &sub, Some(&name))? {
-                Ok(()) => Ok(r.account_by_id(id)?),
-                Err(why) => Err(why),
-            })
-        })
-        .and_then(|r| r)
-        .map_err(internal)?;
-    let acct = match linked {
-        Ok(Some(acct)) => acct,
-        Ok(None) => return Err(err(404, "no such account")),
-        Err(why) => return Err(err_code(409, "already_linked", why)),
-    };
-    note_standing(ctx, &acct, &t);
-    info!("auth: \"{}\" was claimed by an OpenHL account from {ip} (password sign-in ended for it)", acct.username);
     json(&issue_bound(ctx, &acct, Some(bind_key(ip)))?)
 }
 
@@ -775,6 +561,11 @@ fn delete_character(ctx: &AuthContext, c: &Claims, req: DeleteCharacter) -> Repl
     }
     info!("auth: account \"{}\" deleted character \"{name}\"", c.u);
     json(&serde_json::json!({}))
+}
+
+/// A character name safe to log (attacker-supplied text never reaches the log raw).
+fn loggable(name: &str) -> &str {
+    if shared::account::valid_character_name(name).is_ok() { name } else { "<invalid>" }
 }
 
 /// M11: `POST /v1/characters/rename`. 404 for a character the account doesn't own, 409 for a

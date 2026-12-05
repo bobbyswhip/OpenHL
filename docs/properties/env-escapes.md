@@ -1986,8 +1986,8 @@ and joins the official realm (`launcher/flow.rs`, docs/design/launcher.md "Launc
 
 | Variable / property | Side | Default | What the old value restores | Where |
 |---|---|---|---|---|
-| `OPENHL_LAUNCHER_V2` | client | unset (v3) | `1`: the v2 shell (Home / Play / Characters / Friends / Profile / Settings tabs, sign-in with a server field, Home's Continue / Play offline), exactly RC65's. | `client/launcher/mod.rs` `v3`; every v3 branch reads `LauncherState::v3` |
-| `OPENHL_REMEMBER_SESSION` | client | on | `0`: sign-ins are not kept (no `session.json` written or read); every launch asks for the password, as before RC66. | `client/net/account.rs` `remember_enabled`, `Sessions`, `AccountSession::{remember, restore}` |
+| `OPENHL_LAUNCHER_V2` | client | unset (v3) | `1`: the v2 shell (Home / Play / Characters / Friends / Profile / Settings tabs, Home's Continue / Play offline), RC65's except sign-in: after 1.0.7 its name screen takes only a display name and it joins without an account (no server account form). | `client/launcher/mod.rs` `v3`; every v3 branch reads `LauncherState::v3` |
+| `OPENHL_REMEMBER_SESSION` | client | on | `0`: sign-ins are not kept (no `session.json` or `openhl_account.json` written or read); every launch asks to sign in again. | `client/net/account.rs` `remember_enabled`, `Sessions`, `AccountSession::{remember, restore}` |
 | `OPENHL_SESSION_FILE` | client | `<OpenHL home>/session.json` | (path override, tests) where remembered sign-ins live: one refresh token per server, re-saved on every rotation, removed on Sign out or when the server refuses it. Never a password. | `client/net/account.rs` `sessions_path` |
 | `OPENHL_NO_WAKE` | client | unset | `1`: PLAY never wakes a sleeping realm (it stops with "<realm> is asleep."): test runs against the live directory. | `client/launcher/flow.rs` `PlayFlow::no_wake` |
 | `OPENHL_UPDATE_URL` | client | the built-in `UPDATE_URL` (empty) | (not a switch) where "Update OpenHL" opens when a realm runs a newer protocol; empty: the button reads "Try again". | `client/launcher/flow.rs` `update_url` |
@@ -2266,8 +2266,8 @@ from the client, and a clearer first-run folder screen.
 |---|---|---|---|---|
 | `OPENHL_DIRECTORY_CERTS` | client | on | `0`: a realm is never trusted because the directory lists its certificate. On (now also in the server list's checks, not only on PLAY): when the realms directory came over verified HTTPS and a realm presents exactly the `cert` it lists, the pin is replaced silently and the row shows Online with players / capacity. Any other certificate still shows "certificate changed" + Trust it. Tests `a_vouched_realm_is_repinned_by_the_list_check`, `the_directory_vouches_only_for_its_own_certificate`. | `crates/client/src/launcher/servers.rs` (`check_one`, `vouches`) |
 | `OPENHL_SERVERS_REAL_ONLY` | client | on | `0`: rc69's list: every pinned server (`known_servers.json`) and every recent one in All. On: All lists the realms, the servers the player added or favourited, servers joined by address this session and This PC only while a server answers there; recent servers stay in Recent; loopback addresses are never listed (old local test servers). Nothing on disk is changed. Test `v3_lists_real_servers_only`. | `crates/client/src/launcher/servers.rs` (`load_listed`, `is_loopback`, `rows`) |
-| `OPENHL_SERVER_EXE` | client | unset | Path to the `openhl-server` that Servers > Host starts (default: next to `openhl.exe`, else `..\server\`). Host runs it with `--public --auth local --port 5000` (its own accounts: works offline, no OpenHL account) without a console window (log `<home>\logs\hosted-server.log`); the launcher shows the LAN address with Copy and Stop and "Internet: forward UDP and TCP 5000 to this PC"; quitting the launcher stops it (`/quit`, killed after 20 s). `openhl host [--port N] [--secs S]` does the same headless. | `crates/client/src/launcher/host.rs` |
-| `OPENHL_HOST_BIND` | client | unset | An IP: Host's server keeps its arguments (local accounts) but listens on that address only (`--bind`; tests on a shared PC, no firewall prompt). | `crates/client/src/launcher/host.rs` (`args`) |
+| `OPENHL_SERVER_EXE` | client | unset | Path to the `openhl-server` that Servers > Host starts (default: next to `openhl.exe`, else `..\server\`). Host runs it with `--public --port 5000` (OpenHL accounts; up to 1.0.7 `--auth local`) without a console window (log `<home>\logs\hosted-server.log`); the launcher shows the LAN address with Copy and Stop and "Internet: forward UDP and TCP 5000 to this PC"; quitting the launcher stops it (`/quit`, killed after 20 s). `openhl host [--port N] [--secs S]` does the same headless. | `crates/client/src/launcher/host.rs` |
+| `OPENHL_HOST_BIND` | client | unset | An IP: Host's server keeps its arguments but listens on that address only (`--bind`; tests on a shared PC, no firewall prompt). A loopback or private address also lets this PC and the LAN join with a ticket that names the public address. | `crates/client/src/launcher/host.rs` (`args`) |
 | `OPENHL_NAV_HEADER` | client | on | `0`: no top bar (rc69). On: every launcher screen but the loading screen and the game has a top bar: the OpenHL mark (main menu) and Play / Servers / Character / Settings, the current tab gold and underlined. Back on every sub-screen is a large button at the top left (Esc does the same; on the main menu Esc closes a PLAY failure). | `crates/client/src/launcher/menu.rs` (`nav_bar`, `header`), `ui.rs` (`to_main`, `escape_back`) |
 | `OPENHL_MENU_GI_MS` | client | 6 | `0`: the GI bake under the menus uses the tier's budget (30 ms on High) as in rc69, where it ran ~18 s of 60-110 ms menu frames after the world's initial set. A number: the bake's per-frame budget (ms) while the menus or the creator are up; the loading screen and the game keep the tier's. | `crates/client/src/launcher/frontend.rs` (`menu_budget`), `crates/client/src/render/gi.rs` (`GiMenuBudget`) |
 | `OPENHL_GI_ROW_WAVES` | client | on | `0`: a GI bake / refresh step bakes a whole slice of a volume (152 x 42 voxels x 48 rays), however long it takes. On: rows are baked in 16-voxel chunks and a step bakes one wave of chunks (one per compute thread), so the frame budget holds (a whole row took ~40 ms). | `crates/client/src/render/gi.rs` (`wave_rows`) |
@@ -2287,7 +2287,7 @@ no way out ("the door has me locked in").
 | `OPENHL_DOOR_AT_DOOR_S` | client | 2 | `0`: only the RC35 phase caps hold a door for its far side (45 s loading, 10 s settling / hidden, 60 s in all; a far side nobody requested restarts its clock), so a player could stand at a shut door for up to a minute. A number (s): a door the player stands at (within the gate's 4 m check) opens after that long whatever its far side is doing; the rooms behind it keep streaming (requested from 8 m). Padlocked (Alohomora / key) doors are untouched. Test `a_door_never_stays_shut_on_the_player`. | `crates/client/src/world/areas.rs` (`door_gate`, `DoorHold::at_door`) |
 | `OPENHL_CREATOR_BACKDROP` | client | on | `0`: the creator stage of rc66-rc83 (a dark 600 m disc out to the horizon and a grey pedestal under the world's sky: a black floor under a white sky band). On: an unlit dome and floor around the studio (night blue overhead, a lighter band at eye height, a pool of light under the feet), also behind the creator thumbnails. | `crates/client/src/appearance/creator.rs` (`spawn_backdrop`), `launcher/frontend.rs` (`enter_creator`), `appearance/thumbs.rs` |
 | `OPENHL_CREATOR_FIT` | client | on | `0`: rc83's creator layout: HL's nav-bar brackets drawn over the first and last of our ten tabs (HL's bar is laid out for six), icon grids a fixed 180 units tall (the quick presets' third row cut in half), hue-stepped purple / green tiles while a thumbnail is filmed, face tabs framed at 0.75 m (the head left the frame when the idle animation looked down). On: no brackets, grids show whole rows (all 15 presets; big grids four rows + scroll), a dim empty tile while filming, face tabs at 0.95 m. Test `grids_show_whole_rows`. | `crates/client/src/hlui/creator.rs` (`fit_on`, `spawn_frame`), `hlui/creator_grid.rs` (`fit_height`), `appearance/creator.rs` (`placeholder_color`), `launcher/frontend.rs` (`studio_camera`) |
-| `OPENHL_RECOVERY_COPY` | client | on | `0`: the recovery code popup has only Done. On: Copy puts the code on the clipboard (Windows `clip`, the code is never logged) and says Copied; UI text can't be selected. | `crates/client/src/launcher/ui.rs` (`Act::CopyRecoveryCode`), `menu.rs` (`modal`), `hl_screens.rs` (`recovery_popup`) |
+| `OPENHL_RECOVERY_COPY` | client | gone | Removed after 1.0.7 with the recovery code itself: the launcher has no password, recovery code or claim for any account (docs/design/login.md "Game servers"). | - |
 | `OPENHL_TEST_SHEET_ONLY` | client (tests) | unset | Comma list of `--launcher-test sheet` stops to shoot (the others are skipped). | `crates/client/src/launcher/frontend.rs` (`sheet_step`) |
 
 Not switches (bug fixes with no old behaviour worth keeping): the creator thumbnail rig stands 5.6 km from the studio
@@ -3512,6 +3512,9 @@ Server console (no variable): `/floo discover <name> <point|all>` makes a Floo f
 
 Design: docs/design/accounts.md (the contract), docs/design/launcher.md "OpenHL account and join tickets". `--auth` takes
 `openhl` (the default on a non-loopback `--bind` and with `--public`), `local` (`accounts` is its old name) or `dev`.
+After 1.0.7 the launcher signs in to `openhl` servers only (docs/design/login.md "Game servers"). Since 2026-12-05
+`--auth` takes `openhl` or `dev` only: `local` and `accounts` stop the server ("servers use OpenHL sign-in"), and the
+password, recovery and claim routes, `/resetpassword`, `/admin claim` and `openhl play --account` are gone.
 Store migration 22 adds `accounts.openhl_sub` (unique where set) and `sessions.bind_ip`. Plugins can't set `auth.*`.
 
 | Variable / property | Side | Default | Effect when changed | Code |
@@ -3547,3 +3550,23 @@ hair shed once a day. Dungeon caches roll trait recipes again (the Loom can weav
 |---|---|---|---|---|
 | `loom.outside_room` | server | `true` | `false`: the Loom only in the Room, closed while the Room is (no `/loom` line in `/help`, no trait recipes in caches). | `crates/server/src/economy/loom.rs` (`outside_room`, `place`, `reachable`); `crafts.rs` (`at_gladrags`, `work`) |
 | `loom.byproduct_mul` | server | `3` | `1`: HL's by-product counts per Loom level. | `crates/server/src/economy/loom.rs` (`byproduct_mul`, `upgrade_cost`) |
+
+## Composed shaders kept on disk (2026-12-05, client only, vendored bevy_shader, protocol unchanged, no property)
+
+Every launch, warm or not, composed each (shader, shader defs) variant again with naga_oil, one at a time under
+Bevy's one shader cache lock. Measured with the new `shader translate:` line (release, RTX 3070, launcher menus
+warming pipelines, `--launcher-test sheet`): 427 modules in the first 17 s, 11.1 s composing against 0.6 s in wgpu's
+`create_shader_module`, the lock held 11.8 s of those 17 s, and 56 s of pipeline tasks waiting for it (that wait is
+most of the "shader modules incl. cache lock" time on the `slow compile` lines). A composed naga module is now
+written to `<home>\cache\gpu\shaders\<key>.bin` (about 47 KiB each) and read back by the next launch; wgpu validates it
+and writes its SPIR-V as before. The key is a hash of the file format, the naga build, the device's shader
+capabilities, the shader and every shader it can import (source, import path, defs) and the defs, so an edited
+shader or another GPU feature set is another file. A missing, truncated or altered file, or one wgpu refuses, is
+composed as before and rewritten. Same 305 warm-up modules, one launch after the other: composing 4,685 ms to
+211 ms, lock held 4,990 ms to 573 ms, lock wait 27,952 ms to 1,961 ms. Tests: `cargo test -p bevy_shader`
+(`openhl_cache::tests`, `shader_cache::openhl_tests`).
+
+| Variable | Side | Default | Effect when changed | Code |
+|---|---|---|---|---|
+| `OPENHL_SHADER_CACHE` | client | on | `0`: every shader variant is composed at every launch, as before (nothing read or written). `OPENHL_PIPELINE_CACHE=0` turns it off too. | `vendor/bevy_shader/src/openhl_cache.rs` (`set_dir`), `vendor/bevy_shader/src/shader_cache.rs` (`openhl_key`, `get`) |
+| `OPENHL_SHADER_CACHE_MAX_MIB` | client | `256` | The folder's size limit: over it, the oldest files are deleted at start until it is under three quarters. `0`: no limit. | `vendor/bevy_shader/src/openhl_cache.rs` (`trim`) |

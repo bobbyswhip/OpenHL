@@ -103,9 +103,7 @@ pub struct Settings {
     pub online: bool,
     /// Last character played (pre-selected on the Character screen).
     pub last_character: Option<String>,
-    /// M8: the login screen shows the account form (else the dev / offline name form).
-    pub account_login: bool,
-    /// M8: last account username (never the password).
+    /// The OpenHL account's username, last signed in.
     pub account_user: Option<String>,
     /// F03/F04 (HL's in-game settings, `hlui::settings`): sound effects and dialogue buses (dB),
     /// HL's Subtitles and Mute All, vertical sync and a frame-rate cap (0 = uncapped).
@@ -144,7 +142,6 @@ impl Default for Settings {
             window_h: 720,
             online: false,
             last_character: None,
-            account_login: true,
             account_user: None,
             sfx_volume_db: -6.0,
             dialogue_volume_db: 0.0,

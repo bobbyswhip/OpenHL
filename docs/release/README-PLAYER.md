@@ -170,9 +170,7 @@ it and press **Forget certificate** (the sign-in screen offers the same button).
 shows the new certificate's fingerprint, which the host's server prints when it starts; after you
 confirm, your next log-in trusts the new certificate. **Remove server** takes a server off the list
 (add its address again to bring it back), including "This PC", the entry for a server you host on
-your own computer. A server you host from the launcher uses its own accounts, so it works without
-internet or an OpenHL account; so do servers whose host chose their own accounts, which show the
-server's address on their sign-in screen.
+your own computer. Every server signs you in with your OpenHL account.
 
 Servers anyone has listed show under **Community**, each with its flag and ping; tick **List
 publicly** when you add yours. Click a server for its page: your characters there, and **Report**

@@ -141,13 +141,13 @@ marked "OpenHL patch" (docs/design/render-performance.md): wgpu-core merges a bi
 render pass's usage scope once per pass; bevy_render's bindless slab limit is 8192. Each crate
 keeps its own license files (`LICENSE.MIT` / `LICENSE.APACHE`, `LICENSE-MIT` / `LICENSE-APACHE`).
 
-`vendor/bevy_camera`, `vendor/bevy_light`, `vendor/bevy_pbr`, `vendor/bevy_post_process` (Bevy 0.19.1),
+`vendor/bevy_camera`, `vendor/bevy_light`, `vendor/bevy_pbr`, `vendor/bevy_post_process`, `vendor/bevy_shader` (Bevy 0.19.1),
 `vendor/gpu-allocator` (0.28.0, MIT OR Apache-2.0) and `vendor/oozextract` (0.5.5, see Oodle above)
 are patched the same way. Each patch is described in the root `Cargo.toml` `[patch.crates-io]`
 section and marked "OpenHL patch" or "OpenHL:" in the source.
 
 **Our patches to every vendored Bevy / wgpu crate** (`vendor/bevy_camera`, `bevy_light`, `bevy_pbr`,
-`bevy_post_process`, `bevy_render`, `wgpu-core`) are licensed under the same terms as the crates
+`bevy_post_process`, `bevy_render`, `bevy_shader`, `wgpu-core`) are licensed under the same terms as the crates
 they patch, **MIT OR Apache-2.0**, so they can be upstreamed. They are not AGPL.
 
 ## Outfit font (SIL Open Font License 1.1)

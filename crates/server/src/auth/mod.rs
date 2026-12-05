@@ -1,10 +1,9 @@
 //! M8 accounts (docs/design/M8-persistence-accounts.md): the auth service inside the server
-//! process — `register` / `login` / `refresh` / `logout` / `characters` / `import` / `connect`
+//! process — `session/ticket` / `refresh` / `logout` / `characters` / `import` / `connect`
 //! over HTTPS ([`http`], [`tls`]), with:
 //!
-//! - **Passwords**: argon2id (RustCrypto `argon2`, OWASP's m=19 MiB, t=2, p=1 defaults), PHC
-//!   strings in the store; at most [`HASH_CONCURRENCY`] hashes run at once (CPU DoS guard); an
-//!   unknown username still pays one hash ([`dummy_hash`]) so timing doesn't reveal it.
+//! - **Sign-in**: an OpenHL join ticket only (`--auth openhl`, docs/design/login.md "Every server, one
+//!   sign-in"); no password reaches this server. `--auth dev` takes no sign-in at all.
 //! - **Session tokens**: `base64url(claims).base64url(HMAC-SHA256)`, [`SESSION_TTL`] (15 min),
 //!   HMAC key random per store (kept in its `meta` table), compared in constant time
 //!   (`hmac::Mac::verify_slice`). Every authenticated call also checks the session row isn't
@@ -15,13 +14,11 @@
 //! - **Connect tokens**: netcode's own (XChaCha20-Poly1305 under this process's random key),
 //!   binding account + character in the encrypted user data ([`shared::net::TokenBinding`]),
 //!   [`CONNECT_TOKEN_TTL`] s, single use ([`IssuedTokens`]).
-//! - **Rate limits**: per-IP token bucket on every request + per-username and per-IP failed-
-//!   login backoff ([`limit`]).
-//! - **Logs** name accounts and peers, never passwords, tokens or hashes.
-//! - **OpenHL accounts** (`--auth openhl`, docs/design/accounts.md): players sign in with a join ticket
-//!   ([`ticket`]) instead of a password; the password endpoints answer 403 `central_accounts`. A ticket's
-//!   account is bound to a local account by its `sub` (`store::openhl`); its session works only from the
-//!   address it was issued to, and so does the connect token that session gets ([`IssuedTokens`]).
+//! - **Rate limits**: per-IP token bucket on every request ([`limit`]).
+//! - **Logs** name accounts and peers, never tokens.
+//! - **OpenHL accounts** (docs/design/accounts.md): a join ticket ([`ticket`]) finds this server's account by
+//!   its `sub` (`store::openhl`), or makes one under its OpenHL name; its session works only from the address
+//!   it was issued to, and so does the connect token that session gets ([`IssuedTokens`]).
 
 // Play proofs for the OpenHL directory (`/v1/attest`).
 pub mod attest;
@@ -39,11 +36,10 @@ pub mod wallet;
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Condvar, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bevy::prelude::Resource;
 use hmac::{Hmac, Mac};
@@ -57,86 +53,6 @@ pub const SESSION_TTL: i64 = 15 * 60;
 pub const REFRESH_TTL: i64 = 30 * 86400;
 /// Netcode connect token lifetime (fetched right before connecting).
 pub const CONNECT_TOKEN_TTL: i32 = 60;
-/// Most argon2 hashes computed at once.
-pub const HASH_CONCURRENCY: usize = 4;
-
-// ---------------------------------------------------------------------------
-// Passwords
-// ---------------------------------------------------------------------------
-
-/// Username rules: 3..=24 ASCII letters/digits/`_`/`-`/`.` (no `:` — `dev:` names are reserved).
-pub fn valid_username(u: &str) -> Result<(), &'static str> {
-    if !(3..=24).contains(&u.len()) {
-        return Err("usernames are 3 to 24 characters");
-    }
-    if !u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
-        return Err("usernames may use letters, digits, _ - and .");
-    }
-    Ok(())
-}
-
-/// Password rules: 8..=128 characters (length is what matters; no composition rules).
-pub fn valid_password(p: &str) -> Result<(), &'static str> {
-    let n = p.chars().count();
-    if n < 8 {
-        return Err("passwords need at least 8 characters");
-    }
-    if n > 128 {
-        return Err("passwords are at most 128 characters");
-    }
-    Ok(())
-}
-
-struct HashGate {
-    busy: Mutex<usize>,
-    cv: Condvar,
-}
-
-static GATE: HashGate = HashGate { busy: Mutex::new(0), cv: Condvar::new() };
-
-/// Runs `f` while holding one of [`HASH_CONCURRENCY`] hashing slots.
-fn gated<T>(f: impl FnOnce() -> T) -> T {
-    {
-        let mut busy = GATE.busy.lock().unwrap_or_else(|e| e.into_inner());
-        while *busy >= HASH_CONCURRENCY {
-            busy = GATE.cv.wait(busy).unwrap_or_else(|e| e.into_inner());
-        }
-        *busy += 1;
-    }
-    let out = f();
-    *GATE.busy.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-    GATE.cv.notify_one();
-    out
-}
-
-/// argon2id PHC string for `password` (fresh random salt).
-pub fn hash_password(password: &str) -> anyhow::Result<String> {
-    let mut salt = [0u8; 16];
-    getrandom::fill(&mut salt).map_err(|e| anyhow::anyhow!("OS random: {e}"))?;
-    let salt = SaltString::encode_b64(&salt).map_err(|e| anyhow::anyhow!("salt: {e}"))?;
-    gated(|| Argon2::default().hash_password(password.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| anyhow::anyhow!("argon2: {e}")))
-}
-
-/// Constant-time (inside argon2) check of `password` against a stored PHC string; anything
-/// unparsable (a dev account's `!`) never matches.
-pub fn verify_password(password: &str, phc: &str) -> bool {
-    let Ok(parsed) = PasswordHash::new(phc) else {
-        // Still spend the time a real verify would.
-        let _ = gated(|| Argon2::default().verify_password(password.as_bytes(), &PasswordHash::new(dummy_hash()).expect("dummy hash parses")));
-        return false;
-    };
-    gated(|| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
-}
-
-/// A valid hash of a random password: what an unknown username is checked against.
-pub fn dummy_hash() -> &'static str {
-    static H: OnceLock<String> = OnceLock::new();
-    H.get_or_init(|| {
-        let mut pw = [0u8; 24];
-        let _ = getrandom::fill(&mut pw);
-        hash_password(&URL_SAFE_NO_PAD.encode(pw)).unwrap_or_default()
-    })
-}
 
 // ---------------------------------------------------------------------------
 // Session & refresh tokens
@@ -188,20 +104,6 @@ pub fn verify_session(key: &[u8], token: &str, now: i64) -> Option<Claims> {
     (c.v == 1 && c.e > now).then_some(c)
 }
 
-/// M11: a fresh recovery code, `xxxx-xxxx-xxxx-xxxx-xxxx` (80 random bits, hex). The store keeps
-/// only its argon2 hash ([`hash_password`] of [`normalize_recovery`]).
-pub fn new_recovery_code() -> anyhow::Result<String> {
-    let mut raw = [0u8; 10];
-    getrandom::fill(&mut raw).map_err(|e| anyhow::anyhow!("OS random: {e}"))?;
-    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    Ok(hex.as_bytes().chunks(4).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect::<Vec<_>>().join("-"))
-}
-
-/// A typed recovery code as hashed: hex digits only, lower case (dashes/spaces/case forgiven).
-pub fn normalize_recovery(code: &str) -> String {
-    code.chars().filter(char::is_ascii_hexdigit).map(|c| c.to_ascii_lowercase()).take(64).collect()
-}
-
 /// A fresh refresh token and the hash the store keeps.
 pub fn new_refresh() -> anyhow::Result<(String, [u8; 32])> {
     let mut raw = [0u8; 32];
@@ -245,13 +147,9 @@ impl IssuedTokens {
         m.insert(client_id, Issued { binding: b, until: now + Duration::from_secs(CONNECT_TOKEN_TTL as u64 + 30), ip: ip.map(ticket::canonical) });
     }
 
-    /// Consumes `client_id`'s issuance if it matches `b` (a replayed token fails here).
-    pub fn consume(&self, client_id: u64, b: &TokenBinding) -> bool {
-        self.consume_from(client_id, b, None)
-    }
-
-    /// [`Self::consume`], and a bound issuance also needs the join's UDP `peer` to be its address (a token
-    /// relayed to another machine fails here). The issuance is spent either way.
+    /// Consumes `client_id`'s issuance if it matches `b` (a replayed token fails here); a bound issuance also
+    /// needs the join's UDP `peer` to be its address (a token relayed to another machine fails here). The
+    /// issuance is spent either way.
     pub fn consume_from(&self, client_id: u64, b: &TokenBinding, peer: Option<IpAddr>) -> bool {
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
         match m.remove(&client_id) {
@@ -267,39 +165,30 @@ impl IssuedTokens {
 /// How the game server authenticates joins (`--auth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthMode {
-    /// All-zero netcode key; `Hello.name` is trusted (M3 behaviour; local development, bots).
+    /// All-zero netcode key; `Hello.name` is trusted (M3 behaviour; local development, bots). No sign-in.
     Dev,
-    /// Random netcode key; only connect tokens from `/connect` get in.
-    Accounts,
-}
-
-/// Whose accounts players sign in with over HTTPS (`--auth`; `/v1/health`'s `auth`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AccountMode {
-    /// OpenHL accounts: join tickets only, never a password (docs/design/accounts.md). Listable.
+    /// OpenHL accounts (docs/design/accounts.md): a join ticket over HTTPS, then a connect token under a random
+    /// netcode key. Listable.
     OpenHl,
-    /// The server's own accounts (username + password, kept in its store): LAN, offline, private.
-    Local,
 }
 
-impl AccountMode {
-    /// `/v1/health`'s word.
+impl AuthMode {
+    /// `/v1/health`'s word. A dev server says `local`, which the launcher reads as "no OpenHL sign-in".
     pub fn word(self) -> &'static str {
         match self {
-            AccountMode::OpenHl => "openhl",
-            AccountMode::Local => "local",
+            AuthMode::OpenHl => "openhl",
+            AuthMode::Dev => "local",
         }
     }
 }
 
-/// `--auth <value>`: `openhl` (OpenHL accounts), `local` (the server's own accounts; `accounts` is its
-/// old name), `dev` (any name joins; the server's own accounts still work over HTTPS).
-pub fn parse_auth(v: &str) -> Option<(AuthMode, AccountMode)> {
+/// `--auth <value>`: `openhl` or `dev`. The server's own accounts (`local`, once `accounts`) are gone.
+pub fn parse_auth(v: &str) -> Result<AuthMode, String> {
     match v {
-        "openhl" => Some((AuthMode::Accounts, AccountMode::OpenHl)),
-        "local" | "accounts" => Some((AuthMode::Accounts, AccountMode::Local)),
-        "dev" => Some((AuthMode::Dev, AccountMode::Local)),
-        _ => None,
+        "openhl" => Ok(AuthMode::OpenHl),
+        "dev" => Ok(AuthMode::Dev),
+        "local" | "accounts" => Err(format!("--auth {v}: servers use OpenHL sign-in: use --auth openhl, or dev on this PC only")),
+        _ => Err(format!("--auth {v}: openhl or dev")),
     }
 }
 
@@ -365,15 +254,15 @@ pub struct AuthContext {
     pub status: ServerStatus,
     /// Live play-proof codes (`/v1/attest`).
     pub attests: attest::Attests,
-    /// OpenHL accounts (`--auth openhl`); `None`: the server's own accounts.
+    /// OpenHL accounts (`--auth openhl`); `None`: `--auth dev` (no sign-in).
     pub openhl: Option<Arc<Central>>,
     /// The content pack served at `/v1/pack` (docs/design/content-packs.md §3.2); `None`: no pack.
     pub pack: Option<Arc<crate::packs::Serve>>,
 }
 
 impl AuthContext {
-    pub fn account_mode(&self) -> AccountMode {
-        if self.openhl.is_some() { AccountMode::OpenHl } else { AccountMode::Local }
+    pub fn auth_mode(&self) -> AuthMode {
+        if self.openhl.is_some() { AuthMode::OpenHl } else { AuthMode::Dev }
     }
 }
 
@@ -391,7 +280,7 @@ pub struct ServerStatus {
     /// The host's listing (`listing.json`: description, tags, rules, plugins, banner).
     pub listing: Arc<listing::Listing>,
     /// RC64 cold-start fix: the netcode UDP server is listening. Until then `/v1/health` answers 503
-    /// (`{"ok":false,"starting":true}`) and `/v1/login` / `/v1/connect` refuse with a retryable 503, so no
+    /// (`{"ok":false,"starting":true}`) and `/v1/connect` refuses with a retryable 503, so no
     /// connect token is issued that would expire before UDP answers. True unless the boot clears it
     /// ([`ServerStatus::starting`]; `OPENHL_HEALTH_WAITS_FOR_UDP=0`: never cleared, as before).
     pub ready: Arc<std::sync::atomic::AtomicBool>,
@@ -399,10 +288,10 @@ pub struct ServerStatus {
 
 /// The refusal while the world loads (body `{"ok":false,"starting":true,"error":...}`, status 503).
 pub const STILL_WAKING: &str = "the castle is still waking";
-/// Phase 6a: login, connect and health while the shared store's database is unreachable (503, retryable).
+/// Phase 6a: sign-in, connect and health while the shared store's database is unreachable (503, retryable).
 pub const RECORDS_UNREACHABLE: &str = "the realm can't reach its records right now; try again in a minute";
 
-/// `OPENHL_HEALTH_WAITS_FOR_UDP=0`: `/v1/health`, login and connect answer as soon as HTTPS is up (RC63).
+/// `OPENHL_HEALTH_WAITS_FOR_UDP=0`: `/v1/health` and connect answer as soon as HTTPS is up (RC63).
 pub fn waits_for_udp() -> bool {
     shared::social::env_on("OPENHL_HEALTH_WAITS_FOR_UDP")
 }
@@ -439,7 +328,7 @@ impl Default for ServerStatus {
     }
 }
 
-/// A random 32-byte netcode key (accounts mode).
+/// A random 32-byte netcode key (`--auth openhl`).
 pub fn random_netcode_key() -> anyhow::Result<[u8; 32]> {
     let mut k = [0u8; 32];
     getrandom::fill(&mut k).map_err(|e| anyhow::anyhow!("OS random: {e}"))?;

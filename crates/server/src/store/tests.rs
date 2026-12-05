@@ -162,9 +162,9 @@ fn accounts_and_sessions_on(mut r: TestRepo) {
     let sid2 = r.create_session(a.id, &[8u8; 32], 100, 200).unwrap();
     r.revoke_all_sessions(a.id).unwrap();
     assert!(r.session(sid2).unwrap().unwrap().revoked);
-    // Dev accounts live in their own namespace and never have a usable password.
+    // Dev accounts live in their own namespace.
     let d = r.dev_account("alice", 1).unwrap();
-    assert!(d.dev && d.username == "dev:alice" && d.pass_hash == "!");
+    assert!(d.dev && d.username == "dev:alice");
     assert_eq!(r.dev_account("alice", 2).unwrap().id, d.id);
 }
 

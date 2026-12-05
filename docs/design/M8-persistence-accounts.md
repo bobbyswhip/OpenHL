@@ -1,5 +1,11 @@
 # M8 — Persistence & accounts (design note, for approval)
 
+**Since 2026-12-05** (docs/design/login.md "Every server, one sign-in"): servers keep no logins of
+their own. An OpenHL join ticket is the only sign-in (`--auth openhl`; `--auth dev` takes none).
+Registration, password login, password change, recovery codes, the claim, argon2, the failed-login
+backoff, `/resetpassword`, `/admin claim` and `openhl play --account` are gone. Stored password and
+recovery hashes stay in the store, unread. The sections below are the original M8 note.
+
 **Done when:** you create an account in the launcher, log in from any PC, and your characters,
 inventory, gold, collectibles, Floo discoveries, position/world and progress are exactly as you
 left them; the server survives restarts with everything intact; a second player can't log in as
@@ -72,12 +78,12 @@ auth endpoints when we go beyond LAN (self-signed for dev).
   `world_state` (`obj:<id>`), legacy JSON imported once. Nightly `VACUUM INTO` backup at
   `--backup-hour` UTC into `<db dir>\backups`, newest `--backup-keep` kept; console
   `/save /backup /give /gold`.
-- `auth/` — HTTPS endpoints (`/v1/register|login|refresh|logout|characters|import|connect`) on
+- `auth/` — HTTPS endpoints (`/v1/session/ticket|refresh|logout|characters|import|connect`) on
   TCP, same port number as the game (`--auth-port`); TLS = `--tls-cert/--tls-key` or a self-signed
   P-256 cert kept in the store (fingerprint printed at startup).
-- `--auth dev|accounts` (default dev on a loopback bind, accounts otherwise). Dev keeps the
+- `--auth dev|openhl` (default dev on a loopback bind, openhl otherwise). Dev keeps the
   all-zero key and name joins (persisted per name as `dev:<name>`; bots and a name already online
-  play unpersisted). Accounts: random per-process netcode key; joins only with `/connect` tokens.
+  play unpersisted). OpenHL: random per-process netcode key; joins only with `/connect` tokens.
 
 **Protocol** `000e`: `ProgressSync` (server → owner on join). `TokenBinding` (account +
 character) rides in the connect token's encrypted user data.
@@ -89,9 +95,7 @@ Launcher: `Auth` trait with `AccountAuth` + `DevAuth`; Sign-in screen (server / 
 password, Log in / Create account / Dev login) on worker threads; Character screen lists the
 account's characters, offers the one-time import of `characters/*.ron` (Import / Skip — both
 final); creator saves upload the look; Play fetches the connect token once the world is ready.
-CLI: `openhl play --connect <addr> --account <user> [--register] --name <character>` (password
-from env `OPENHL_PASSWORD` / `--password-env`). Local Floo/collectible files are now caches
-replaced by `ProgressSync`.
+Local Floo/collectible files are now caches replaced by `ProgressSync`.
 
 **Verified**: 17 server unit tests (store, writer FIFO, audit, identify, auth tokens/passwords/
 backoff, HTTPS end-to-end incl. pin mismatch, refresh-reuse revocation, import-once, connect token
@@ -110,17 +114,15 @@ character deletion/rename and password change/email recovery; Postgres `Repo`.
 
 | Threat | Mitigation |
 |---|---|
-| Password theft from the store | argon2id (m=19 MiB, t=2, p=1), per-password random salt, PHC strings; dev accounts hold `!` (never verifies). |
-| Online guessing / credential stuffing | per-IP request bucket (20 burst, 1/s); after 5 failures per username *and* per IP, exponential lockout 30 s → 15 min; registrations limited per IP the same way. |
-| CPU DoS through hashing | ≤ 4 concurrent argon2 runs; ≤ 64 connections; 8 KiB headers, 256 KiB bodies, mandatory Content-Length (no chunked), 15 s whole-request deadline, 5 s socket timeouts. |
-| Username enumeration | login answers the same 401 text for unknown user / wrong password and an unknown user still pays a dummy argon2 verify. (Registration necessarily reveals "taken"; rate-limited.) |
+| Password theft from the store | no password reaches the server (join tickets); an older store's hashes are argon2id and no longer read. |
+| Request floods | per-IP request bucket (20 burst, 1/s); ≤ 64 connections; 8 KiB headers, 256 KiB bodies, mandatory Content-Length (no chunked), 15 s whole-request deadline, 5 s socket timeouts. |
 | Token forgery / tampering | session tokens HMAC-SHA256 with a 32-byte random key, verified in constant time (`verify_slice`), version + expiry checked, and the session row must be live (logout/revocation effective immediately). |
 | Session theft | 15 min session tokens; refresh tokens random 256-bit, stored only as SHA-256, single use (rotated); reuse of a rotated one revokes every session of the account. Nothing is persisted client-side (no "remember me"); the password is zeroed after use. |
 | Eavesdropping / MITM | TLS 1.2/1.3 (rustls, ring); clients pin the certificate SHA-256 (TOFU or explicit `OPENHL_AUTH_FINGERPRINT`); a changed cert is refused *before* credentials are sent. Real deployments: `--tls-cert/--tls-key`. |
 | Game-connection impersonation | accounts mode uses a random netcode key, so self-minted (dev) tokens fail decryption; connect tokens are encrypted+authenticated by netcode, bind account+character in their private data, expire in 60 s and are single-use (`IssuedTokens`, keyed by the random client id). `/connect` only issues for characters the bearer owns. |
 | Concurrent sessions / dupes | a second login kicks the first after saving it (FIFO writer ⇒ the newcomer loads the saved state); the old body is frozen (its requests ignored, no further saves). All inventory/gold changes are server-side, written with audit rows in one transaction. |
-| Log injection / secret leakage | logs carry usernames (validated charset; invalid ones logged as `<invalid>`) and peer IPs only; `Credentials`/`Tokens` `Debug` redact secrets (tested). |
-| Dev mode exposed | dev is the default only on a loopback bind; startup log warns loudly; `--auth accounts` is the default for any other bind. |
+| Log injection / secret leakage | logs carry account names and peer IPs only (attacker-typed character names logged as `<invalid>` when invalid); `TicketLogin`/`Tokens` `Debug` redact secrets (tested). |
+| Dev mode exposed | dev is the default only on a loopback bind; startup log warns loudly; `--auth openhl` is the default for any other bind. |
 | Store secrets | the session HMAC key and TLS private key live in the store's `meta` table: protect the DB file and its backups like a key file (never commit them). |
 
 ## M05/M06: durability guarantees and the durable vs resettable split (2026-10-06)

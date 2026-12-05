@@ -90,7 +90,7 @@ pub mod tuning {
 /// Commands the core owns (a plugin can't take the plain name).
 pub const CORE_COMMANDS: &[&str] = &[
     "list", "tp", "kick", "say", "quit", "time", "timescale", "season", "floor", "npcs", "tpnpc", "enemies", "spawn", "killenemies", "hurt", "enemygod", "save", "backup", "give", "gold",
-    "resetpassword", "vmute", "vunmute", "voice", "school", "setyear", "setcl", "grantspell", "revokespell", "kp", "startlesson", "hp", "standings", "curfew", "patrol", "ko", "startexam",
+    "vmute", "vunmute", "voice", "school", "setyear", "setcl", "grantspell", "revokespell", "kp", "startlesson", "hp", "standings", "curfew", "patrol", "ko", "startexam",
     "givexp", "portrait", "weather", "dungeon", "event", "plugins", "plugin", "prop", "help", "w", "whisper", "msg", "r", "h", "g", "p", "party",
     // rc78: the roleplay layer (`crate::rp`).
     "me", "ooc", "looc", "roll",
@@ -304,8 +304,8 @@ impl Plugin for PluginsPlugin {
         // Permissions + persisted plugin storage, before any plugin code runs.
         {
             let mut h = hub.lock().unwrap_or_else(|p| p.into_inner());
-            // rc76 (owner ruling 3): the one admin is the character `admin` of the `admin` account (made with
-            // the console's `/admin claim`) unless server.toml names its own admins.
+            // rc76 (owner ruling 3): the one admin is the character `admin` of the `admin` account (an older
+            // server's, made from its console) unless server.toml names its own admins.
             h.admins = [crate::auth::names::ADMIN.to_owned()].into();
             if let Some(p) = self.0.toml.section("permissions") {
                 h.admins = p.get("admins").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(str::to_ascii_lowercase).collect()).unwrap_or_else(|| [crate::auth::names::ADMIN.to_owned()].into());

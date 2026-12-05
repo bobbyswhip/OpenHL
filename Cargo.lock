@@ -404,18 +404,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "argon2"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
-dependencies = [
- "base64ct",
- "blake2",
- "cpufeatures 0.2.17",
- "password-hash",
-]
-
-[[package]]
 name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2021,15 +2009,15 @@ dependencies = [
 [[package]]
 name = "bevy_shader"
 version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50ba4fa5c5102a9ad1b0508c5bf8a6d02a22d5dc13c23ba908ee6d3d16a357cd"
 dependencies = [
  "bevy_asset",
  "bevy_platform",
  "bevy_reflect",
  "bevy_utils",
+ "blake3",
  "naga",
  "naga_oil",
+ "postcard",
  "serde",
  "thiserror 2.0.21",
  "tracing",
@@ -2428,15 +2416,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blake2"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
-dependencies = [
- "digest 0.10.7",
-]
-
-[[package]]
 name = "blake3"
 version = "1.8.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2510,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "bugreport"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "serde",
  "serde_json",
@@ -2753,7 +2732,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "client"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "anyhow",
  "ash",
@@ -4643,7 +4622,7 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hlassets"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "anyhow",
  "bevy_mikktspace",
@@ -4956,7 +4935,7 @@ dependencies = [
 
 [[package]]
 name = "installer"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "anyhow",
  "bugreport",
@@ -6251,6 +6230,7 @@ dependencies = [
  "once_cell",
  "pp-rs",
  "rustc-hash 1.1.0",
+ "serde",
  "spirv",
  "thiserror 2.0.21",
  "unicode-ident",
@@ -7040,7 +7020,7 @@ dependencies = [
 
 [[package]]
 name = "packs"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "png",
  "serde",
@@ -7237,17 +7217,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "947f833aaa585cf12b8ec7c0476c98784c49f33b861376ffc84ed92adebf2aba"
 
 [[package]]
-name = "password-hash"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
-dependencies = [
- "base64ct",
- "rand_core 0.6.4",
- "subtle",
-]
-
-[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7395,7 +7364,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-host"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -8571,10 +8540,9 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "anyhow",
- "argon2",
  "avian3d",
  "base64",
  "bevy",
@@ -8646,7 +8614,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.0.7"
+version = "1.0.8"
 dependencies = [
  "avian3d",
  "base64",

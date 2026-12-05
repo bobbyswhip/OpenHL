@@ -37,19 +37,15 @@ crash reports, bandwidth per player) see `server-hosting.md`.
     60 seconds, once, for this server's certificate and the player's IP address); the server never
     sees a password. Only these servers can be listed publicly. The ticket keys come from the
     service (`auth.service_url`) and keep working from the cache while it is down.
-  - `local` (`accounts` is the old name): the server's own accounts. Players register with a
-    username and password kept in `openhl.db`. Use it for LAN, offline or private servers; the
-    launcher's **Host** uses it, so hosting works without internet or an OpenHL account.
-  - `dev` (the default on a loopback `--bind`): any name joins, no passwords. **Never use `--auth
+  - `dev` (the default on a loopback `--bind`): any name joins, no sign-in. **Never use `--auth
     dev` on the internet**: it lets anyone join under any name.
+
+  Servers keep no logins of their own.
 
   The first start creates a self-signed certificate and prints its SHA-256 fingerprint; launchers
   pin it at first sign-in. `--tls-cert` and `--tls-key` use a real certificate.
-- **Moving to OpenHL accounts:** existing local accounts are kept. When a player's OpenHL name
-  matches one, the launcher asks once for that account's old password and claims it: it is linked
-  to the OpenHL account, keeps its characters, and can't sign in with a password again. An
-  unclaimed local name can't be taken by anyone else. In `openhl` mode, password sign-in,
-  registration and recovery are off.
+- **Older accounts:** accounts an older server made with passwords are kept in `openhl.db` with
+  their characters. An OpenHL player whose name one of them holds can't join yet.
 - **OpenHL bans:** a player banned by the OpenHL maintainers is refused with the reason and how
   to appeal (`auth.reject_banned`, on). `/ban allow <name>` lets one in anyway, `/ban disallow
   <name>` undoes it. With `auth.reject_banned = false` they may join; `/status` and `/bans` show who.
@@ -129,7 +125,7 @@ which the launcher's Friends tab uses to show who is playing where.
 - `/prop reset <key>` removes the console's value.
 - `/prop list [prefix]` lists properties.
 - Players and the world: `/list`, `/kick <name> [reason]`, `/say <text>`, `/tp`, `/time`,
-  `/weather`, `/season`, `/save`, `/backup`, `/resetpassword <account>`, `/quit`. `--help`
+  `/weather`, `/season`, `/save`, `/backup`, `/quit`. `--help`
   lists the rest.
 - `/account delete <username>` shows what would be deleted; `/account delete <username> confirm`
   deletes this server's account (an OpenHL account itself is untouched), its sign-ins, characters, bank, letters, Exchange listings, mutes, bios,

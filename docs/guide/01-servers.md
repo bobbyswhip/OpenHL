@@ -37,6 +37,6 @@ A server can send its players a content pack: models, images, sounds and music. 
 
 ## Who can join
 
-A host chooses OpenHL accounts or the server's own accounts, how many players fit, and whether it is listed publicly with a description, tags, rules, its plugins and a banner.
+Players sign in with their OpenHL account. A host chooses how many players fit, and whether it is listed publicly with a description, tags, rules, its plugins and a banner.
 
 Make your own: [Make your own server](02-your-server.md).

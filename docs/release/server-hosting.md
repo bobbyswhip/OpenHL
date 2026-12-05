@@ -44,15 +44,14 @@ hosting: saves in C:\Users\you\AppData\Local\OpenHL\server\openhl.db (backups be
 
 ## Dev mode and accounts
 
-- `--auth dev` (the default on `--bind 127.0.0.1`): any name joins, no passwords. LAN parties and
-  testing only. Never expose it: anyone could join as anyone.
-- `--auth openhl` (the default on any other bind, and with `--public`): players sign in with their
-  OpenHL account through a one-minute join ticket; the server never sees a password. Only these
-  servers can be listed publicly. Local accounts already in `openhl.db` are kept and claimed once
-  with their old password. OpenHL network bans are refused (`auth.reject_banned`; `/ban allow
-  <name>` lets one player in).
-- `--auth local` (`accounts` is the old name): the server's own accounts; players register in the
-  launcher with a username and password. For private, LAN or offline servers.
+- `--auth openhl` (the default on any bind but loopback, and with `--public`): players sign in with
+  their OpenHL account through a one-minute join ticket; the server never sees a password. OpenHL
+  network bans are refused (`auth.reject_banned`; `/ban allow <name>` lets one player in).
+- `--auth dev` (the default on `--bind 127.0.0.1`): any name joins, no sign-in. Testing on this PC
+  only. Never expose it: anyone could join as anyone.
+
+Servers keep no logins of their own. Password accounts an older server made are kept in `openhl.db`;
+an OpenHL player whose name one of them holds can't join yet.
 
 The server makes a self-signed certificate on first start and prints its SHA-256 fingerprint;
 launchers pin it on first sign-in. Keep `openhl.db`: it holds that certificate's key (a new

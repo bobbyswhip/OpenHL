@@ -2475,7 +2475,7 @@ fn tour_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, f
 }
 
 /// The `--launcher-test sheet` stops: (shot name, settle s).
-const SHEET: [(&str, f32); 28] = [
+const SHEET: [(&str, f32); 24] = [
     ("account-signin", 3.0),
     ("account-waking", 1.5),
     ("account-error", 1.5),
@@ -2496,17 +2496,12 @@ const SHEET: [(&str, f32); 28] = [
     ("error-wake-refused", 1.0),
     ("error-wake-timeout", 1.0),
     ("error-certificate", 1.0),
-    ("recovery-code", 2.5),
-    // RC84: its Copy pressed.
-    ("recovery-code-copied", 1.5),
     ("servers", 6.0),
-    // RC83: Recent, a server hosted on this PC, a third-party server's sign-in.
+    // RC83: Recent, a server hosted on this PC.
     ("servers-recent", 1.5),
     ("servers-hosting", 1.5),
+    // A community server's sign-in: the same browser sign-in as a realm's.
     ("account-server", 1.5),
-    // A local account to claim on an OpenHL server, and a server's own Forgot password.
-    ("account-claim", 1.5),
-    ("account-reset", 1.5),
     ("character", 4.0),
     ("settings", 2.0),
     ("settings-account", 1.5),
@@ -2519,12 +2514,9 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
     let realm = "Hogwarts".to_owned();
     ls.flow.cancel();
     ls.status.clear();
-    ls.recovery_shown = None;
-    ls.recovery_copied = false;
     ls.server_confirm = None;
     ls.focus = ui::Focus::None;
     ls.account_target = None;
-    ls.acct_form = ui::AcctForm::Login;
     ls.update = Default::default();
     let fail = |ls: &mut LauncherState, f: Fail| ls.flow.machine.force(now, Phase::Failed(f), None);
     match SHEET[i].0 {
@@ -2569,12 +2561,6 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
         "error-wake-refused" => fail(ls, Fail::WakeRefused(realm, "an earlier realm has room".into())),
         "error-wake-timeout" => fail(ls, Fail::WakeTimeout(realm)),
         "error-certificate" => fail(ls, Fail::CertChanged(realm, "realm1.play.example:5000".into(), "00".into())),
-        "recovery-code" => ls.recovery_shown = Some("KX7Q-2M9D-RT4F-8HWB".into()),
-        // (Copy's state only: the sheet never touches the real clipboard.)
-        "recovery-code-copied" => {
-            ls.recovery_shown = Some("KX7Q-2M9D-RT4F-8HWB".into());
-            ls.recovery_copied = true;
-        }
         "servers" => ui::run(&ui::Act::Tab(Screen::Servers), ls),
         "servers-recent" => {
             ls.screen = Screen::Servers;
@@ -2588,24 +2574,7 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
         }
         "account-server" => {
             ls.screen = Screen::Login;
-            ls.sign_in = true;
-            ls.password.clear();
-            ls.account_target = Some(ui::AccountTarget { addr: "192.168.1.20:5000".into(), name: "Ada's server".into(), realm: false, openhl: false });
-        }
-        "account-claim" => {
-            ls.screen = Screen::Login;
-            ls.password.clear();
-            ls.account_target = Some(ui::AccountTarget { addr: "play.example.com:5000".into(), name: "Ada's server".into(), realm: false, openhl: true });
-            ls.acct_form = ui::AcctForm::Claim;
-            ls.claim_name = "Ada".into();
-            ls.focus = ui::Focus::Password;
-        }
-        "account-reset" => {
-            ls.screen = Screen::Login;
-            ls.account_target = Some(ui::AccountTarget { addr: "192.168.1.20:5000".into(), name: "Ada's server".into(), realm: false, openhl: false });
-            ls.acct_form = ui::AcctForm::Recover;
-            ls.login_name = "Ada".into();
-            ls.focus = ui::Focus::RecoveryCode;
+            ls.account_target = Some(ui::AccountTarget { addr: "play.example.com:5000".into(), name: "Ada's server".into(), realm: false });
         }
         "character" => {
             ls.screen = Screen::Character;
@@ -2735,6 +2704,7 @@ fn live_step(
                 _ if ls.screen == Screen::Main && ls.account.is_some() && settled && t > 1.0 => {
                     info!("live: signed in as {:?} (characters {:?})", ls.account.as_ref().map(|a| a.session.account()), ls.characters);
                     shot("signed-in", pending);
+                    *stage = 2; // (the shot steps to 3: PLAY)
                 }
                 _ if t > 400.0 => {
                     error!("live: no sign-in after 400 s (phase {phase:?}, screen {:?}, status \"{}\")", ls.screen, ls.status);
@@ -2742,14 +2712,6 @@ fn live_step(
                 }
                 _ => {}
             }
-        }
-        // 3: a server's recovery code (a new account there), then the main menu.
-        2 => {
-            if ls.recovery_shown.is_some() {
-                ui::run(&ui::Act::AckRecoveryCode, ls);
-            }
-            *stage += 1;
-            *since = None;
         }
         // 4: PLAY; a shot while it works.
         3 => {

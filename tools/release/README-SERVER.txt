@@ -11,9 +11,9 @@ Quick start (LAN or internet):
 
 - Ports: UDP 5000 (game) and TCP 5000 (HTTPS account endpoints; --auth-port to
   change). Open both in the firewall / router.
-- Accounts: on a non-loopback --bind the server runs in accounts mode (players register
-  and log in from the launcher). The first start creates a self-signed certificate and
-  prints its SHA-256 fingerprint; players' launchers pin it on first login. Use
+- Sign-in: on a non-loopback --bind players sign in with their OpenHL account. The first
+  start creates a self-signed certificate and prints its SHA-256 fingerprint; players'
+  launchers pin it on first sign-in. Use
   --tls-cert/--tls-key for a real certificate. Never use --auth dev on the internet.
 - WARNING: do not delete or reset openhl.db. It holds the server's certificate key. A new
   database means a new certificate, and every player's launcher refuses to log in until they

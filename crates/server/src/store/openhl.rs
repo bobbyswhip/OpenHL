@@ -41,74 +41,36 @@ pub(super) fn create_linked(db: &mut dyn Db, username: &str, sub: &str, now: i64
         .query_row("INSERT INTO accounts (username, pass_hash, created, openhl_sub) VALUES (?1, '!', ?2, ?3) ON CONFLICT DO NOTHING RETURNING id", params![username, now, sub], |r| r.get(0))
         .optional()?;
     Ok(match id {
-        Some(id) => Ok(AccountRow { id, username: username.to_owned(), pass_hash: "!".into(), imported: false, dev: false, sub: Some(sub.to_owned()) }),
+        Some(id) => Ok(AccountRow { id, username: username.to_owned(), imported: false, dev: false, sub: Some(sub.to_owned()) }),
         None => Err("that name is taken on this server".into()),
     })
 }
 
-/// Binds `account` to `sub` (`Repo::link_account`), in one transaction.
-pub(super) fn link(db: &mut dyn Db, account: i64, sub: &str, rename: Option<&str>) -> anyhow::Result<Result<(), String>> {
-    let tx = db.transaction()?;
-    let Some((dev, have)) = tx.query_row("SELECT dev, openhl_sub FROM accounts WHERE id = ?1", [account], |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, Option<String>>(1)?))).optional()? else {
-        return Ok(Err("no such account".into()));
-    };
-    if dev {
-        return Ok(Err("that account can't be claimed".into()));
-    }
-    if have.is_some() {
-        return Ok(Err("that account already belongs to an OpenHL account".into()));
-    }
-    if tx.query_row("SELECT id FROM accounts WHERE openhl_sub = ?1", [sub], |r| r.get::<_, i64>(0)).optional()?.is_some() {
-        return Ok(Err("your OpenHL account already has an account on this server".into()));
-    }
-    tx.execute("UPDATE accounts SET openhl_sub = ?2, pass_hash = '!', recovery_hash = NULL WHERE id = ?1", params![account, sub])?;
-    tx.execute("UPDATE sessions SET revoked = 1 WHERE account_id = ?1", [account])?;
-    if let Some(name) = rename {
-        let taken = tx.query_row("SELECT id FROM accounts WHERE username = ?1 AND id <> ?2", params![name, account], |r| r.get::<_, i64>(0)).optional()?.is_some();
-        if !taken {
-            tx.execute("UPDATE accounts SET username = ?2 WHERE id = ?1", params![account, name])?;
-        }
-    }
-    tx.commit()?;
-    Ok(Ok(()))
+/// `Repo::set_aside_account`.
+pub(super) fn set_aside(db: &mut dyn Db, account: i64) -> anyhow::Result<()> {
+    db.execute("UPDATE accounts SET username = username || '~' || id WHERE id = ?1 AND openhl_sub IS NULL", params![account])?;
+    db.execute("UPDATE sessions SET revoked = 1 WHERE account_id = ?1", params![account])?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::store::{Repo, sqlite::SqliteRepo, tests::backends};
 
-    /// A ticket's account: created password-less under its name, found by its sub, unique by sub; a claim binds a
-    /// local account once (clearing its password, ending its sessions, taking the ticket's name when free); a dev
-    /// account can't be claimed; sessions remember their bound address. SQLite, and Postgres with OPENHL_TEST_PG_URL.
+    /// A ticket's account: created password-less under its name, found by its sub, unique by sub; sessions remember
+    /// their bound address. SQLite, and Postgres with OPENHL_TEST_PG_URL.
     #[test]
     fn linked_accounts_and_bound_sessions() {
         for (be, mut t) in backends() {
             eprintln!("linked_accounts_and_bound_sessions: {be}");
             let r: &mut SqliteRepo = &mut t;
             let a = r.create_linked_account("Ada_99", "acct_1", 10).unwrap().unwrap();
-            assert_eq!((a.sub.as_deref(), a.pass_hash.as_str()), (Some("acct_1"), "!"));
+            assert_eq!(a.sub.as_deref(), Some("acct_1"));
             assert_eq!(r.account_by_sub("acct_1").unwrap().map(|x| x.id), Some(a.id));
             assert_eq!(r.account_by_name("ada_99").unwrap().and_then(|x| x.sub), Some("acct_1".into()));
             assert!(r.account_by_sub("acct_2").unwrap().is_none());
             assert!(r.create_linked_account("Other", "acct_1", 11).unwrap().is_err(), "one account per sub");
             assert!(r.create_linked_account("ADA_99", "acct_3", 11).unwrap().is_err(), "names stay unique");
-            // A local account with sessions: claimed by acct_4, renamed to the free ticket name.
-            let old = r.create_account("oldbob", "$argon2id$x", 12).unwrap().unwrap();
-            r.set_recovery_hash(old.id, "h").unwrap();
-            let sid = r.create_session(old.id, &[7u8; 32], 12, 99).unwrap();
-            assert_eq!(r.link_account(old.id, "acct_4", Some("Bob")).unwrap(), Ok(()));
-            let b = r.account_by_sub("acct_4").unwrap().unwrap();
-            assert_eq!((b.id, b.username.as_str(), b.pass_hash.as_str()), (old.id, "Bob", "!"));
-            assert_eq!(r.recovery_hash(old.id).unwrap(), None);
-            assert!(r.session(sid).unwrap().unwrap().revoked, "its password sessions end");
-            assert!(r.link_account(old.id, "acct_5", None).unwrap().is_err(), "claimed once");
-            let c = r.create_account("carol", "$argon2id$y", 13).unwrap().unwrap();
-            assert!(r.link_account(c.id, "acct_1", None).unwrap().is_err(), "acct_1 already has an account here");
-            // The rename is skipped when the name is taken; the claim still binds.
-            assert_eq!(r.link_account(c.id, "acct_6", Some("Ada_99")).unwrap(), Ok(()));
-            assert_eq!(r.account_by_sub("acct_6").unwrap().unwrap().username, "carol");
-            let d = r.dev_account("Dee", 14).unwrap();
-            assert!(r.link_account(d.id, "acct_7", None).unwrap().is_err(), "dev accounts aren't claimed");
             // Bound sessions.
             let s1 = r.create_session_bound(a.id, &[8u8; 32], 20, 99, Some("203.0.113.7")).unwrap();
             assert_eq!(r.session(s1).unwrap().unwrap().bind_ip.as_deref(), Some("203.0.113.7"));
@@ -150,8 +112,7 @@ mod tests {
         r.set_account_wallet(a.id, None).unwrap();
         assert_eq!(r.account_wallet(a.id).unwrap(), None);
         assert_eq!(r.account_wallet(999_999).unwrap(), None, "no such account");
-        assert_eq!((a.sub, a.pass_hash.as_str()), (None, "$argon2id$x"));
+        assert_eq!(a.sub, None);
         assert_eq!(r.session_by_refresh(&[1u8; 32]).unwrap().unwrap().bind_ip, None);
-        assert_eq!(r.link_account(a.id, "acct_1", None).unwrap(), Ok(()));
     }
 }

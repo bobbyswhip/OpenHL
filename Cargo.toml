@@ -5,7 +5,7 @@ members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server",
 exclude = ["plugins", "crates/ttslab"]
 
 [workspace.package]
-version = "1.0.7"
+version = "1.0.8"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
@@ -46,6 +46,13 @@ wgpu-core = { path = "vendor/wgpu-core" }
 # vendor/bevy_render/src/render_resource/bindless.rs ("OpenHL patch"). `OPENHL_BINDLESS_SLAB=2048`
 # restores Bevy's default at runtime (A/B). Remove this entry when upgrading Bevy (re-measure first).
 bevy_render = { path = "vendor/bevy_render" }
+# bevy_shader 0.19.1 + the composed-shader disk cache (owner-approved 2026-12-05): every launch spent
+# ~11 s composing the same ~430 shader variants with naga_oil, one at a time under the shader cache
+# lock. A composed naga module is now kept in <home>\cache\gpu\shaders\<key>.bin, keyed by a hash of
+# every source and def it was composed from, and read back by the next launch; wgpu validates it
+# and writes its SPIR-V as before. Marked "OpenHL patch" in vendor/bevy_shader/src/shader_cache.rs,
+# new file src/openhl_cache.rs; `OPENHL_SHADER_CACHE=0` = stock. Remove when upgrading Bevy.
+bevy_shader = { path = "vendor/bevy_shader" }
 # bevy_pbr 0.19.1 + one change (docs/design/render-performance.md §"Per-batch-set preprocessing"):
 # the GPU bin-unpacking bind groups (one per multidraw batch set per view per phase) are reused
 # from the previous frame when their buffers are unchanged instead of re-created every frame.

@@ -139,6 +139,8 @@ fn load_module(
         .wgpu_device()
         .push_error_scope(wgpu::ErrorFilter::Validation);
 
+    // OpenHL patch (shader-translate): wgpu's half of a module build (IR validation, SPIR-V, driver).
+    let openhl_started = bevy_platform::time::Instant::now();
     let shader_module = WgpuWrapper::new(match validate_shader {
         ValidateShader::Enabled => {
             render_device.create_and_validate_shader_module(module_descriptor)
@@ -150,6 +152,8 @@ fn load_module(
             render_device.create_shader_module(module_descriptor)
         },
     });
+
+    openhl_pipelines::translate::module_built(openhl_started.elapsed());
 
     let error = scope.pop();
 
@@ -255,6 +259,11 @@ impl PipelineCache {
         ));
 
         let openhl_cache = openhl_open_cache(&device, &render_adapter);
+        // OpenHL patch (shader-translate): composed shader modules are kept beside the pipeline
+        // cache (vendor/bevy_shader `openhl_cache`; `OPENHL_SHADER_CACHE=0` = off).
+        if let Some(dir) = openhl_pipelines::cache_dir() {
+            bevy_shader::openhl_cache::set_dir(dir.join("shaders"));
+        }
         Self {
             shader_cache: Arc::new(Mutex::new(ShaderCache::new(
                 device.clone(),
@@ -503,7 +512,7 @@ impl PipelineCache {
 
     /// Inserts a [`Shader`] into this cache with the provided [`AssetId`].
     pub fn set_shader(&mut self, id: AssetId<Shader>, shader: Shader) {
-        let mut shader_cache = self.shader_cache.lock().unwrap();
+        let mut shader_cache = openhl_lock_shaders(&self.shader_cache, true);
         let pipelines_to_queue = shader_cache.set_shader(id, shader);
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
@@ -513,7 +522,7 @@ impl PipelineCache {
 
     /// Removes a [`Shader`] from this cache if it exists.
     pub fn remove_shader(&mut self, shader: AssetId<Shader>) {
-        let mut shader_cache = self.shader_cache.lock().unwrap();
+        let mut shader_cache = openhl_lock_shaders(&self.shader_cache, true);
         let pipelines_to_queue = shader_cache.remove(shader);
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
@@ -558,7 +567,7 @@ impl PipelineCache {
                 let mut timing = openhl_pipelines::begin(timing_label);
                 timing.variant = variant;
                 timing.id = id;
-                let mut shader_cache = shader_cache.lock().unwrap();
+                let mut shader_cache = openhl_lock_shaders(&shader_cache, false);
                 let mut layout_cache = layout_cache.lock().unwrap();
 
                 let vertex_module = match shader_cache.get(
@@ -679,7 +688,7 @@ impl PipelineCache {
                 let mut timing = openhl_pipelines::begin(timing_label);
                 timing.variant = (0, compute_defs);
                 timing.id = id;
-                let mut shader_cache = shader_cache.lock().unwrap();
+                let mut shader_cache = openhl_lock_shaders(&shader_cache, false);
                 let mut layout_cache = layout_cache.lock().unwrap();
 
                 let compute_module =
@@ -827,6 +836,7 @@ impl PipelineCache {
         // OpenHL patch (warmup2): render-world frame count for the `OPENHL_PIPELINE_LOG` lines.
         openhl_pipelines::FRAME.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         cache.process_queue();
+        openhl_pipelines::translate::report(cache.waiting_pipelines.is_empty());
         cache.openhl_save_cache();
     }
 
@@ -1197,6 +1207,109 @@ pub mod openhl_pipelines {
         }
     }
 
+    /// OpenHL patch (shader-translate): where a compile's "shader modules incl. cache lock" time
+    /// goes. Every shader module is built (naga_oil composition, then wgpu's
+    /// `create_shader_module`) under the one shader cache lock; this splits the pipeline tasks'
+    /// time there into waiting for the lock, composing (or reading the composed module an
+    /// earlier launch kept on disk, vendor/bevy_shader `openhl_cache`) and creating, and logs one
+    /// `shader translate:` line (totals since start) each time the pipeline queue drains after
+    /// new modules were built, at most every 5 s.
+    pub mod translate {
+        use super::{Instant, IN_FLIGHT};
+        use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        use core::time::Duration;
+        use std::sync::{Mutex, OnceLock};
+
+        /// Modules built / `ShaderCache::get` calls (the difference reused a built module).
+        pub static MODULES: AtomicU64 = AtomicU64::new(0);
+        /// See [`MODULES`].
+        pub static GETS: AtomicU64 = AtomicU64::new(0);
+        /// Pipeline tasks' total wait for the lock, total time holding it, and of that the time
+        /// inside `ShaderCache::get` and inside `create_shader_module` (µs).
+        pub static WAIT_US: AtomicU64 = AtomicU64::new(0);
+        /// See [`WAIT_US`].
+        pub static HELD_US: AtomicU64 = AtomicU64::new(0);
+        /// See [`WAIT_US`].
+        pub static GET_US: AtomicU64 = AtomicU64::new(0);
+        /// See [`WAIT_US`].
+        pub static CREATE_US: AtomicU64 = AtomicU64::new(0);
+        /// The render world's own wait for the lock in `set_shader` / `remove_shader`: total and longest (µs).
+        pub static EXTRACT_WAIT_US: AtomicU64 = AtomicU64::new(0);
+        /// See [`EXTRACT_WAIT_US`].
+        pub static EXTRACT_WAIT_MAX_US: AtomicU64 = AtomicU64::new(0);
+        /// First lock request and last release by a pipeline task (µs since [`epoch`], first + 1).
+        static FIRST_US: AtomicU64 = AtomicU64::new(0);
+        static LAST_US: AtomicU64 = AtomicU64::new(0);
+        /// (modules, time) at the last line.
+        static REPORTED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+        fn epoch() -> Instant {
+            static E: OnceLock<Instant> = OnceLock::new();
+            *E.get_or_init(Instant::now)
+        }
+
+        pub(in super::super) fn locked(waited: Duration, extract: bool) {
+            let us = waited.as_micros() as u64;
+            if extract {
+                EXTRACT_WAIT_US.fetch_add(us, Relaxed);
+                EXTRACT_WAIT_MAX_US.fetch_max(us, Relaxed);
+                return;
+            }
+            WAIT_US.fetch_add(us, Relaxed);
+            let asked = (epoch().elapsed().as_micros() as u64).saturating_sub(us) + 1;
+            let _ = FIRST_US.compare_exchange(0, asked, Relaxed, Relaxed);
+        }
+
+        pub(in super::super) fn released(held: Duration) {
+            HELD_US.fetch_add(held.as_micros() as u64, Relaxed);
+            LAST_US.fetch_max(epoch().elapsed().as_micros() as u64, Relaxed);
+        }
+
+        pub(in super::super) fn got(took: Duration) {
+            GETS.fetch_add(1, Relaxed);
+            GET_US.fetch_add(took.as_micros() as u64, Relaxed);
+        }
+
+        pub(in super::super) fn module_built(took: Duration) {
+            MODULES.fetch_add(1, Relaxed);
+            CREATE_US.fetch_add(took.as_micros() as u64, Relaxed);
+        }
+
+        /// The totals as one line.
+        pub fn summary() -> String {
+            let ms = |v: &AtomicU64| v.load(Relaxed) as f64 / 1000.0;
+            let (modules, gets) = (MODULES.load(Relaxed), GETS.load(Relaxed));
+            let disk = &bevy_shader::openhl_cache::HITS;
+            format!(
+                "shader translate: {modules} modules built ({} from disk, {} bad files), {} reused, compose {:.0} ms, create_module {:.0} ms, lock wait {:.0} ms, lock held {:.0} ms, wall span {:.0} ms, extract wait {:.0} ms (max {:.0} ms)",
+                disk.load(Relaxed),
+                bevy_shader::openhl_cache::REJECTED.load(Relaxed),
+                gets.saturating_sub(modules),
+                (ms(&GET_US) - ms(&CREATE_US)).max(0.0),
+                ms(&CREATE_US),
+                ms(&WAIT_US),
+                ms(&HELD_US),
+                (LAST_US.load(Relaxed) + 1).saturating_sub(FIRST_US.load(Relaxed).max(1)) as f64 / 1000.0,
+                ms(&EXTRACT_WAIT_US),
+                ms(&EXTRACT_WAIT_MAX_US),
+            )
+        }
+
+        /// Called once a frame: logs [`summary`] when the queue has drained since new modules were built.
+        pub(in super::super) fn report(drained: bool) {
+            let modules = MODULES.load(Relaxed);
+            if !drained || IN_FLIGHT.load(Relaxed) > 0 {
+                return;
+            }
+            let Ok(mut reported) = REPORTED.lock() else { return };
+            if reported.is_some_and(|(n, at)| n == modules || at.elapsed().as_secs() < 5) || (reported.is_none() && modules == 0) {
+                return;
+            }
+            *reported = Some((modules, Instant::now()));
+            bevy_log::info!("{}", summary());
+        }
+    }
+
     /// One line for stall reports.
     pub fn status() -> String {
         let (n, oldest) = ACTIVE.lock().map_or((0, None), |a| {
@@ -1213,6 +1326,75 @@ pub mod openhl_pipelines {
             WAITING.load(Relaxed),
             render_cap()
         )
+    }
+}
+
+type OpenhlShaderCache = ShaderCache<WgpuWrapper<ShaderModule>, RenderDevice>;
+
+/// OpenHL patch (shader-translate): the shader cache lock, timed. `extract` = taken by the render
+/// world's own thread (`set_shader` / `remove_shader`), else by a pipeline task.
+fn openhl_lock_shaders(cache: &Mutex<OpenhlShaderCache>, extract: bool) -> OpenhlShaderGuard<'_> {
+    let asked = bevy_platform::time::Instant::now();
+    let guard = cache.lock().unwrap();
+    let since = bevy_platform::time::Instant::now();
+    openhl_pipelines::translate::locked(since - asked, extract);
+    OpenhlShaderGuard { guard, since, extract }
+}
+
+/// See [`openhl_lock_shaders`]: the held lock; dropping it records how long it was held.
+struct OpenhlShaderGuard<'a> {
+    guard: std::sync::MutexGuard<'a, OpenhlShaderCache>,
+    since: bevy_platform::time::Instant,
+    extract: bool,
+}
+
+impl OpenhlShaderGuard<'_> {
+    /// [`ShaderCache::get`], timed (an inherent method, so the pipeline tasks' `get` calls land here).
+    fn get(
+        &mut self,
+        pipeline: CachedPipelineId,
+        id: AssetId<Shader>,
+        shader_defs: &[ShaderDefVal],
+    ) -> Result<Arc<WgpuWrapper<ShaderModule>>, ShaderCacheError> {
+        use core::sync::atomic::Ordering::Relaxed;
+        use openhl_pipelines::translate::{CREATE_US, MODULES};
+        let (built, create_us) = (MODULES.load(Relaxed), CREATE_US.load(Relaxed));
+        let started = bevy_platform::time::Instant::now();
+        let module = self.guard.get(pipeline, id, shader_defs);
+        let took = started.elapsed();
+        openhl_pipelines::translate::got(took);
+        // The lock is held, so a changed count is this call's own module.
+        if openhl_pipelines::log_enabled() && MODULES.load(Relaxed) != built {
+            let create = (CREATE_US.load(Relaxed) - create_us) as f64 / 1000.0;
+            bevy_log::info!(
+                "shader translate: built {id} ({} defs) for #{pipeline}: compose {:.0} ms, create_module {create:.0} ms",
+                shader_defs.len(),
+                (took.as_secs_f64() * 1000.0 - create).max(0.0)
+            );
+        }
+        module
+    }
+}
+
+impl core::ops::Deref for OpenhlShaderGuard<'_> {
+    type Target = OpenhlShaderCache;
+
+    fn deref(&self) -> &OpenhlShaderCache {
+        &self.guard
+    }
+}
+
+impl core::ops::DerefMut for OpenhlShaderGuard<'_> {
+    fn deref_mut(&mut self) -> &mut OpenhlShaderCache {
+        &mut self.guard
+    }
+}
+
+impl Drop for OpenhlShaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.extract {
+            openhl_pipelines::translate::released(self.since.elapsed());
+        }
     }
 }
 

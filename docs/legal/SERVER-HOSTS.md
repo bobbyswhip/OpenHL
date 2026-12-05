@@ -8,10 +8,10 @@ cannot see or control it.
 ## What your server holds
 
 - **Database** (`openhl.db` and its backups): account names, characters and progress, in-game
-  letters, trades, bans and mutes, and your server's certificate key. With OpenHL accounts
-  (`--auth openhl`) it holds each player's OpenHL account id and username, never a password: players
-  sign in with a join ticket. With your own accounts (`--auth local`) it holds their password
-  hashes. Keep it private and never share it.
+  letters, trades, bans and mutes, and your server's certificate key. It holds each player's OpenHL
+  account id and username, never a password: players sign in with a join ticket. A database from an
+  older server still holds the password hashes of the accounts it made. Keep it private and never
+  share it.
 - **Console log:** sign-ins with account names and IP addresses, public chat lines (whispers and
   study-group lines without their text), and moderation actions. If you save it to a file, that
   file holds the same.

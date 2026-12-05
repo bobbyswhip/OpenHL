@@ -9,7 +9,6 @@
 //! | Server list | `Menus/UI_BP_SavedGameButton` (the rows of HL's load-game list `UI_BP_LoadMenu`) | `MissionNameText` name, `SaveVersionText` ping, `SaveTypeText` status, `PlayTimeText` players, `placeText` address |
 //! | Actions | `Menus/UI_BP_MenuTextButton` | label |
 //! | Add-server field | `Common/Buttons/UI_BP_InputButton` | `inputText` |
-//! | Sign in / Forgot password / recovery code / change password (M11) | `UI_BP_InputButton` fields + `UI_BP_MenuTextButton` actions; the recovery code in `UI_BP_GenericPopupScreen` | `inputText`, `TheText`, `popupTitle` / `popupBody` |
 //! | Confirm delete | `Common/Popup/UI_BP_GenericPopupScreen` | `popupTitle`, `popupBody`, buttons in `TooltipContentContainer` |
 //! | Rename character (M11) | `UI_BP_GenericPopupScreen` + `UI_BP_InputButton` + `UI_BP_MenuTextButton` | `popupTitle`, `popupBody` (with the server's reason on failure), `inputText` |
 
@@ -17,7 +16,7 @@ use bevy::prelude::*;
 
 use super::{
     Screen,
-    ui::{AcctForm, Act, Focus, LauncherState},
+    ui::{Act, Focus, LauncherState},
 };
 use crate::{
     hlui::{
@@ -47,8 +46,7 @@ pub(super) fn ready(ui: &mut HlUi, screen: Screen, confirm: bool) -> bool {
         Screen::Character => &[SLOT_BUTTON, ACTION],
         Screen::Servers if confirm => &[ROW_BUTTON, ACTION, INPUT, POPUP],
         Screen::Servers => &[ROW_BUTTON, ACTION, INPUT],
-        Screen::Login if confirm => &[ACTION, INPUT, POPUP],
-        Screen::Login | Screen::Settings => &[ACTION, INPUT],
+        Screen::Settings => &[ACTION, INPUT],
         _ => return false,
     };
     for n in names {
@@ -325,112 +323,6 @@ fn input_field(commands: &mut Commands, ui: &HlUi, theme: &UiTheme, parent: Enti
     }
     if let Some(e) = b.get("inputButton") {
         commands.entity(e).insert(act);
-    }
-}
-
-/// A field's caption over it (HL's body font, as the other front-end captions).
-fn caption(commands: &mut Commands, theme: &UiTheme, parent: Entity, text: &str, s: f32) {
-    commands.spawn((theme.text(text, 14.0 * s, theme.text, FontRole::Body), ChildOf(parent)));
-}
-
-fn masked(v: &str) -> String {
-    "*".repeat(v.chars().count())
-}
-
-/// The sign-in screens (M11) on HL's front-end widgets: dev name entry, account sign-in,
-/// Forgot password, and the one-time recovery code (HL's generic popup over the launcher).
-pub(super) fn login(commands: &mut Commands, ui: &HlUi, theme: &UiTheme, panel: Entity, st: &LauncherState, windows: &Query<&Window>, s: f32) {
-    let (win, sf) = wsize(windows);
-    let dpi = ui.dpi_scale(win, sf);
-    // HL's 520-unit field, shrunk if the launcher panel is narrower.
-    let k = dpi.min(640.0 * s / 520.0);
-    let header = |commands: &mut Commands, t: &str, sub: &str| {
-        commands.spawn((theme.text(t, 24.0 * s, theme.gold, FontRole::Header), ChildOf(panel)));
-        ui_theme::spawn_divider(commands, panel, theme, "divider", 240.0 * s);
-        commands.spawn((theme.text(sub, 14.0 * s, theme.dim, FontRole::BodyItalic), ChildOf(panel)));
-    };
-    let busy = st.job.is_some();
-    let status = |commands: &mut Commands| {
-        if !st.status.is_empty() {
-            commands.spawn((theme.text(st.status.clone(), 14.0 * s, if busy { theme.dim } else { theme.error }, FontRole::Body), ChildOf(panel)));
-        }
-    };
-    if !st.account_mode {
-        header(commands, "Who's playing?", super::ui::OFFLINE_SUB);
-        input_field(commands, ui, theme, panel, &st.login_name, "display name", st.focus == Focus::Login, Act::FocusLogin, k, sf);
-        action_row(commands, ui, theme, panel, &[("Continue", Act::LoginContinue, true), ("Account login", Act::UseAccountLogin, false), ("Quit", Act::Quit, false)], k, sf);
-        status(commands);
-        return;
-    }
-    if let Some(code) = &st.recovery_shown {
-        header(commands, "Your recovery code", "Keep it somewhere safe: it is shown only now.");
-        recovery_popup(commands, ui, theme, code, st.recovery_copied, false, dpi, sf);
-        return;
-    }
-    let server_and_user = |commands: &mut Commands| {
-        caption(commands, theme, panel, "Server", s);
-        input_field(commands, ui, theme, panel, &st.settings.server_addr, "127.0.0.1:5000", st.focus == Focus::Server, Act::FocusAuthServer, k, sf);
-        caption(commands, theme, panel, "Username", s);
-        input_field(commands, ui, theme, panel, &st.login_name, "username", st.focus == Focus::Login, Act::FocusLogin, k, sf);
-    };
-    if st.acct_form == AcctForm::Recover {
-        header(commands, "Forgot password", "Use the recovery code you were given when you created the account.");
-        server_and_user(commands);
-        caption(commands, theme, panel, "Recovery code", s);
-        input_field(commands, ui, theme, panel, &st.recovery_typed, "recovery code", st.focus == Focus::RecoveryCode, Act::FocusRecoveryCode, k, sf);
-        caption(commands, theme, panel, "New password", s);
-        input_field(commands, ui, theme, panel, &masked(&st.new_password), "new password (8+ characters)", st.focus == Focus::NewPassword, Act::FocusNewPassword, k, sf);
-        action_row(commands, ui, theme, panel, &[(if busy { "Please wait..." } else { "Reset password" }, Act::SubmitRecover, true), ("Back", Act::BackToSignIn, false)], k, sf);
-        status(commands);
-        return;
-    }
-    header(commands, "Sign in", "Your characters, inventory and progress live on the server - log in from any PC.");
-    server_and_user(commands);
-    caption(commands, theme, panel, "Password", s);
-    input_field(commands, ui, theme, panel, &masked(&st.password), "password (8+ characters)", st.focus == Focus::Password, Act::FocusPassword, k, sf);
-    action_row(commands, ui, theme, panel, &[(if busy { "Please wait..." } else { "Log in" }, Act::LoginContinue, true), ("Create account", Act::CreateAccount, false), ("Forgot password?", Act::ForgotPassword, false)], k, sf);
-    let mut acts: Vec<(&str, Act, bool)> = vec![];
-    if st.cert_changed.is_some() {
-        acts.push(("Forget certificate", Act::ForgetLoginCert, true));
-    }
-    acts.push((super::ui::OFFLINE_LABEL, Act::UseDevLogin, false));
-    acts.push(("Quit", Act::Quit, false));
-    action_row(commands, ui, theme, panel, &acts, k, sf);
-    status(commands);
-    if let Some(c) = &st.server_confirm {
-        server_confirm(commands, ui, theme, c, dpi, sf);
-    }
-}
-
-/// The one-time recovery code in HL's generic popup (a modal over the launcher, as the delete
-/// confirmation).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn recovery_popup(commands: &mut Commands, ui: &HlUi, theme: &UiTheme, code: &str, copied: bool, v3: bool, dpi: f32, sf: f32) {
-    let root = commands.spawn((Node { position_type: PositionType::Absolute, left: px(0), top: px(0), right: px(0), bottom: px(0), ..default() }, GlobalZIndex(60), super::ui::ConfirmRoot, Name::new("HL recovery code"))).id();
-    let Some((_, b)) = spawn_widget(commands, ui, theme, POPUP, Some(root), None, dpi, sf) else { return };
-    if let Some(e) = b.get("popupTitle") {
-        set_text(commands, e, "YOUR RECOVERY CODE");
-    }
-    if let Some(e) = b.get("popupBody") {
-        let body = if v3 {
-            format!("{code}\n\nKeep it safe. It resets a forgotten password and is shown only now.")
-        } else {
-            format!("{code}\n\nWrite this down and keep it somewhere safe. It is the only way to reset a forgotten password, and it is shown only now. Using it gives you a new code (this one then stops working).")
-        };
-        set_text(commands, e, body);
-    }
-    for n in ["PleaseWaitSection", "popupLegend"] {
-        if let Some(e) = b.get(n) {
-            set_shown(commands, e, false);
-        }
-    }
-    let parent = b.get("TooltipContentContainer").unwrap_or(root);
-    set_shown(commands, parent, true);
-    let done = (if v3 { "Done" } else { "I have written it down" }, Act::AckRecoveryCode, true);
-    if super::ui::recovery_copy_on() {
-        action_row(commands, ui, theme, parent, &[(if copied { "Copied" } else { "Copy" }, Act::CopyRecoveryCode, false), done], dpi, sf);
-    } else {
-        action_row(commands, ui, theme, parent, &[done], dpi, sf);
     }
 }
 

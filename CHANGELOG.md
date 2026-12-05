@@ -8,6 +8,15 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-05
+
+### Changed
+
+- [performance] The game starts faster after its first run: the shaders it builds are kept on disk and read back, instead of being built again on every start.
+- [security] Every server uses OpenHL sign-in. Servers no longer keep usernames and passwords of their own: `--auth local`, its password and recovery routes and `/resetpassword` are gone, and so are the launcher's last password, recovery code and claim screens. An account a server kept from before gives up its name to the OpenHL player who has it; it is renamed, not deleted.
+- [security] A session left over from an old password sign-in ends on a server that uses OpenHL sign-in; sign in through your browser once.
+- [servers] Host in the launcher starts a server with OpenHL sign-in. The new `--lan` flag lets players on the host's own PC and home network join a `--public` server.
+
 ## [1.0.7] - 2026-12-05
 
 ### Changed

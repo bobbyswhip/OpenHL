@@ -142,8 +142,7 @@ const DEFAULT_SERVER_TOML: &str = r#"# OpenHL server configuration (docs/design/
 keys = []
 
 [permissions]
-# Character names (case-insensitive) with every permission node. "admin": the admin account's character
-# (console `/admin claim`, then `/resetpassword admin`).
+# Character names (case-insensitive) with every permission node.
 admins = ["admin"]
 
 # [permissions.grants]

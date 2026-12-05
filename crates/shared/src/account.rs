@@ -1,7 +1,6 @@
 //! M8 accounts (docs/design/M8-persistence-accounts.md): the auth API's wire types (JSON over
 //! HTTPS, served by `openhl-server` itself on TCP, by default the same port number as the game's
-//! UDP) and a small blocking HTTPS client the launcher, `openhl play --account` and the server's
-//! own tests share.
+//! UDP) and a small blocking HTTPS client the launcher and the server's own tests share.
 //!
 //! **Trust model.** A dev/LAN server has a self-signed certificate, so the client pins the
 //! certificate's SHA-256 instead of walking a CA chain: either an expected fingerprint
@@ -42,20 +41,7 @@ const MAX_RESPONSE: usize = 1 << 20;
 // Wire types
 // ---------------------------------------------------------------------------
 
-/// `POST /v1/register`, `POST /v1/login`.
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Credentials {
-    pub username: String,
-    pub password: String,
-}
-
-impl std::fmt::Debug for Credentials {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Credentials").field("username", &self.username).field("password", &"<redacted>").finish()
-    }
-}
-
-/// Login / register / refresh answer: a short-lived signed session token (the `Authorization:
+/// Sign-in / refresh answer: a short-lived signed session token (the `Authorization:
 /// Bearer` of every other call) and a long-lived, single-use refresh token.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Tokens {
@@ -66,16 +52,12 @@ pub struct Tokens {
     pub refresh: String,
     /// The one-time import of local characters already happened (or was declined).
     pub imported: bool,
-    /// M11: the account's recovery code, shown once: on register, and a fresh one after every
-    /// `/v1/recover` (the old one stops working). `POST /v1/recover` with it sets a new password.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recovery_code: Option<String>,
 }
 
 impl Tokens {
-    /// Made safe on arrival: the account name and recovery code are display text (cleaned and
-    /// capped); a token that is not visible ASCII (it goes into a request header) is dropped, so
-    /// the next call fails instead of carrying it.
+    /// Made safe on arrival: the account name is display text (cleaned and capped); a token that is
+    /// not visible ASCII (it goes into a request header) is dropped, so the next call fails instead
+    /// of carrying it.
     pub fn cleaned(mut self) -> Self {
         let token = |t: &mut String| {
             if t.len() > 4096 || !t.bytes().all(|b| b.is_ascii_graphic()) {
@@ -85,37 +67,7 @@ impl Tokens {
         token(&mut self.session);
         token(&mut self.refresh);
         self.account = crate::untrusted::display_text(&self.account, 64);
-        self.recovery_code = self.recovery_code.map(|c| crate::untrusted::display_text(&c, 128));
         self
-    }
-}
-
-/// M11 `POST /v1/password` (with the session bearer): change the password. Every other session
-/// of the account is logged out; the answer is a fresh [`Tokens`].
-#[derive(Serialize, Deserialize, Clone)]
-pub struct PasswordChange {
-    pub old_password: String,
-    pub new_password: String,
-}
-
-impl std::fmt::Debug for PasswordChange {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PasswordChange { <redacted> }")
-    }
-}
-
-/// M11 `POST /v1/recover`: a forgotten password, with the recovery code given at registration.
-/// Every session is logged out; the answer is a fresh [`Tokens`] carrying a NEW recovery code.
-#[derive(Serialize, Deserialize, Clone)]
-pub struct RecoverRequest {
-    pub username: String,
-    pub recovery_code: String,
-    pub new_password: String,
-}
-
-impl std::fmt::Debug for RecoverRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RecoverRequest").field("username", &self.username).finish_non_exhaustive()
     }
 }
 
@@ -224,7 +176,8 @@ pub struct ServerInfo {
     #[serde(default)]
     pub country: String,
     /// How players sign in: `"openhl"` (OpenHL accounts and join tickets: the server never sees a
-    /// password) or `"local"` (the server's own accounts; also what older servers mean by nothing).
+    /// password) or `"local"` (no OpenHL sign-in: `--auth dev`, an older server's own accounts, or an
+    /// older server that sends nothing).
     #[serde(default)]
     pub auth: String,
     /// The server's content pack (docs/design/content-packs.md §3.2); `None` without one (and from
@@ -292,8 +245,8 @@ impl ServerInfo {
     }
 }
 
-/// `POST /v1/session/ticket`: an OpenHL join ticket in place of a password (docs/design/accounts.md).
-/// The answer is the same [`Tokens`] a password login gives.
+/// `POST /v1/session/ticket`: sign-in with an OpenHL join ticket (docs/design/accounts.md). The answer is
+/// [`Tokens`].
 #[derive(Serialize, Deserialize, Clone)]
 pub struct TicketLogin {
     pub ticket: String,
@@ -302,21 +255,6 @@ pub struct TicketLogin {
 impl std::fmt::Debug for TicketLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("TicketLogin { <redacted> }")
-    }
-}
-
-/// `POST /v1/session/claim`: links this server's existing local account `username` to the ticket's
-/// OpenHL account, after its old password is checked once (then password sign-in ends for it).
-#[derive(Serialize, Deserialize, Clone)]
-pub struct ClaimRequest {
-    pub ticket: String,
-    pub username: String,
-    pub password: String,
-}
-
-impl std::fmt::Debug for ClaimRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ClaimRequest").field("username", &self.username).finish_non_exhaustive()
     }
 }
 
@@ -460,7 +398,7 @@ pub struct ConnectResponse {
 }
 
 /// Every error body: `error` is the sentence to show; `code`, when present, is a stable word a
-/// client can act on (`central_accounts`, `claim_required`, `banned`, `wrong_ip`, `ticket_used`,
+/// client can act on (`central_accounts`, `banned`, `wrong_ip`, `ticket_used`,
 /// `ticket_expired`, `session_ip_mismatch`, ...).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ApiError {
@@ -731,32 +669,9 @@ impl AccountClient {
         self.call::<serde_json::Value, Attest>("POST", &format!("{API}/attest"), Some(session), Some(&serde_json::json!({}))).map(|r| r.0)
     }
 
-    pub fn register(&self, c: &Credentials) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/register"), None, Some(c)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
-    }
-
-    pub fn login(&self, c: &Credentials) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/login"), None, Some(c)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
-    }
-
     /// `POST /v1/session/ticket`: signs in with an OpenHL join ticket (no password reaches the server).
     pub fn session_ticket(&self, ticket: &str) -> Result<(Tokens, [u8; 32]), AccountError> {
         self.call("POST", &format!("{API}/session/ticket"), None, Some(&TicketLogin { ticket: ticket.to_owned() })).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
-    }
-
-    /// `POST /v1/session/claim`: links this server's local account to the ticket's OpenHL account.
-    pub fn session_claim(&self, req: &ClaimRequest) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/session/claim"), None, Some(req)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
-    }
-
-    /// M11: change the password (logs out every other session).
-    pub fn change_password(&self, session: &str, req: &PasswordChange) -> Result<Tokens, AccountError> {
-        self.call("POST", &format!("{API}/password"), Some(session), Some(req)).map(|(t, _): (Tokens, _)| t.cleaned())
-    }
-
-    /// M11: set a new password with the account's recovery code (the answer carries a new code).
-    pub fn recover(&self, req: &RecoverRequest) -> Result<(Tokens, [u8; 32]), AccountError> {
-        self.call("POST", &format!("{API}/recover"), None, Some(req)).map(|(t, fp): (Tokens, [u8; 32])| (t.cleaned(), fp))
     }
 
     pub fn refresh(&self, refresh: &str) -> Result<Tokens, AccountError> {
@@ -1190,9 +1105,7 @@ mod tests {
 
     #[test]
     fn secrets_not_in_debug() {
-        let c = Credentials { username: "a".into(), password: "hunter22".into() };
-        assert!(!format!("{c:?}").contains("hunter22"));
-        let t = Tokens { account: "a".into(), session: "SESSIONSECRET".into(), session_expires_in: 1, refresh: "REFRESHSECRET".into(), imported: false, recovery_code: None };
+        let t = Tokens { account: "a".into(), session: "SESSIONSECRET".into(), session_expires_in: 1, refresh: "REFRESHSECRET".into(), imported: false };
         let d = format!("{t:?}");
         assert!(!d.contains("SESSIONSECRET") && !d.contains("REFRESHSECRET"));
     }
@@ -1252,8 +1165,7 @@ mod tests {
         assert_eq!(e.code, "", "older servers send no code");
         assert_eq!(serde_json::to_string(&ApiError { error: "x".into(), code: String::new() }).unwrap(), r#"{"error":"x"}"#);
         let t = TicketLogin { ticket: "TICKETSECRET".into() };
-        let c = ClaimRequest { ticket: "TICKETSECRET".into(), username: "ada".into(), password: "PASSWORDSECRET".into() };
-        assert!(!format!("{t:?}{c:?}").contains("SECRET"), "no ticket or password in logs");
+        assert!(!format!("{t:?}").contains("SECRET"), "no ticket in logs");
         let info = ServerInfo { auth: "openhl\u{202e}".into(), ..Default::default() }.clean();
         assert!(info.openhl());
         assert!(!ServerInfo::default().openhl(), "an older server: local accounts");

@@ -99,10 +99,9 @@ wallet address with your characters there. **Every server you join, official or 
 your wallet address**: a server needs it to send you a reward, and its host can see it next to your
 IP address. It is not shown to other players.
 
-A server that uses its own accounts (one hosted from the launcher, or by a host who chose that)
-stores your account name, your password and recovery code as salted argon2id hashes, sign-in tokens
-as hashes, and when the account was created and last signed in. The launcher remembers that
-server's certificate the first time and refuses to send your password if it changes.
+Game servers keep no passwords: you sign in to them with your OpenHL account. A server that once
+made accounts of its own may still hold their password and recovery code hashes (salted argon2id); it
+no longer reads them.
 
 OpenHL never asks for a real name, phone number or payment details. An email address is only ever
 given to Coinbase, if you choose to sign in with one.
@@ -241,8 +240,7 @@ the Error reports setting says, and kept like error reports.
   approved in your browser and can only be completed by the launcher that asked, on your PC.
 - Game servers get a join ticket, never a password, token or signature. A ticket works once, for
   one minute, only on the server it names and only from your IP address.
-- Passwords and recovery codes are hashed (scrypt by the OpenHL service, argon2id by servers with their
-  own accounts). Tokens are stored as hashes.
+- Passwords and recovery codes are hashed (scrypt) by the OpenHL service. Tokens are stored as hashes.
 - Sign-in requests are rate-limited per IP address, and failed sign-ins slow down.
 - On account servers, game traffic is encrypted per connection.
 - Plugins are sandboxed.

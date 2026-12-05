@@ -19,7 +19,6 @@
 //! window exists, so the folder screen runs as a small app of its own and, once a folder
 //! is validated and saved, relaunches `openhl` (one time only).
 
-mod auth;
 mod directory;
 mod flags;
 mod flow;

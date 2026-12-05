@@ -607,7 +607,7 @@ impl SqlRepo {
     }
 
     fn account_row(r: &super::db::Row) -> anyhow::Result<AccountRow> {
-        Ok(AccountRow { id: r.get(0)?, username: r.get(1)?, pass_hash: r.get(2)?, dev: r.get::<_, i64>(3)? != 0, imported: r.get::<_, i64>(4)? != 0, sub: r.get(5)? })
+        Ok(AccountRow { id: r.get(0)?, username: r.get(1)?, dev: r.get::<_, i64>(2)? != 0, imported: r.get::<_, i64>(3)? != 0, sub: r.get(4)? })
     }
 
     fn session_row(r: &super::db::Row) -> anyhow::Result<SessionRow> {
@@ -677,15 +677,16 @@ fn house_of(a: &Appearance) -> String {
     format!("{:?}", a.house)
 }
 
-pub(super) const ACCOUNT_COLS: &str = "id, username, pass_hash, dev, imported, openhl_sub";
+pub(super) const ACCOUNT_COLS: &str = "id, username, dev, imported, openhl_sub";
 
 impl Repo for SqliteRepo {
+    #[cfg(test)]
     fn create_account(&mut self, username: &str, pass_hash: &str, now: i64) -> anyhow::Result<Result<AccountRow, String>> {
         let id: Option<i64> = self.db.query_row("INSERT INTO accounts (username, pass_hash, created) VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING RETURNING id", params![username, pass_hash, now], |r| r.get(0)).optional()?;
         let Some(id) = id else {
             return Ok(Err("that username is taken".into()));
         };
-        Ok(Ok(AccountRow { id, username: username.to_owned(), pass_hash: pass_hash.to_owned(), imported: false, dev: false, sub: None }))
+        Ok(Ok(AccountRow { id, username: username.to_owned(), imported: false, dev: false, sub: None }))
     }
 
     fn account_by_name(&mut self, username: &str) -> anyhow::Result<Option<AccountRow>> {
@@ -697,7 +698,7 @@ impl Repo for SqliteRepo {
     }
 
     fn dev_account(&mut self, name: &str, now: i64) -> anyhow::Result<AccountRow> {
-        // `dev:` can never be a registered username (registration forbids ':').
+        // `dev:` is in no other account's name (OpenHL names have no ':').
         let username = format!("dev:{name}");
         self.db.execute("INSERT INTO accounts (username, pass_hash, dev, imported, created) VALUES (?1, '!', 1, 1, ?2) ON CONFLICT DO NOTHING", params![username, now])?;
         self.account_by_name(&username)?.context("dev account vanished")
@@ -737,21 +738,6 @@ impl Repo for SqliteRepo {
         Ok(())
     }
 
-    fn set_password(&mut self, account: i64, pass_hash: &str) -> anyhow::Result<()> {
-        let n = self.db.execute("UPDATE accounts SET pass_hash = ?2 WHERE id = ?1 AND dev = 0", params![account, pass_hash])?;
-        anyhow::ensure!(n == 1, "no such (non-dev) account {account}");
-        Ok(())
-    }
-
-    fn recovery_hash(&mut self, account: i64) -> anyhow::Result<Option<String>> {
-        Ok(self.db.query_row("SELECT recovery_hash FROM accounts WHERE id = ?1", [account], |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
-    }
-
-    fn set_recovery_hash(&mut self, account: i64, hash: &str) -> anyhow::Result<()> {
-        self.db.execute("UPDATE accounts SET recovery_hash = ?2 WHERE id = ?1 AND dev = 0", params![account, hash])?;
-        Ok(())
-    }
-
     fn delete_account(&mut self, account: i64, keep_name: bool) -> anyhow::Result<Option<super::erase::Erased>> {
         super::erase::delete_account(&mut *self.db, account, keep_name)
     }
@@ -764,16 +750,16 @@ impl Repo for SqliteRepo {
         super::openhl::create_linked(&mut *self.db, username, sub, now)
     }
 
+    fn set_aside_account(&mut self, account: i64) -> anyhow::Result<()> {
+        super::openhl::set_aside(&mut *self.db, account)
+    }
+
     fn account_wallet(&mut self, account: i64) -> anyhow::Result<Option<String>> {
         super::openhl::wallet(&mut *self.db, account)
     }
 
     fn set_account_wallet(&mut self, account: i64, wallet: Option<&str>) -> anyhow::Result<()> {
         super::openhl::set_wallet(&mut *self.db, account, wallet)
-    }
-
-    fn link_account(&mut self, account: i64, sub: &str, rename: Option<&str>) -> anyhow::Result<Result<(), String>> {
-        super::openhl::link(&mut *self.db, account, sub, rename)
     }
 
     fn list_characters(&mut self, account: i64) -> anyhow::Result<Vec<CharacterRow>> {

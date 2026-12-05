@@ -207,7 +207,7 @@ pub fn identify(mode: AuthMode, store: bool, client_id: Option<u64>, user_data: 
         return Ok(Identity::Account { account_id: b.account_id, character_id: b.character_id });
     }
     match mode {
-        AuthMode::Accounts => Err("this server needs an account login".into()),
+        AuthMode::OpenHl => Err("this server needs an account login".into()),
         AuthMode::Dev if !store || hello.bot => Ok(Identity::Ephemeral),
         AuthMode::Dev => match crate::store::valid_character_name(&hello.name) {
             Ok(name) => Ok(Identity::Dev { name }),
@@ -1018,71 +1018,6 @@ pub fn admin_commands(
                 }
                 println!("saving {n} player(s)");
             }
-            // M11 operator recovery (an account without a recovery code, or one that lost it): a
-            // temporary password, printed here only; every session of the account ends. The
-            // player logs in with it and changes it (`/v1/password`).
-            Some("/resetpassword") => {
-                let Some(user) = w.get(1).map(|u| u.to_string()) else {
-                    println!("usage: /resetpassword <account>");
-                    continue;
-                };
-                let temp = match crate::auth::new_recovery_code() {
-                    Ok(c) => crate::auth::normalize_recovery(&c)[..16].to_owned(),
-                    Err(e) => {
-                        println!("/resetpassword: {e:#}");
-                        continue;
-                    }
-                };
-                let hash = match crate::auth::hash_password(&temp) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        println!("/resetpassword: {e:#}");
-                        continue;
-                    }
-                };
-                store.save("reset password", move |r| {
-                    match r.account_by_name(&user)? {
-                        Some(a) if !a.dev => {
-                            r.set_password(a.id, &hash)?;
-                            r.revoke_all_sessions(a.id)?;
-                            println!("/resetpassword: \"{user}\" can now log in with the temporary password {temp} (all sessions ended); ask them to change it");
-                            info!("persist: operator reset the password of \"{user}\"");
-                        }
-                        _ => println!("/resetpassword: no registered account \"{user}\""),
-                    }
-                    Ok(())
-                });
-            }
-            // rc76 (owner ruling 3): `/admin claim` makes the reserved `admin` account once (it can't be
-            // registered over HTTP), with a random password nobody sees; then `/resetpassword admin` prints a
-            // temporary password here, to log in with and change.
-            Some("/admin") if w.get(1).copied() == Some("claim") => {
-                let pw = match crate::auth::new_recovery_code() {
-                    Ok(c) => c,
-                    Err(e) => {
-                        println!("/admin claim: {e:#}");
-                        continue;
-                    }
-                };
-                let hash = match crate::auth::hash_password(&pw) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        println!("/admin claim: {e:#}");
-                        continue;
-                    }
-                };
-                store.save("admin claim", move |r| {
-                    match r.create_account(crate::auth::names::ADMIN, &hash, now())? {
-                        Ok(a) => {
-                            println!("/admin claim: account \"admin\" made (id {}); run /resetpassword admin for a temporary password", a.id);
-                            info!("persist: operator made the admin account");
-                        }
-                        Err(e) => println!("/admin claim: {e} (it exists already: /resetpassword admin)"),
-                    }
-                    Ok(())
-                });
-            }
-            Some("/admin") => println!("usage: /admin claim"),
             Some("/backup") if cfg.db_backups.is_some() => println!("backups: {}", cfg.db_backups.as_deref().unwrap_or_default()),
             Some("/backup") => {
                 start_backup(store, cfg.backup_dir.clone(), cfg.backup_keep);
@@ -1256,7 +1191,7 @@ mod tests {
         let hello = Hello { name: "Ada".into(), version: "x".into(), bot: false, appearance: Default::default() };
         assert_eq!(identify(AuthMode::Dev, true, Some(5), None, &hello, None, None), Ok(Identity::Dev { name: "Ada".into() }));
         assert_eq!(identify(AuthMode::Dev, false, Some(5), None, &hello, None, None), Ok(Identity::Ephemeral));
-        assert!(identify(AuthMode::Accounts, true, Some(5), None, &hello, None, None).is_err());
+        assert!(identify(AuthMode::OpenHl, true, Some(5), None, &hello, None, None).is_err());
         let bot = Hello { bot: true, ..hello.clone() };
         assert_eq!(identify(AuthMode::Dev, true, Some(5), None, &bot, None, None), Ok(Identity::Ephemeral));
         // A token binding counts only once, and only for the client id it was issued to.
@@ -1264,17 +1199,17 @@ mod tests {
         let b = TokenBinding { account_id: 3, character_id: 9 };
         issued.issue(77, b);
         let ud = b.encode();
-        assert!(identify(AuthMode::Accounts, true, Some(78), Some(&ud), &hello, Some(&issued), None).is_err());
-        assert_eq!(identify(AuthMode::Accounts, true, Some(77), Some(&ud), &hello, Some(&issued), None), Ok(Identity::Account { account_id: 3, character_id: 9 }));
-        assert!(identify(AuthMode::Accounts, true, Some(77), Some(&ud), &hello, Some(&issued), None).is_err());
+        assert!(identify(AuthMode::OpenHl, true, Some(78), Some(&ud), &hello, Some(&issued), None).is_err());
+        assert_eq!(identify(AuthMode::OpenHl, true, Some(77), Some(&ud), &hello, Some(&issued), None), Ok(Identity::Account { account_id: 3, character_id: 9 }));
+        assert!(identify(AuthMode::OpenHl, true, Some(77), Some(&ud), &hello, Some(&issued), None).is_err());
         // A join-ticket session's token joins only from that session's address (IPv4-mapped counts as IPv4).
         let home: std::net::IpAddr = "203.0.113.7".parse().unwrap();
         issued.issue_bound(80, b, Some(home));
-        assert!(identify(AuthMode::Accounts, true, Some(80), Some(&ud), &hello, Some(&issued), Some("198.51.100.1".parse().unwrap())).is_err(), "another address");
-        assert!(identify(AuthMode::Accounts, true, Some(80), Some(&ud), &hello, Some(&issued), Some(home)).is_err(), "spent by the refused try");
+        assert!(identify(AuthMode::OpenHl, true, Some(80), Some(&ud), &hello, Some(&issued), Some("198.51.100.1".parse().unwrap())).is_err(), "another address");
+        assert!(identify(AuthMode::OpenHl, true, Some(80), Some(&ud), &hello, Some(&issued), Some(home)).is_err(), "spent by the refused try");
         issued.issue_bound(81, b, Some(home));
-        assert!(identify(AuthMode::Accounts, true, Some(81), Some(&ud), &hello, Some(&issued), None).is_err(), "no address known: refused");
+        assert!(identify(AuthMode::OpenHl, true, Some(81), Some(&ud), &hello, Some(&issued), None).is_err(), "no address known: refused");
         issued.issue_bound(82, b, Some(home));
-        assert!(identify(AuthMode::Accounts, true, Some(82), Some(&ud), &hello, Some(&issued), Some("::ffff:203.0.113.7".parse().unwrap())).is_ok());
+        assert!(identify(AuthMode::OpenHl, true, Some(82), Some(&ud), &hello, Some(&issued), Some("::ffff:203.0.113.7".parse().unwrap())).is_ok());
     }
 }
