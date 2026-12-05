@@ -1,7 +1,7 @@
 # Login: one wallet-backed account for the site and the game
 
-Status: phase 1 is built and tested behind three switches, all off by default
-([Switches](#switches)). It follows the one-click `openhl://` link ([launcher.md](launcher.md)
+Status: phase 1 is built and tested behind switches on the service and the site
+([Switches](#switches)); the launcher has signed in only through the browser since 1.0.7. It follows the one-click `openhl://` link ([launcher.md](launcher.md)
 "Links") and the account service's contract ([accounts.md](accounts.md)).
 
 An OpenHL account signs in with a wallet on Base. People sign in on openhl.app with email, Google
@@ -81,7 +81,8 @@ An account made with a password keeps its id, username, email and characters.
    account with a confirmed address (the recovery code mail, `{username, code}`).
 2. The page then asks for a wallet (email, Google, X or a browser wallet). Proving it attaches it
    to the account, and the password and recovery code are deleted at that moment. Sign-ins the
-   launcher already has keep working.
+   launcher already has keep working. The launcher itself has no password form (1.0.7): this
+   page is the only way back for such an account.
 3. From then on the old routes answer `401 use_wallet` for that account.
 
 If the wallet already made its own account: when that account has never asked for a join ticket
@@ -199,14 +200,16 @@ The game builds nothing a wallet signs. Phase 1 signs a message only; real trans
 
 ## Switches
 
-Everything is off by default; with all three off, OpenHL behaves as before.
+The service and site switches are off by default. The launcher has none: since 1.0.7 it has no
+username and password form, recovery code or password reset for the OpenHL account, and
+`OPENHL_BROWSER_LOGIN` is gone.
 
 | Where | Switch | Off | On |
 |---|---|---|---|
 | Service | `OPENHL_LOGIN=1` (with `OPENHL_LOGIN_ORIGINS`, `OPENHL_SITE_URL`) | no `/v1/login/` routes; tickets carry no wallet | wallet sign-in |
 | Service | `OPENHL_PASSWORDS=open \| no_new \| migrate` | `open`: passwords as before | `no_new`: no new password accounts; `migrate`: no password sign-in either |
 | Site | `login.enabled` in `site/config.json` (or `OPENHL_LOGIN=1` for one build) | no account pages, menu link or script; needs no packages | the account pages; the build needs `npm ci --prefix site --ignore-scripts` |
-| Launcher | on since 1.0.4 (`OPENHL_BROWSER_LOGIN=0` turns it off) | the username and password form | **Sign in** opens the browser; an account from before adds its wallet on openhl.app |
+| Launcher | none (on since 1.0.4; the only way since 1.0.7) | | **Sign in** opens the browser; an account from before adds its wallet on openhl.app |
 | Game server | none | | reads `wallet` from tickets that carry it |
 
 ## Rollout checklist
@@ -233,13 +236,13 @@ In order. Each step can be undone by turning its switch back.
    5. Google, then X: the page comes back signed in (a new account asks for a username).
    6. A browser wallet (MetaMask or similar): the wallet shows the text with `openhl.app` and
       Chain ID 8453; signing signs in.
-   7. A password account made for the test: **Password account**, then a wallet; signing in to
-      the game with the old password now answers "signs in with its wallet".
+   7. A password account made for the test: **Password account**, then a wallet; **Password
+      account** again with the old password now answers "signs in with its wallet".
 5. **Launcher:** **Sign in** opens the page, which brings the launcher forward, signed in; join
    an official realm (it must run `--auth openhl`: with `--auth accounts` Play asks for that
    realm's own username and password). The realm's log shows the OpenHL sign-in; a `player.wallet` plugin or `auth::wallet::of_account` sees the address.
-6. **Release** a launcher where browser sign-in is the default (`browser_sign_in()` returns true
-   unless `OPENHL_BROWSER_LOGIN=0`) together with a server that reads the claim.
+6. **Release** a launcher that signs in through the browser (1.0.4; the only way since 1.0.7)
+   together with a server that reads the claim.
 7. `OPENHL_PASSWORDS=no_new` once that launcher is the released one; `migrate` once older
    launchers are no longer supported.
 

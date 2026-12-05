@@ -1991,7 +1991,6 @@ and joins the official realm (`launcher/flow.rs`, docs/design/launcher.md "Launc
 | `OPENHL_SESSION_FILE` | client | `<OpenHL home>/session.json` | (path override, tests) where remembered sign-ins live: one refresh token per server, re-saved on every rotation, removed on Sign out or when the server refuses it. Never a password. | `client/net/account.rs` `sessions_path` |
 | `OPENHL_NO_WAKE` | client | unset | `1`: PLAY never wakes a sleeping realm (it stops with "<realm> is asleep."): test runs against the live directory. | `client/launcher/flow.rs` `PlayFlow::no_wake` |
 | `OPENHL_UPDATE_URL` | client | the built-in `UPDATE_URL` (empty) | (not a switch) where "Update OpenHL" opens when a realm runs a newer protocol; empty: the button reads "Try again". | `client/launcher/flow.rs` `update_url` |
-| `OPENHL_TEST_ACCOUNT` / `OPENHL_TEST_PASSWORD` / `OPENHL_TEST_REGISTER` | client | unset | (verification only, `--launcher-test live`) the account the live check signs in to or creates. | `client/launcher/frontend.rs` `live_step` |
 
 Server list (v3 only): "This PC" sorts last and the first realm stays selected until the player picks a row
 (`ServersState::{this_pc_last, picked}`); `OPENHL_LAUNCHER_V2=1` restores the old order and selection.

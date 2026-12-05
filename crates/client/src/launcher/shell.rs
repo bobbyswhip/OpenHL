@@ -36,9 +36,74 @@ pub(super) struct ShellRow {
     pub selected: bool,
 }
 
-/// A list that scrolls with the mouse wheel (`ui::scroll_list`).
+/// A list that scrolls with the mouse wheel (`ui::scroll_list`) and shows a bar while its rows
+/// don't fit (`scroll_bars`).
 #[derive(Component)]
 pub(super) struct ScrollList;
+
+/// A [`ScrollList`]'s bar: drawn at the list's right edge, dragged with the mouse.
+#[derive(Component)]
+pub(super) struct ScrollThumb;
+
+/// The bar's width and least height (px).
+const BAR_W: f32 = 5.0;
+const BAR_MIN_H: f32 = 28.0;
+
+/// The bar's height and top for a list `view` px tall showing `content` px, scrolled to `pos`;
+/// `None` when everything fits.
+pub(super) fn bar_rect(view: f32, content: f32, pos: f32) -> Option<(f32, f32)> {
+    let max = content - view;
+    if max < 1.0 || view < 1.0 {
+        return None;
+    }
+    let h = (view * view / content).clamp(BAR_MIN_H.min(view), view);
+    Some((h, (view - h) * (pos / max).clamp(0.0, 1.0)))
+}
+
+/// Keeps every [`ScrollList`] inside its rows, and its bar ([`ScrollThumb`]) where the list is: the
+/// bar shows only while rows are cut off, and dragging it scrolls.
+pub(super) fn scroll_bars(
+    mut commands: Commands,
+    theme: Res<UiTheme>,
+    motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
+    mut lists: Query<(Entity, &ComputedNode, &mut ScrollPosition, Option<&Children>), With<ScrollList>>,
+    mut thumbs: Query<(&mut Node, &Interaction), With<ScrollThumb>>,
+) {
+    for (list, c, mut pos, kids) in &mut lists {
+        let (view, content) = (c.size.y * c.inverse_scale_factor, c.content_size.y * c.inverse_scale_factor);
+        let max = (content - view).max(0.0);
+        let thumb = kids.and_then(|k| k.iter().find(|e| thumbs.contains(*e)));
+        let dragged = thumb.and_then(|t| thumbs.get(t).ok()).is_some_and(|(_, i)| *i == Interaction::Pressed);
+        let mut y = pos.y;
+        if let (true, Some((h, _))) = (dragged, bar_rect(view, content, y)) {
+            y += motion.delta.y * max / (view - h).max(1.0);
+        }
+        let y = y.clamp(0.0, max);
+        if pos.y != y {
+            pos.y = y;
+        }
+        match (bar_rect(view, content, y), thumb.and_then(|t| thumbs.get_mut(t).ok())) {
+            (Some((h, top)), Some((mut n, _))) => {
+                if n.display != Display::Flex || n.height != px(h) || n.top != px(top) {
+                    (n.display, n.height, n.top) = (Display::Flex, px(h), px(top));
+                }
+            }
+            (Some((h, top)), None) => {
+                commands.spawn((
+                    ScrollThumb,
+                    Interaction::default(),
+                    bevy::ui::IgnoreScroll(BVec2::new(false, true)),
+                    Node { position_type: PositionType::Absolute, right: px(0), top: px(top), width: px(BAR_W), height: px(h), border_radius: BorderRadius::all(px(BAR_W / 2.0)), ..default() },
+                    BackgroundColor(theme.gold.with_alpha(0.6)),
+                    ZIndex(1),
+                    ChildOf(list),
+                ));
+            }
+            (None, Some((mut n, _))) if n.display != Display::None => n.display = Display::None,
+            _ => {}
+        }
+    }
+}
 
 /// The Settings tab's pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1112,13 +1177,19 @@ pub(super) fn settings(commands: &mut Commands, panel: Entity, st: &LauncherStat
             Some(a) => {
                 setting_row(commands, body, theme, "Account", a.session.account(), rw, s);
                 setting_row(commands, body, theme, "Server", a.session.server.clone(), rw, s);
-                commands.spawn((theme.text("CHANGE PASSWORD", 14.0 * s, theme.gold, FontRole::Header), ChildOf(body)));
-                let old = "*".repeat(st.old_password.chars().count());
-                input(commands, body, theme, &old, "current password", Act::FocusOldPassword, st.focus == Focus::OldPassword, rw.min(460.0 * s), s);
-                let new = "*".repeat(st.new_password.chars().count());
-                input(commands, body, theme, &new, "new password (8+ characters)", Act::FocusNewPassword, st.focus == Focus::NewPassword, rw.min(460.0 * s), s);
+                // (A server's own account has a password; an OpenHL sign-in has none.)
+                let own = !a.session.openhl();
+                if own {
+                    commands.spawn((theme.text("CHANGE PASSWORD", 14.0 * s, theme.gold, FontRole::Header), ChildOf(body)));
+                    let old = "*".repeat(st.old_password.chars().count());
+                    input(commands, body, theme, &old, "current password", Act::FocusOldPassword, st.focus == Focus::OldPassword, rw.min(460.0 * s), s);
+                    let new = "*".repeat(st.new_password.chars().count());
+                    input(commands, body, theme, &new, "new password (8+ characters)", Act::FocusNewPassword, st.focus == Focus::NewPassword, rw.min(460.0 * s), s);
+                }
                 let r = rowbox(commands, body, 6.0 * s);
-                button(commands, r, theme, if st.job.is_some() { "Please wait..." } else { "Change password" }, Act::ChangePassword, false, s);
+                if own {
+                    button(commands, r, theme, if st.job.is_some() { "Please wait..." } else { "Change password" }, Act::ChangePassword, false, s);
+                }
                 button(commands, r, theme, if st.v3 { "Sign out" } else { "Log out" }, Act::Logout, false, s);
             }
             None if st.v3 => {
@@ -1258,7 +1329,7 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
                 button(commands, r, theme, if st.job.is_some() { "Please wait…" } else { "Change password" }, Act::ChangePassword, false, s);
                 button(commands, r, theme, "Sign out", Act::Logout, false, s);
             }
-            (None, Some(c)) => openhl_account(commands, body, st, theme, &c.username(), rw, s),
+            (None, Some(c)) => openhl_account(commands, body, theme, &c.username(), rw, s),
             (None, None) => {
                 button(commands, body, theme, "Sign in", Act::SignInAccount, false, s);
             }
@@ -1269,39 +1340,13 @@ fn settings_v3(commands: &mut Commands, body: Entity, st: &LauncherState, theme:
     }
 }
 
-/// Settings > Account for the OpenHL account: its name; the email (Add email, then the emailed code and
-/// Verify); the current password (it confirms a new password and an email) and a new one. With browser
-/// sign-in the account has no password here: its name, its page on openhl.app, Sign out.
-fn openhl_account(commands: &mut Commands, body: Entity, st: &LauncherState, theme: &UiTheme, name: &str, rw: f32, s: f32) {
-    let fw = rw.min(400.0 * s);
-    let busy = st.job.is_some();
+/// Settings > Account for the OpenHL account: its name, its page on openhl.app (its wallets live there),
+/// Sign out.
+fn openhl_account(commands: &mut Commands, body: Entity, theme: &UiTheme, name: &str, rw: f32, s: f32) {
     vrow(commands, body, theme, "Account", name.to_owned(), None, rw, s);
-    if st.browser_login {
-        let r = rowbox(commands, body, 8.0 * s);
-        commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), column_gap: px(8.0 * s), flex_wrap: FlexWrap::Wrap, ..default() });
-        button(commands, r, theme, "Account page", Act::OpenHlPage, false, s);
-        button(commands, r, theme, "Sign out", Act::OpenHlSignOut, false, s);
-        return;
-    }
-    let gap = |commands: &mut Commands| {
-        commands.spawn((Node { height: px(10.0 * s), ..default() }, ChildOf(body)));
-    };
-    gap(commands);
-    if st.email_pending {
-        super::menu::field(commands, body, theme, &st.code_typed, "Code", Act::FocusEmailCode, st.focus == Focus::EmailCode, fw, s);
-    } else {
-        super::menu::field(commands, body, theme, &st.email_typed, "Email", Act::FocusEmail, st.focus == Focus::Email, fw, s);
-    }
-    gap(commands);
-    let old = "*".repeat(st.old_password.chars().count());
-    super::menu::field(commands, body, theme, &old, "Current password", Act::FocusOldPassword, st.focus == Focus::OldPassword, fw, s);
-    let new = "*".repeat(st.new_password.chars().count());
-    super::menu::field(commands, body, theme, &new, "New password", Act::FocusNewPassword, st.focus == Focus::NewPassword, fw, s);
     let r = rowbox(commands, body, 8.0 * s);
     commands.entity(r).insert(Node { margin: UiRect::top(px(6.0 * s)), column_gap: px(8.0 * s), flex_wrap: FlexWrap::Wrap, ..default() });
-    let wait = "Please wait…";
-    button(commands, r, theme, if busy { wait } else { "Change password" }, Act::ChangePassword, false, s);
-    button(commands, r, theme, if st.email_pending { "Verify" } else { "Add email" }, Act::OpenHlEmail, false, s);
+    button(commands, r, theme, "Account page", Act::OpenHlPage, false, s);
     button(commands, r, theme, "Sign out", Act::OpenHlSignOut, false, s);
 }
 
@@ -1539,6 +1584,16 @@ pub(super) fn tick(
 
 #[cfg(test)]
 mod tests {
+    /// The bar: none while everything fits, else as tall as the share shown and at the scrolled share.
+    #[test]
+    fn scroll_bar_rect() {
+        assert_eq!(super::bar_rect(250.0, 250.0, 0.0), None);
+        assert_eq!(super::bar_rect(250.0, 500.0, 0.0), Some((125.0, 0.0)));
+        assert_eq!(super::bar_rect(250.0, 500.0, 250.0), Some((125.0, 125.0)));
+        assert_eq!(super::bar_rect(250.0, 500.0, 900.0), Some((125.0, 125.0)), "past the end");
+        assert_eq!(super::bar_rect(250.0, 25000.0, 0.0).unwrap().0, 28.0, "never too small to grab");
+    }
+
     use super::*;
 
     #[test]

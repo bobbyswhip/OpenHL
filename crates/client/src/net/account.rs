@@ -926,12 +926,8 @@ mod tests {
         let (game, fp, seen) = tls_mock(openhl_game);
         super::super::openhl::set_current(None);
         assert!(matches!(sign_in(&game, None), SignIn::NeedOpenHl));
-        let (base, svc) = super::super::openhl::tests::mock(vec![
-            ("200 OK", r#"{"account":"a1","username":"Ada_99","token":"TOK","expires_s":1}"#.into()),
-            ("200 OK", r#"{"ticket":"P.S","expires_s":60}"#.into()),
-        ]);
-        let central = super::super::openhl::CentralAccount::login(&base, "Ada_99", "long enough pw").unwrap();
-        super::super::openhl::set_current(Some(central));
+        let (base, svc) = super::super::openhl::tests::mock(vec![("200 OK", r#"{"ticket":"P.S","expires_s":60}"#.into())]);
+        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::for_test(&base, "Ada_99", "TOK")));
         let s = match sign_in(&game, None) {
             SignIn::Session(s) => s,
             other => panic!("{other:?}"),
@@ -941,7 +937,7 @@ mod tests {
         s.remember();
         assert!(Sessions::load().get(&game).is_some_and(|x| x.openhl), "remembered as an OpenHL session");
         let svc_seen = svc.join().unwrap();
-        let body = super::super::openhl::tests::body(&svc_seen[1]);
+        let body = super::super::openhl::tests::body(&svc_seen[0]);
         assert_eq!(body["cert"], fingerprint_hex(&fp), "the ticket names the certificate just seen");
         assert_eq!(body["server"], server_key(&game));
         let reqs = seen.lock().unwrap().clone();
@@ -952,22 +948,19 @@ mod tests {
         assert!(Sessions::load().get(&game).is_none());
         // Certificate changed: refused before any ticket (the service would panic on an unscripted request).
         assert!(trust(&game, &fingerprint_hex(&[7u8; 32])));
-        let (base2, svc2) = super::super::openhl::tests::mock(vec![("200 OK", r#"{"account":"a1","username":"Ada_99","token":"TOK2","expires_s":1}"#.into())]);
-        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::login(&base2, "Ada_99", "long enough pw").unwrap()));
+        let (base2, svc2) = super::super::openhl::tests::mock(vec![]);
+        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::for_test(&base2, "Ada_99", "TOK2")));
         let n = seen.lock().unwrap().len();
         assert!(matches!(sign_in(&game, None), SignIn::Failed(AccountError::PinMismatch { .. })));
         assert_eq!(seen.lock().unwrap().len(), n, "nothing sent to a server whose certificate changed");
-        assert_eq!(svc2.join().unwrap().len(), 1, "no ticket asked for");
+        assert!(svc2.join().unwrap().is_empty(), "no ticket asked for");
         // A local name to claim.
         let (claim_game, _, _) = tls_mock(|p| match p {
             "/v1/health" => ("200 OK", r#"{"auth":"openhl"}"#.into()),
             _ => ("409 Conflict", r#"{"error":"an account named Ada_99 already exists","code":"claim_required"}"#.into()),
         });
-        let (base3, _svc3) = super::super::openhl::tests::mock(vec![
-            ("200 OK", r#"{"account":"a1","username":"Ada_99","token":"TOK3","expires_s":1}"#.into()),
-            ("200 OK", r#"{"ticket":"P.S","expires_s":60}"#.into()),
-        ]);
-        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::login(&base3, "Ada_99", "long enough pw").unwrap()));
+        let (base3, _svc3) = super::super::openhl::tests::mock(vec![("200 OK", r#"{"ticket":"P.S","expires_s":60}"#.into())]);
+        super::super::openhl::set_current(Some(super::super::openhl::CentralAccount::for_test(&base3, "Ada_99", "TOK3")));
         assert!(matches!(sign_in(&claim_game, None), SignIn::Claim(n) if n == "Ada_99"));
         super::super::openhl::set_current(None);
         unsafe {

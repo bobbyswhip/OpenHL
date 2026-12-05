@@ -147,10 +147,10 @@ PLAY always goes to the realm, and This PC / offline live only in Servers.
 ### Verification (v3)
 
 - `--launcher-test sheet`: every screen and PLAY state set directly (no network), one shot each
-  (`<stem>-NN-<name>.png`): account create / typed / waking / error / sign-in, main, finding,
+  (`<stem>-NN-<name>.png`): account sign-in / waking / error, main, finding,
   waking, connecting, each failure, the recovery code, Servers, Character, Settings, Account.
-- `--launcher-test live` with `OPENHL_TEST_ACCOUNT` / `OPENHL_TEST_PASSWORD` (`OPENHL_TEST_REGISTER=1`
-  creates it) and `OPENHL_NO_WAKE=1`: the real directory and join, shots on the way and in game.
+- `--launcher-test live` with `OPENHL_NO_WAKE=1`: Sign in (finished in the browser), the real
+  directory and join, shots on the way and in game.
 - `--launcher-test main` / `account`: one screen.
 - Unit tests: `launcher::flow` (up / asleep / 503 / full / errors / cancel, and a whole press
   against a local plain-HTTP directory and a local TLS server answering 503 then 200; never the

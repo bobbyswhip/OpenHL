@@ -155,9 +155,8 @@ pub(crate) enum TestStep {
     /// Servers, Character, Settings), the states set directly (no network), one screenshot each
     /// next to `--screenshot` (`<stem>-<n>-<name>.png`).
     Sheet,
-    /// v3, against the configured realms directory: sign in (or create) the account named by
-    /// `OPENHL_TEST_ACCOUNT` (password `OPENHL_TEST_PASSWORD`; `OPENHL_TEST_REGISTER=1` creates it)
-    /// through the account screen, then PLAY, shots on the way and once in game.
+    /// v3, against the configured realms directory: the account screen's Sign in (finished in the
+    /// browser), then PLAY, shots on the way and once in game.
     Live,
 }
 

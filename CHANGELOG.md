@@ -8,6 +8,17 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-05
+
+### Changed
+
+- [security] The launcher signs in to your OpenHL account only through your browser: its username and password form, recovery code and password reset are gone. An account from before adds a wallet once on openhl.app and keeps its characters.
+- [security] The plugin runtime (wasmtime) is updated to 51.0.1, which fixes the security advisories published against the version before.
+
+### Fixed
+
+- [fixes] The update's list of changes shows a scroll bar when it is longer than the popup, and the popup fits a small window.
+
 ## [1.0.6] - 2026-12-03
 
 ### Changed

@@ -234,7 +234,7 @@ impl Plugin for FrontEndPlugin {
             .add_systems(Update, (menu_budget.before(TierSystems), menu_frames, cursor_policy))
             .add_systems(
                 Update,
-                (ui::link_handoff, ui::poll_jobs, super::shell::tick, ui::escape_back, ui::keyboard, ui::clicks, ui::scroll_list, ui::hl_watch, ui::redraw, super::menu::flow_line, super::menu::btn_visuals, super::menu::update_glow, super::menu::nav_visuals, super::shell::row_visuals, super::shell::reveal)
+                (ui::link_handoff, ui::poll_jobs, super::shell::tick, ui::escape_back, ui::keyboard, ui::clicks, ui::scroll_list, super::shell::scroll_bars, ui::hl_watch, ui::redraw, super::menu::flow_line, super::menu::btn_visuals, super::menu::update_glow, super::menu::nav_visuals, super::shell::row_visuals, super::shell::reveal)
                     .chain()
                     .after(launcher_root)
                     .before(handle_requests)
@@ -2475,12 +2475,10 @@ fn tour_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, f
 }
 
 /// The `--launcher-test sheet` stops: (shot name, settle s).
-const SHEET: [(&str, f32); 30] = [
-    ("account-create", 3.0),
-    ("account-create-typed", 1.5),
+const SHEET: [(&str, f32); 28] = [
+    ("account-signin", 3.0),
     ("account-waking", 1.5),
     ("account-error", 1.5),
-    ("account-signin", 1.5),
     ("main", 2.0),
     // 1.0.1: the "Update available" notice (a release set directly; the check never runs in a test).
     ("main-update", 1.5),
@@ -2506,7 +2504,7 @@ const SHEET: [(&str, f32); 30] = [
     ("servers-recent", 1.5),
     ("servers-hosting", 1.5),
     ("account-server", 1.5),
-    // OpenHL accounts: a local account to claim on a server, and Forgot password.
+    // A local account to claim on an OpenHL server, and a server's own Forgot password.
     ("account-claim", 1.5),
     ("account-reset", 1.5),
     ("character", 4.0),
@@ -2530,34 +2528,15 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
     ls.update = Default::default();
     let fail = |ls: &mut LauncherState, f: Fail| ls.flow.machine.force(now, Phase::Failed(f), None);
     match SHEET[i].0 {
-        "account-create" => {
-            ls.screen = Screen::Login;
-            ls.sign_in = false;
-            ls.login_name.clear();
-            ls.password.clear();
-            ls.focus = ui::Focus::Login;
-        }
-        "account-create-typed" => {
-            ls.screen = Screen::Login;
-            ls.login_name = "Ada".into();
-            ls.password = "correcthorse".into();
-            ls.focus = ui::Focus::Password;
-        }
         "account-waking" => {
             ls.screen = Screen::Login;
             ls.flow.machine.force(now, Phase::Waking { name: realm }, Some(134.0));
         }
         "account-error" => {
             ls.screen = Screen::Login;
-            ls.sign_in = true;
-            ls.password.clear();
-            fail(ls, Fail::Account("invalid username or password".into()));
+            fail(ls, Fail::Account("the sign-in was not completed".into()));
         }
-        "account-signin" => {
-            ls.screen = Screen::Login;
-            ls.sign_in = true;
-            ls.password.clear();
-        }
+        "account-signin" => ls.screen = Screen::Login,
         "main" => ls.screen = Screen::Main,
         "main-update" => {
             ls.screen = Screen::Main;
@@ -2570,7 +2549,13 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
         }
         "main-update-notes" => {
             ls.screen = Screen::Main;
-            let notes = "### Added\n\n- [installer] A version that crashes can fix itself: OpenHL looks for a newer version every time it starts and offers it on the main menu.\n\n### Fixed\n\n- [fixes] The website's **Show my characters** opens OpenHL by itself, and the page updates once you confirm in the game.\n- [performance] PCs with 16 GB of RAM no longer close the game while it loads.";
+            let notes = "### Added\n\n- [installer] A version that crashes can fix itself: OpenHL looks for a newer version every time it starts and offers it on the main menu.\n\n### Fixed\n\n- [fixes] The website's **Show my characters** opens OpenHL by itself, and the page updates once you confirm in the game.\n- [performance] PCs with 16 GB of RAM no longer close the game while it loads.
+- [npcs] The castle ghosts drift through the halls and walls instead of hanging in one place.
+- [fixes] A student no longer shows as a floating head.
+- [fixes] Snow and rain stay out of tall halls.
+- [fixes] The clock tower pendulum swings smoothly.
+- [performance] Slower computers run smoother indoors.
+- [performance] The log notes the frame rate once a minute.";
             ls.update.release = Some(super::update::Release { version: "1.0.2".into(), tag: "v1.0.2".into(), setup: None, notes: notes.into() });
             ls.update.popup = true;
         }
@@ -2617,6 +2602,7 @@ fn sheet_apply(i: usize, ls: &mut LauncherState) {
         }
         "account-reset" => {
             ls.screen = Screen::Login;
+            ls.account_target = Some(ui::AccountTarget { addr: "192.168.1.20:5000".into(), name: "Ada's server".into(), realm: false, openhl: false });
             ls.acct_form = ui::AcctForm::Recover;
             ls.login_name = "Ada".into();
             ls.focus = ui::Focus::RecoveryCode;
@@ -2679,8 +2665,8 @@ fn sheet_step(commands: &mut Commands, ls: &mut LauncherState, test: &TestMode, 
     }
 }
 
-/// One tick of `--launcher-test live` (see [`TestStep::Live`]): the account screen, sign in (or
-/// create), the main menu, PLAY, in game. Shots `<stem>-<n>-<name>.png`. `OPENHL_NO_WAKE=1`
+/// One tick of `--launcher-test live` (see [`TestStep::Live`]): the account screen, sign in (through
+/// the browser), the main menu, PLAY, in game. Shots `<stem>-<n>-<name>.png`. `OPENHL_NO_WAKE=1`
 /// keeps it from waking a sleeping realm (it stops with "<realm> is asleep." on screen).
 fn live_step(
     commands: &mut Commands,
@@ -2729,17 +2715,12 @@ fn live_step(
                 *stage = 2; // (the shot steps to 3: PLAY)
             }
         }
-        // 1: the first-run account screen, typed (the password never logged).
+        // 1: the first-run account screen.
         0 if t >= test.menu_secs && settled && (p.menu_ready || t > 150.0) => {
-            let user = std::env::var("OPENHL_TEST_ACCOUNT").unwrap_or_default();
-            ls.login_name = user.clone();
-            ls.password = std::env::var("OPENHL_TEST_PASSWORD").unwrap_or_default();
-            ls.sign_in = !std::env::var("OPENHL_TEST_REGISTER").is_ok_and(|v| v == "1");
-            ls.dirty = true;
-            info!("live: account screen as \"{user}\" ({})", if ls.sign_in { "sign in" } else { "create" });
+            info!("live: account screen");
             shot("account", pending);
         }
-        // 2: submit; wait for the sign-in (the realm may need waking: never here, OPENHL_NO_WAKE).
+        // 2: Sign in (in the browser); wait for the sign-in (the realm may need waking: never here, OPENHL_NO_WAKE).
         1 => {
             if first {
                 ui::run(&ui::Act::LoginContinue, ls);
@@ -2762,7 +2743,7 @@ fn live_step(
                 _ => {}
             }
         }
-        // 3: the recovery code (a new account), then the main menu.
+        // 3: a server's recovery code (a new account there), then the main menu.
         2 => {
             if ls.recovery_shown.is_some() {
                 ui::run(&ui::Act::AckRecoveryCode, ls);

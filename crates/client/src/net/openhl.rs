@@ -2,7 +2,7 @@
 //!
 //! The account service is reached over CA-verified HTTPS (`shared::account::public_request`, IPv4 first, so a
 //! join ticket names the address the game server will see) at the launcher's service URL (the realms one).
-//! Game servers never get the password or the sign-in token: [`CentralAccount::ticket`] asks the service for
+//! Game servers never get the sign-in token: [`CentralAccount::ticket`] asks the service for
 //! a 60-second, single-use ticket for one server (its normalised key and the certificate this PC pinned), and
 //! only that ticket goes to the server (`net::account::AccountSession::with_ticket`).
 //!
@@ -10,9 +10,9 @@
 //! token ends the whole chain on the service), a refresh replaces it, and the current one is kept sealed on
 //! disk (`net::protect`, `<home>/openhl_account.json`; `OPENHL_ACCOUNT_FILE` overrides the path;
 //! `OPENHL_REMEMBER_SESSION=0`: never written or read). `bad_token` / `revoked` sign out at once ([`signed_out`]
-//! says why). Tokens, passwords and codes are never logged.
+//! says why). Tokens and codes are never logged.
 //!
-//! Browser sign-in (docs/design/login.md, on with [`browser_sign_in`]): the launcher holds no wallet and
+//! The launcher signs in only through the browser (docs/design/login.md): it holds no wallet and
 //! signs nothing with one. [`begin`] asks the service for a sign-in request bound to a P-256 key made for
 //! this one attempt and gives the page to open on openhl.app; the player signs in and approves there; the
 //! page opens `openhl://auth/<code>`, and [`finish`] redeems that code with the key's signature for an
@@ -61,15 +61,8 @@ impl ServiceError {
             return self.message.clone();
         }
         match self.code.as_str() {
-            "bad_login" => "Wrong username or password.",
-            "username_taken" => "That username is taken.",
-            "bad_username" => "Use 3 to 16 letters, digits or _.",
-            "weak_password" => "Use a longer password (10 or more characters).",
-            "bad_email" => "That email address doesn't look right.",
             "bad_code" => "That code isn't right.",
             "locked" | "rate_limited" => "Too many tries. Wait a minute and try again.",
-            "email_limit" => "That email address is used by too many accounts.",
-            "mail_unavailable" => "Email can't be sent right now. Try again later.",
             "revoked" => "You were signed out because your sign-in was used somewhere else. Sign in again.",
             "bad_token" => "Your sign-in has ended. Sign in again.",
             _ => "OpenHL couldn't do that right now.",
@@ -122,18 +115,6 @@ pub fn valid_username(u: &str) -> bool {
     (3..=16).contains(&u.len()) && u.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// The service's password rule (the service also refuses the username and common passwords).
-pub fn valid_password(p: &str) -> bool {
-    (10..=128).contains(&p.chars().count())
-}
-
-/// A typed code as sent: the 24-character recovery code (shown at registration) goes as `recovery`, the
-/// emailed code as `code`; spaces and dashes are dropped.
-pub fn code_field(typed: &str) -> (&'static str, String) {
-    let c: String = typed.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    (if c.len() == 24 { "recovery" } else { "code" }, c)
-}
-
 /// The signed-in OpenHL account.
 pub struct CentralAccount {
     base: String,
@@ -148,15 +129,6 @@ impl std::fmt::Debug for CentralAccount {
     }
 }
 
-/// What registering gives besides the sign-in.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Registered {
-    /// The recovery code, shown once.
-    pub recovery: String,
-    /// A 6-digit code went to the email address given.
-    pub email_pending: bool,
-}
-
 impl CentralAccount {
     fn new(base: &str, username: &str, token: String) -> Arc<CentralAccount> {
         Arc::new(CentralAccount { base: base.trim_end_matches('/').to_owned(), username: clean(username), token: Mutex::new(token) })
@@ -168,37 +140,10 @@ impl CentralAccount {
         Ok(Self::new(base, name, token))
     }
 
-    /// `POST /v1/account/register`.
-    pub fn register(base: &str, username: &str, password: &str, email: Option<&str>) -> Result<(Arc<CentralAccount>, Registered), ServiceError> {
-        let mut body = json!({ "username": username.trim(), "password": password });
-        if let Some(e) = email.map(str::trim).filter(|e| !e.is_empty()) {
-            body["email"] = e.into();
-        }
-        let (_, v) = call(base, "POST", "/v1/account/register", Some(&body))?;
-        let acct = Self::signed_in(base, username.trim(), &v)?;
-        let recovery = opaque(&v, "recovery", 64).ok_or_else(bad_answer)?;
-        Ok((acct, Registered { recovery, email_pending: v.get("email").and_then(Value::as_str) == Some("pending") }))
-    }
-
-    /// `POST /v1/account/login`.
-    pub fn login(base: &str, username: &str, password: &str) -> Result<Arc<CentralAccount>, ServiceError> {
-        let (_, v) = call(base, "POST", "/v1/account/login", Some(&json!({ "username": username.trim(), "password": password })))?;
-        Self::signed_in(base, username.trim(), &v)
-    }
-
-    /// `POST /v1/account/recover/start`: a code to the account's email, if it has one (always "ok").
-    pub fn recover_start(base: &str, username: &str) -> Result<(), ServiceError> {
-        call(base, "POST", "/v1/account/recover/start", Some(&json!({ "username": username.trim() }))).map(|_| ())
-    }
-
-    /// `POST /v1/account/recover` with the recovery code or the emailed code ([`code_field`]). Signs in; a
-    /// recovery code comes back replaced (the new one, to show once).
-    pub fn recover(base: &str, username: &str, code: &str, password: &str) -> Result<(Arc<CentralAccount>, Option<String>), ServiceError> {
-        let (field, code) = code_field(code);
-        let mut body = json!({ "username": username.trim(), "password": password });
-        body[field] = code.into();
-        let (_, v) = call(base, "POST", "/v1/account/recover", Some(&body))?;
-        Ok((Self::signed_in(base, username.trim(), &v)?, opaque(&v, "recovery", 64)))
+    /// A sign-in made in a test (a local mock's token): no service call.
+    #[cfg(test)]
+    pub(crate) fn for_test(base: &str, username: &str, token: &str) -> Arc<CentralAccount> {
+        Self::new(base, username, token.to_owned())
     }
 
     pub fn username(&self) -> String {
@@ -239,22 +184,6 @@ impl CentralAccount {
     pub fn ticket(&self, server: &str, cert: &str) -> Result<String, ServiceError> {
         let v = self.with_token("/v1/ticket", json!({ "server": server, "cert": cert }))?;
         opaque(&v, "ticket", 2048).ok_or_else(bad_answer)
-    }
-
-    /// `POST /v1/account/password` (every other sign-in ends; this one goes on).
-    pub fn change_password(&self, old: &str, new: &str) -> Result<(), ServiceError> {
-        self.with_token("/v1/account/password", json!({ "old": old, "new": new })).map(|_| ())
-    }
-
-    /// `POST /v1/account/email`: a 6-digit code goes to `email`.
-    pub fn add_email(&self, password: &str, email: &str) -> Result<(), ServiceError> {
-        self.with_token("/v1/account/email", json!({ "password": password, "email": email.trim() })).map(|_| ())
-    }
-
-    /// `POST /v1/account/email/verify`: the address is saved now.
-    pub fn verify_email(&self, code: &str) -> Result<(), ServiceError> {
-        let code: String = code.chars().filter(char::is_ascii_digit).collect();
-        self.with_token("/v1/account/email/verify", json!({ "code": code })).map(|_| ())
     }
 
     /// `POST /v1/login/approval`: asks the player to sign `text` (1 to 200 printable characters) with their
@@ -326,17 +255,6 @@ impl CentralAccount {
         let name = v.get("username").and_then(Value::as_str).filter(|n| valid_username(n))?;
         let token = opaque(&v, "token", 512)?;
         Some(Self::new(base, name, token))
-    }
-}
-
-/// Browser sign-in is the default (1.0.4): the account screen opens openhl.app instead of asking for a password
-/// (docs/design/login.md "Rollout"). `OPENHL_BROWSER_LOGIN=0` brings the password form back; unit tests start
-/// with it off unless they set `1`.
-pub fn browser_sign_in() -> bool {
-    match std::env::var("OPENHL_BROWSER_LOGIN").ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => !cfg!(test),
     }
 }
 
@@ -423,8 +341,9 @@ pub fn waiting() -> bool {
     WAITING.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-/// Forgets the waiting browser sign-in (the player went another way).
-pub fn cancel() {
+/// Forgets the waiting browser sign-in (a test's clean start).
+#[cfg(test)]
+pub(crate) fn cancel() {
     *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -538,10 +457,6 @@ pub(crate) mod tests {
     #[test]
     fn rules_and_codes() {
         assert!(valid_username("Ada_99") && !valid_username("ab") && !valid_username("a-b") && !valid_username(&"x".repeat(17)));
-        assert!(valid_password("ten chars!") && !valid_password("nine char"));
-        assert_eq!(code_field("ABCD-EFGH-IJKL-MNOP-QRST-UVWX"), ("recovery", "ABCDEFGHIJKLMNOPQRSTUVWX".into()));
-        assert_eq!(code_field("123 456"), ("code", "123456".into()));
-        assert_eq!(code_field("AB12CD34"), ("code", "AB12CD34".into()));
         let e = ServiceError { status: 401, code: "revoked".into(), message: String::new() };
         assert!(e.ends_sign_in());
         assert!(e.sentence().contains("somewhere else"));
@@ -550,9 +465,9 @@ pub(crate) mod tests {
         assert!(matches!(net.into_account(), AccountError::Network(_)));
     }
 
-    /// Against a local mock: register (the recovery code once, the email pending), a ticket (the token in the
-    /// body, never a header; the token kept), a refresh (replaced and saved sealed), a refused password change
-    /// (the service's sentence, cleaned), and `revoked` (signed out at once, saying why).
+    /// Against a local mock: a ticket (the token in the body, never a header; the token kept), a refresh
+    /// (replaced and saved sealed), a refused ticket (the service's sentence, cleaned), and `revoked` (signed
+    /// out at once, saying why). No token in logs.
     #[test]
     fn against_a_local_mock() {
         let _g = super::super::account::PIN_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,14 +476,13 @@ pub(crate) mod tests {
         // SAFETY: tests that touch these env vars hold PIN_ENV_LOCK.
         unsafe { std::env::set_var("OPENHL_ACCOUNT_FILE", &file) };
         let (base, h) = mock(vec![
-            ("201 Created", r#"{"account":"a1","username":"Ada_99","recovery":"ABCDEFGHIJKLMNOPQRSTUVWX","token":"TOKEN0","expires_s":2592000,"email":"pending"}"#.into()),
             ("200 OK", r#"{"ticket":"PAYLOAD.SIG","expires_s":60}"#.into()),
             ("200 OK", r#"{"token":"TOKEN1","expires_s":2592000}"#.into()),
-            ("400 Bad Request", "{\"error\":\"weak_password\",\"message\":\"Too short.\\u0007\"}".into()),
+            ("400 Bad Request", "{\"error\":\"bad_server\",\"message\":\"Too short.\\u0007\"}".into()),
             ("401 Unauthorized", r#"{"error":"revoked","message":""}"#.into()),
         ]);
-        let (a, reg) = CentralAccount::register(&base, "Ada_99", "long enough pw", Some("ada@example.com")).unwrap();
-        assert_eq!(reg, Registered { recovery: "ABCDEFGHIJKLMNOPQRSTUVWX".into(), email_pending: true });
+        let a = CentralAccount::for_test(&base, "Ada_99", "TOKEN0");
+        assert!(!format!("{a:?}").contains("TOKEN0"), "no token in logs");
         set_current(Some(a.clone()));
         assert_eq!(a.ticket("play.example.com:5000", "AA:BB").unwrap(), "PAYLOAD.SIG");
         a.refresh().unwrap();
@@ -579,8 +493,8 @@ pub(crate) mod tests {
         if cfg!(windows) {
             assert!(!std::fs::read(&file).unwrap().windows(6).any(|w| w == b"TOKEN1"), "sealed on disk");
         }
-        let e = a.change_password("long enough pw", "short").unwrap_err();
-        assert_eq!((e.code.as_str(), e.sentence().as_str()), ("weak_password", "Too short."));
+        let e = a.ticket("play.example.com:5000", "AA:BB").unwrap_err();
+        assert_eq!((e.code.as_str(), e.sentence().as_str()), ("bad_server", "Too short."));
         assert!(current().is_some());
         let e = a.ticket("play.example.com:5000", "AA:BB").unwrap_err();
         assert!(e.ends_sign_in());
@@ -588,12 +502,10 @@ pub(crate) mod tests {
         assert!(signed_out().unwrap().contains("somewhere else"));
         assert_eq!(signed_out(), None, "said once");
         let seen = h.join().unwrap();
-        assert!(seen[0].starts_with("POST /v1/account/register HTTP/1.0"));
-        assert_eq!(body(&seen[0]), json!({"username":"Ada_99","password":"long enough pw","email":"ada@example.com"}));
-        assert!(seen[1].starts_with("POST /v1/ticket "));
-        assert_eq!(body(&seen[1]), json!({"server":"play.example.com:5000","cert":"AA:BB","token":"TOKEN0"}));
-        assert_eq!(body(&seen[2])["token"], "TOKEN0");
-        assert_eq!(body(&seen[3])["token"], "TOKEN1", "the replaced token from then on");
+        assert!(seen[0].starts_with("POST /v1/ticket HTTP/1.0"));
+        assert_eq!(body(&seen[0]), json!({"server":"play.example.com:5000","cert":"AA:BB","token":"TOKEN0"}));
+        assert_eq!(body(&seen[1])["token"], "TOKEN0");
+        assert_eq!(body(&seen[2])["token"], "TOKEN1", "the replaced token from then on");
         for s in &seen {
             assert!(!s.to_ascii_lowercase().contains("authorization"), "the token goes in the body only");
         }
@@ -613,24 +525,5 @@ pub(crate) mod tests {
         }
         assert_eq!(device_text("REQ", "CODE"), b"openhl-device-v1|REQ|CODE");
         assert!(!pc_name().is_empty() && pc_name().chars().count() <= 40);
-    }
-
-    #[test]
-    fn recovery_and_debug() {
-        let (base, h) = mock(vec![
-            ("200 OK", r#"{"recovery":"NEWCODENEWCODENEWCODE123","token":"T2","expires_s":1}"#.into()),
-            ("200 OK", r#"{"token":"T3","expires_s":1}"#.into()),
-            ("202 Accepted", r#"{"ok":true}"#.into()),
-        ]);
-        let (a, fresh) = CentralAccount::recover(&base, "Ada_99", "abcd-efgh-ijkl-mnop-qrst-uvwx", "a new password").unwrap();
-        assert_eq!(fresh.as_deref(), Some("NEWCODENEWCODENEWCODE123"));
-        assert!(!format!("{a:?}").contains("T2"), "no token in logs");
-        let (_, none) = CentralAccount::recover(&base, "Ada_99", "123456", "a new password").unwrap();
-        assert_eq!(none, None);
-        CentralAccount::recover_start(&base, "Ada_99").unwrap();
-        let seen = h.join().unwrap();
-        assert_eq!(body(&seen[0]), json!({"username":"Ada_99","password":"a new password","recovery":"abcdefghijklmnopqrstuvwx"}));
-        assert_eq!(body(&seen[1]), json!({"username":"Ada_99","password":"a new password","code":"123456"}));
-        assert_eq!(body(&seen[2]), json!({"username":"Ada_99"}));
     }
 }
