@@ -532,8 +532,12 @@ pub struct WorldStream {
     /// Estimated texture MiB of the detail set chosen last (always-loaded tiers included).
     pub budget_used_mib: f32,
     budget_at: Option<(Instant, Vec3)>,
-    /// `TierSettings::max_loading` to restore when the initial set is in.
+    /// `TierSettings::max_loading` to restore when the initial set is in (and the menus gone).
     steady_max_loading: usize,
+    /// The load's slots ([`StreamSettings::initial_max_loading`]) are still in `TierSettings`.
+    load_boost: bool,
+    /// Frames until the initial set was in (its summary line).
+    load_frames: u32,
     /// Eased mount distance scale (1 on foot, [`mount_dist_scale`] flying).
     mount_scale: f32,
     scale_at: Option<Instant>,
@@ -662,6 +666,7 @@ fn start_world(
     mut tier_settings: ResMut<TierSettings>,
     settings: Res<StreamSettings>,
     adapter: Option<Res<crate::render::adapter::AdapterCheck>>,
+    prev: Option<Res<WorldStream>>,
 ) {
     // Wait for the GPU adapter check; refuse to load the world on an integrated/CPU adapter
     // when the discrete GPU is missing (render/adapter.rs).
@@ -766,7 +771,8 @@ fn start_world(
         ..default()
     };
     tier_settings.frame_budget_ms = settings.initial_budget_ms;
-    let steady_max_loading = tier_settings.max_loading;
+    // (A world replaced before its own reveal still holds the load's slots: its steady count stands.)
+    let steady_max_loading = prev.filter(|p| p.load_boost).map_or(tier_settings.max_loading, |p| p.steady_max_loading);
     tier_settings.max_loading = steady_max_loading.max(settings.initial_max_loading);
     tier_settings.max_entities_per_frame = settings.initial_max_entities;
     if let Some(mib) = settings.upload_mib_per_frame {
@@ -786,6 +792,8 @@ fn start_world(
         budget_used_mib: 0.0,
         budget_at: None,
         steady_max_loading,
+        load_boost: true,
+        load_frames: 0,
         mount_scale: 1.0,
         flight_cap: 0.0,
         scale_at: None,
@@ -804,7 +812,8 @@ impl WorldStream {
     /// wanted tier is in. HL lifts the curtain when the near set is in (`IsStreamingCompleteAtLocation`,
     /// high-priority levels); the rest streams in behind it. Detail tiers beyond [`initial_near_m`] with
     /// a proxy don't hold it; proxies, shells and always-loaded levels do, so there is never a hole —
-    /// except a far proxy not converted from the install yet (a first run: see [`cold_far_waits`]).
+    /// except a far proxy not converted from the install yet (a first run: see [`cold_far_waits`]),
+    /// and what stands past the horizon distance ([`beyond_horizon`]: it loads right behind the set).
     pub fn initial_wait(&self, r: &RegionState, tiers: &Tiers) -> Option<bool> {
         let near_m = initial_near_m();
         let w = r.want?;
@@ -817,10 +826,15 @@ impl WorldStream {
             let mut memo = self.cold_far.lock().unwrap_or_else(|e| e.into_inner());
             *memo.entry(r.key.clone()).or_insert_with(|| dir.is_some_and(|d| !d.join("tier_report.json").is_file()))
         };
-        if !holds_initial(far, w, r.proxy.is_some(), cold_far_waits(), cold) {
+        if !holds_initial(far, w, r.proxy.is_some(), cold_far_waits(), cold) || beyond_horizon(r.dist, r.always, initial_horizon_m()) {
             return None;
         }
         Some(tier.is_some_and(|t| t.phase == TierPhase::Failed || (t.is_ready() && (!r.collide || t.is_settled()))))
+    }
+
+    /// The tiers that held the initial set, for its summary line.
+    fn initial_tiers<'a>(&'a self, tiers: &'a Tiers) -> impl Iterator<Item = &'a super::tier::Tier> + 'a {
+        self.regions.iter().filter(|r| self.initial_wait(r, tiers).is_some()).filter_map(|r| tiers.get(&TierKey { region: r.key.clone(), tier: r.want? }))
     }
 
     /// The initial set's tiers: (in, waited on) — the loading screens' bar while the world loads.
@@ -843,6 +857,23 @@ fn holds_initial(far: bool, want: TierKind, has_proxy: bool, cold_far_wait: bool
         TierKind::Proxy => !far || cold_far_wait || !cold(),
     }
 }
+
+/// A tier past the horizon distance does not hold the initial set, unless it is always loaded: it
+/// loads behind the nearer tiers (the loader serves by distance), at the menus' load budgets until
+/// Play ([`crate::loadscreen::menus_up`]). 1.0.8 held Play for every proxy and far-foliage tile out
+/// to HL's 4 km reach: 400 of the castle start's 650 tiers, a quarter of its entities.
+fn beyond_horizon(dist: f32, always: bool, horizon_m: f32) -> bool {
+    !always && horizon_m > 0.0 && dist > horizon_m
+}
+
+/// Tiers within this distance (m) of the start hold the initial load (`OPENHL_INITIAL_HORIZON_M`,
+/// 0 = every wanted proxy and far-foliage tile, the 1.0.8 rule).
+fn initial_horizon_m() -> f32 {
+    static V: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var("OPENHL_INITIAL_HORIZON_M").ok().and_then(|v| v.trim().parse().ok()).filter(|v: &f32| v.is_finite() && *v >= 0.0).unwrap_or(INITIAL_HORIZON_M))
+}
+
+const INITIAL_HORIZON_M: f32 = 1000.0;
 
 /// `OPENHL_INITIAL_COLD_FAR=1`: far proxies not converted yet hold the initial set too (the 1.0.3
 /// rule). By default a fresh install converts them after the reveal: the initial set of the castle
@@ -1408,7 +1439,12 @@ fn choose_tiers(
             tier_settings.frame_budget_ms = settings.steady_budget_ms + (budget - settings.steady_budget_ms).max(0.0) * k;
             tier_settings.max_entities_per_frame = ((entities as f32 * k) as usize).max(settings.steady_max_entities.min(150));
             tier_settings.colliders_per_frame = usize::MAX;
-        } else {
+        } else if !crate::loadscreen::menus_up() {
+            // (Under the launcher's menus its own budgets stay: `launcher::frontend::menu_budget`.)
+            if ws.load_boost {
+                ws.load_boost = false;
+                tier_settings.max_loading = ws.steady_max_loading;
+            }
             // HL: `s.PriorityLevelStreamingActorsUpdateExtraTime` while a door waits on its room.
             let boost = if areas.gate_active { settings.priority_extra_ms } else { 0.0 };
             tier_settings.frame_budget_ms = settings.steady_budget_ms + boost;
@@ -1528,8 +1564,14 @@ fn choose_tiers(
     // It stays on through a transition (the far regions of the destination are what it saves; a
     // transition's gates count wanted tiers, and far ones then want their proxies).
     let vram_shed = crate::render::vram::far_tier_shed();
-    let why = if indoors_now { "indoors: far regions release their detail tiers" } else { "graphics memory over the OS budget: far detail tiers release to proxies" };
-    let far_drop = interior_far_drop().filter(|_| indoor_state.update_for(indoors_now || vram_shed, why, real.elapsed_secs()));
+    let why = if indoors_now {
+        "indoors: far regions release their detail tiers"
+    } else if crate::hw::memory::stage() > crate::hw::memory::Stage::Normal {
+        "system memory is short: far detail tiers release to proxies"
+    } else {
+        "graphics memory over the OS budget: far detail tiers release to proxies"
+    };
+    let far_drop = interior_far_drop().map(|m| m * crate::hw::memory::stage().far_tier_factor()).filter(|_| indoor_state.update_for(indoors_now || vram_shed, why, real.elapsed_secs()));
     // rc176: tier swaps dither (`world::fade`) once the world is on screen: not on the initial
     // load, behind a transition curtain or under the VRAM shed.
     let fades = super::fade::enabled() && ws.initial_ready && !over.covered && !vram_shed;
@@ -1844,6 +1886,85 @@ fn track_transitions(stream: Option<ResMut<WorldStream>>, tiers: Res<Tiers>, mut
     }
 }
 
+/// Where the initial set's time went, from the tiers that held it: each phase's mean wall time per
+/// tier (waiting for a loading slot, parse, glb loads, prepare, spawn, then layers and colliders).
+#[derive(Default, Debug, Clone, PartialEq)]
+pub struct LoadSplit {
+    pub detail: usize,
+    pub proxies: usize,
+    pub entities: usize,
+    /// Mean seconds per tier: queued, parse, glbs, prepare, spawn, settle.
+    pub mean_s: [f32; 6],
+    /// The tier that took longest from its request to settled (s).
+    pub slowest: Option<(String, f32)>,
+}
+
+impl LoadSplit {
+    pub fn of<'a>(tiers: impl Iterator<Item = (String, TierKind, &'a super::tier::TierTiming, usize)>) -> Self {
+        let mut out = LoadSplit::default();
+        let mut sum = [0.0f32; 6];
+        for (key, kind, t, entities) in tiers {
+            match kind {
+                TierKind::Detail => out.detail += 1,
+                TierKind::Proxy => out.proxies += 1,
+            }
+            out.entities += entities;
+            // Milestones are ms since the request; one a tier never passed (failed, warm) repeats the last.
+            let mut at = 0.0f32;
+            let end = t.collision_ms.max(t.ready_ms);
+            for (i, m) in [t.queued_ms, t.parse_ms, t.assets_ms, t.prepared_ms, t.spawned_ms, end].into_iter().enumerate() {
+                let m = m.max(at);
+                sum[i] += (m - at) / 1000.0;
+                at = m;
+            }
+            if out.slowest.as_ref().is_none_or(|s| at / 1000.0 > s.1) {
+                out.slowest = Some((key, at / 1000.0));
+            }
+        }
+        let n = (out.detail + out.proxies).max(1) as f32;
+        out.mean_s = sum.map(|s| s / n);
+        out
+    }
+
+    /// The summary after `world: initial set ready in N s: `.
+    pub fn line(&self, wanted: usize, work_ms: f32, frames: u32, secs: f32, pipelines: PipelineLoad, jobs: usize) -> String {
+        let held = self.detail + self.proxies;
+        let [queued, parse, glbs, prepare, spawn, settle] = self.mean_s;
+        format!(
+            "{held} tiers held it ({} detail, {} proxies, {} entities), {} more stream in behind | mean per tier: queued {queued:.2} s, parse {parse:.2}, glbs {glbs:.2}, prepare {prepare:.2}, spawn {spawn:.2}, layers + colliders {settle:.2}{} | main thread: {work_ms:.0} ms of tier work over {frames} frames (mean frame {:.1} ms) | pipelines: {} compiled ({} slow, {:.1} s summed, longest {:.1} s), {} waiting | {jobs} texture / material jobs pending",
+            self.detail,
+            self.proxies,
+            self.entities,
+            wanted.saturating_sub(held),
+            self.slowest.as_ref().map_or(String::new(), |(k, s)| format!(" | slowest {k} {s:.1} s")),
+            secs * 1000.0 / frames.max(1) as f32,
+            pipelines.compiled,
+            pipelines.slow,
+            pipelines.total_s,
+            pipelines.longest_s,
+            pipelines.waiting,
+        )
+    }
+}
+
+/// Render pipeline compiles so far this session (the vendored cache's counters).
+#[derive(Default, Debug, Clone, Copy, PartialEq)]
+pub struct PipelineLoad {
+    pub compiled: u64,
+    pub slow: u64,
+    pub total_s: f32,
+    pub longest_s: f32,
+    pub waiting: usize,
+}
+
+impl PipelineLoad {
+    fn now() -> Self {
+        use bevy::render::render_resource::openhl_pipelines as p;
+        use std::sync::atomic::Ordering::Relaxed;
+        PipelineLoad { compiled: p::COMPILED.load(Relaxed), slow: p::SLOW.load(Relaxed), total_s: p::TOTAL_US.load(Relaxed) as f32 / 1e6, longest_s: p::MAX_US.load(Relaxed) as f32 / 1e6, waiting: p::WAITING.load(Relaxed) }
+    }
+}
+
 fn update_level_state(
     stream: Option<ResMut<WorldStream>>,
     tiers: Res<Tiers>,
@@ -1857,6 +1978,7 @@ fn update_level_state(
     let Some(mut stream) = stream else { return };
     let now = time.elapsed_secs();
     if !stream.initial_ready {
+        stream.load_frames += 1;
         // What holds it: `WorldStream::initial_wait`.
         let all = !stream.survey_pending() && stream.regions.iter().all(|r| stream.initial_wait(r, &tiers) != Some(false));
         let timeout = stream.started.elapsed().as_secs_f32() > settings.initial_timeout_s;
@@ -1867,9 +1989,14 @@ fn update_level_state(
             let s = stream.started.elapsed().as_secs_f32();
             stream.initial_ready = true;
             stream.initial_ready_s = Some(s);
-            tier_settings.frame_budget_ms = settings.steady_budget_ms;
-            tier_settings.max_entities_per_frame = settings.steady_max_entities;
-            tier_settings.max_loading = stream.steady_max_loading;
+            // Under the launcher's menus the load budgets stay for the tiers that stream in behind
+            // the initial set, until Play (`choose_tiers`).
+            if !crate::loadscreen::menus_up() {
+                tier_settings.frame_budget_ms = settings.steady_budget_ms;
+                tier_settings.max_entities_per_frame = settings.steady_max_entities;
+                tier_settings.max_loading = stream.steady_max_loading;
+                stream.load_boost = false;
+            }
             state.phase = LevelPhase::Ready;
             progress.last_change = now;
             let wanted: Vec<String> = stream
@@ -1881,7 +2008,10 @@ fn update_level_state(
             if cold > 0 {
                 info!("world: {cold} far proxies not converted yet stream in after the initial set (first run; OPENHL_INITIAL_COLD_FAR=1 = they hold it)");
             }
-            info!("world: initial set ready in {s:.2} s ({} tiers: {})", wanted.len(), wanted.join(", "));
+            let split = LoadSplit::of(stream.initial_tiers(&tiers).map(|t| (t.key.to_string(), t.key.tier, &t.timing, t.entities)));
+            let work_ms: f32 = stream.initial_tiers(&tiers).map(|t| t.timing.work_ms).sum();
+            info!("world: initial set ready in {s:.2} s: {}", split.line(wanted.len(), work_ms, stream.load_frames, s, PipelineLoad::now(), progress.pending));
+            debug!("world: wanted at the initial set ({}): {}", wanted.len(), wanted.join(", "));
             *last = f32::MIN;
         }
     }
@@ -1951,7 +2081,8 @@ fn frame_stats(
     mut usual: Local<f32>,
 ) {
     let now = time.elapsed_secs();
-    let ms = time.delta_secs() * 1000.0;
+    // System sleep is not a frame (1.0.6: "hitch: 20560346.0 ms frame" after Modern Standby).
+    let ms = if crate::perf::suspended(time.delta_secs()) { 0.0 } else { time.delta_secs() * 1000.0 };
     // A hitch is a frame that stands out from this machine's usual frame, not every frame of a slow one
     // (a 22 fps laptop wrote 20 `hitch:` lines a second, which pushed everything else out of its report).
     let stands_out = ms > *usual * 1.5;
@@ -2414,6 +2545,38 @@ mod initial_set_tests {
         assert!(!holds_initial(true, TierKind::Proxy, true, false, || true), "far and not converted");
         assert!(holds_initial(true, TierKind::Proxy, true, false, || false), "far and converted: no pop-in");
         assert!(holds_initial(true, TierKind::Proxy, true, true, never), "OPENHL_INITIAL_COLD_FAR=1");
+    }
+
+    /// Play waits for what stands within the horizon distance, not for every proxy and far-foliage
+    /// tile HL would draw: those load behind it. The always-loaded levels hold it wherever they are.
+    #[test]
+    fn tiers_past_the_horizon_stream_in_behind_the_initial_set() {
+        assert!(!beyond_horizon(999.0, false, 1000.0));
+        assert!(beyond_horizon(1001.0, false, 1000.0));
+        assert!(!beyond_horizon(3500.0, true, 1000.0), "always loaded");
+        assert!(!beyond_horizon(3500.0, false, 0.0), "OPENHL_INITIAL_HORIZON_M=0: the 1.0.8 rule");
+        assert_eq!(INITIAL_HORIZON_M, 1000.0);
+    }
+
+    /// The summary line's split: each tier's milestones become phase durations, averaged per tier;
+    /// a milestone a tier never passed costs nothing, and the slowest tier is named.
+    #[test]
+    fn the_load_split_averages_each_phase_per_tier() {
+        use crate::world::tier::TierTiming;
+        let near = TierTiming { queued_ms: 2000.0, parse_ms: 3000.0, assets_ms: 7000.0, prepared_ms: 7500.0, spawned_ms: 9500.0, ready_ms: 9500.0, collision_ms: 10500.0, ..Default::default() };
+        let proxy = TierTiming { queued_ms: 4000.0, parse_ms: 4200.0, assets_ms: 4200.0, prepared_ms: 4200.0, spawned_ms: 6200.0, ready_ms: 6200.0, ..Default::default() };
+        let failed = TierTiming { queued_ms: 600.0, ..Default::default() };
+        let split = LoadSplit::of([("a/detail".to_owned(), TierKind::Detail, &near, 900), ("b/proxy".to_owned(), TierKind::Proxy, &proxy, 2), ("c/proxy".to_owned(), TierKind::Proxy, &failed, 0)].into_iter());
+        assert_eq!((split.detail, split.proxies, split.entities), (1, 2, 902));
+        let want = [2.2, 0.4, 4.0 / 3.0, 0.5 / 3.0, 4.0 / 3.0, 1.0 / 3.0];
+        for (got, want) in split.mean_s.iter().zip(want) {
+            assert!((got - want).abs() < 1e-4, "{:?}", split.mean_s);
+        }
+        assert_eq!(split.slowest, Some(("a/detail".to_owned(), 10.5)));
+        let line = split.line(10, 1234.0, 500, 20.0, PipelineLoad { compiled: 7, slow: 2, total_s: 3.5, longest_s: 2.0, waiting: 4 }, 9);
+        assert!(line.starts_with("3 tiers held it (1 detail, 2 proxies, 902 entities), 7 more stream in behind | mean per tier: queued 2.20 s, parse 0.40, glbs 1.33, prepare 0.17, spawn 1.33, layers + colliders 0.33 | slowest a/detail 10.5 s"), "{line}");
+        assert!(line.ends_with("main thread: 1234 ms of tier work over 500 frames (mean frame 40.0 ms) | pipelines: 7 compiled (2 slow, 3.5 s summed, longest 2.0 s), 4 waiting | 9 texture / material jobs pending"), "{line}");
+        assert_eq!(LoadSplit::of(std::iter::empty()).mean_s, [0.0; 6]);
     }
 }
 

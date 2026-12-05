@@ -12,18 +12,29 @@ use bugreport::{MAX_DETAIL, Meta, Report, Written};
 /// Log lines `--attach-log` tries, most first (fewer when they don't fit).
 const LOG_LINES: [usize; 4] = [200, 100, 50, 20];
 
+/// Log lines `--attach-log` also keeps from anywhere in the log, however old: the pipeline and
+/// shader caches' summaries, the compile cap, system sleep (1.0.8: the lines that explain a slow
+/// load were never in the last 200).
+const KEY_LINES: [&str; 4] = ["pipeline cache:", "shader translate:", "pipelines: ", "frames: resumed after"];
+/// The first and the last key lines kept (the first: the cache file as the launch found it).
+const KEY_FIRST: usize = 2;
+const KEY_LAST: usize = 22;
+
 /// `openhl report <file|-> [--attach-log]`.
 pub fn main(file: &str, attach: bool) -> Result<()> {
     let text = read(file)?;
     let meta = Meta::new(shared::version::VERSION, &shared::version::build_stamp());
     let (log, hardware, names) = if attach {
         let log = super::logs_dir().and_then(|d| super::newest(&d, "openhl-").into_iter().next());
-        let log = log.map(|p| (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), bugreport::tail(&p, 256 * 1024)));
+        let log = log.map(|p| {
+            let keys = key_lines(&String::from_utf8_lossy(&std::fs::read(&p).unwrap_or_default()));
+            (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), bugreport::tail(&p, 256 * 1024), keys)
+        });
         (log, std::fs::read_to_string(crate::hw::detect::record_path()).ok(), super::scrub::Scrub::from_files(&crate::launcher::settings_path()))
     } else {
         (None, None, super::scrub::Scrub::default())
     };
-    let report = build(&text, log.as_ref().map(|(n, t)| (n.as_str(), t.as_str())), hardware.as_deref(), &names, &meta)?;
+    let report = build(&text, log.as_ref().map(|(n, t, k)| (n.as_str(), t.as_str(), k.as_slice())), hardware.as_deref(), &names, &meta)?;
     let home = shared::paths::openhl_home().context("no per-user data folder (set OPENHL_HOME)")?;
     let reporter = bugreport::Reporter {
         meta,
@@ -66,9 +77,28 @@ fn too_large(bytes: usize) -> String {
     format!("Too large: {} KB. The limit is {} KB.", bytes.div_ceil(1024), MAX_DETAIL / 1024)
 }
 
-/// The report: the written text, then (when given and they fit) `hardware.ron` and the log's last
-/// lines, both scrubbed (`names`, home folder). Errors: empty, or the text alone over the limit.
-fn build(text: &str, log: Option<(&str, &str)>, hardware: Option<&str>, names: &super::scrub::Scrub, meta: &Meta) -> Result<Report> {
+/// The [`KEY_LINES`] of a whole log: the first [`KEY_FIRST`] and the last [`KEY_LAST`].
+fn key_lines(log: &str) -> Vec<String> {
+    let mut first = vec![];
+    let mut last = std::collections::VecDeque::new();
+    for line in log.lines().filter(|l| KEY_LINES.iter().any(|k| l.contains(k))) {
+        if first.len() < KEY_FIRST {
+            first.push(line.to_owned());
+        } else {
+            last.push_back(line.to_owned());
+            if last.len() > KEY_LAST {
+                last.pop_front();
+            }
+        }
+    }
+    first.extend(last);
+    first
+}
+
+/// The report: the written text, then (when given and they fit) `hardware.ron`, the log's key
+/// lines its tail lacks ([`KEY_LINES`]) and its last lines, all scrubbed (`names`, home folder).
+/// Errors: empty, or the text alone over the limit.
+fn build(text: &str, log: Option<(&str, &str, &[String])>, hardware: Option<&str>, names: &super::scrub::Scrub, meta: &Meta) -> Result<Report> {
     let text = bugreport::shorten_home(text);
     let fits = |extra: &[String]| bugreport::written(&text, &extra.join("\n\n")).filter(|r| bugreport::payload_whole(r, meta, &"0".repeat(16)).is_some());
     let Some(alone) = bugreport::written(&text, "") else { bail!("The report is empty.") };
@@ -83,13 +113,22 @@ fn build(text: &str, log: Option<(&str, &str)>, hardware: Option<&str>, names: &
             extra.pop();
         }
     }
-    if let Some((name, t)) = log {
-        for n in LOG_LINES {
-            extra.push(format!("## Log {name}, last {n} lines\n\n```\n{}\n```", clean(&bugreport::tail_lines(t, n))));
-            if fits(&extra).is_some() {
-                break;
+    if let Some((name, t, keys)) = log {
+        // With the key lines; without them only when not even the shortest tail fits beside them.
+        'tried: for with_keys in [true, false] {
+            for n in LOG_LINES {
+                let tail = bugreport::tail_lines(t, n);
+                let older: Vec<&str> = keys.iter().map(String::as_str).filter(|k| with_keys && !tail.contains(k)).collect();
+                let added = if older.is_empty() { 1 } else { 2 };
+                if !older.is_empty() {
+                    extra.push(format!("## Log {name}, key lines from earlier\n\n```\n{}\n```", clean(&older.join("\n"))));
+                }
+                extra.push(format!("## Log {name}, last {n} lines\n\n```\n{}\n```", clean(&tail)));
+                if fits(&extra).is_some() {
+                    break 'tried;
+                }
+                extra.truncate(extra.len() - added);
             }
-            extra.pop();
         }
     }
     Ok(fits(&extra).unwrap_or(alone))
@@ -160,7 +199,7 @@ mod tests {
         log.push_str(&format!("INFO launcher: signed in as \"moonbadger42\" on play.example-realm.org:5000\nINFO cache at {home}\\AppData\\Local\\OpenHL\nERROR client: Quillwright fell through the floor\n"));
         let hardware = format!("(gpu: \"Some GPU\", tier: High, home: \"{}\")", home.replace('\\', "\\\\"));
         let text = "# Fell through the floor\n\nQuillwright fell through the floor near the bridge.\n";
-        let r = build(text, Some(("openhl-1.log", &log)), Some(&hardware), &names, &meta()).unwrap();
+        let r = build(text, Some(("openhl-1.log", &log, &[])), Some(&hardware), &names, &meta()).unwrap();
         assert!(r.detail.starts_with(text), "the written text first, as written");
         assert!(r.detail.contains("## hardware.ron") && r.detail.contains("Some GPU"));
         assert!(r.detail.contains("## Log openhl-1.log, last ") && r.detail.contains("fell through the floor\n```"), "the newest lines");
@@ -175,8 +214,39 @@ mod tests {
         assert_eq!(r.fingerprint, build(text, None, None, &names, &meta()).unwrap().fingerprint, "the attachments are not part of the fingerprint");
         // A text that nearly fills the limit goes alone.
         let big = format!("# Big\n{}", "y".repeat(MAX_DETAIL - 20));
-        let r = build(&big, Some(("openhl-1.log", &log)), Some(&hardware), &names, &meta()).unwrap();
+        let r = build(&big, Some(("openhl-1.log", &log, &[])), Some(&hardware), &names, &meta()).unwrap();
         assert_eq!(r.detail, format!("{big}\n"));
+    }
+
+    /// 1.0.8: the cache summaries came long before the last 200 lines. They go along from anywhere
+    /// in the log (the first two and the last ones), once each, and the tail still comes last.
+    #[test]
+    fn key_lines_from_earlier_go_along() {
+        let mut log = String::new();
+        for i in 0..3000 {
+            match i {
+                3 => log.push_str("INFO bevy_render: pipeline cache: C:\\gpu\\x.bin (seeded with 48812 KiB)\n"),
+                40 => log.push_str("INFO openhl::loadscreen: pipelines: 2 render pipeline compiles at once\n"),
+                900 => log.push_str("INFO openhl::perf: frames: resumed after 20560 s with the whole process stopped\n"),
+                1500 => log.push_str("INFO openhl::perf: pipeline cache: at world ready: 812 pipelines created, 135 slow\n"),
+                2990 => log.push_str("INFO bevy_render: shader translate: 410 modules built (398 from disk)\n"),
+                _ => log.push_str(&format!("INFO client: line {i} {}\n", "x".repeat(60))),
+            }
+        }
+        let keys = key_lines(&log);
+        assert_eq!(keys.len(), 5);
+        let r = build("# Slow load\n\nIt took 200 s.\n", Some(("openhl-2.log", &log, &keys)), None, &Scrub::default(), &meta()).unwrap();
+        let (earlier, tail) = r.detail.split_once("## Log openhl-2.log, last ").expect("the tail");
+        for k in ["seeded with 48812 KiB", "pipelines: 2 render", "resumed after 20560 s", "at world ready: 812"] {
+            assert!(earlier.contains(k), "{k} is kept");
+        }
+        assert!(earlier.contains("key lines from earlier") && !earlier.contains("shader translate:"), "a key line in the tail goes once");
+        assert!(tail.contains("shader translate: 410") && tail.trim_end().ends_with("```"));
+        // Many key lines: the first two and the last ones.
+        let many: String = (0..100).map(|i| format!("pipeline cache: saved {i}\n")).collect();
+        let k = key_lines(&many);
+        assert_eq!(k.len(), KEY_FIRST + KEY_LAST);
+        assert_eq!((k[0].as_str(), k[1].as_str(), k[2].as_str(), k.last().unwrap().as_str()), ("pipeline cache: saved 0", "pipeline cache: saved 1", "pipeline cache: saved 78", "pipeline cache: saved 99"));
     }
 
     /// A local mock service on 127.0.0.1 (never the live one), through the client's real HTTP

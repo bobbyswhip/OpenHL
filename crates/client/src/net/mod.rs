@@ -1387,7 +1387,10 @@ fn catch_up_loop_start(mut c: ResMut<CatchUp>) {
 /// stays behind `OPENHL_CATCHUP_ADAPTIVE=1`.
 fn adapt_catch_up(mut c: ResMut<CatchUp>, mut t: ResMut<Time<Virtual>>, real: Res<Time<Real>>) {
     let dt = real.delta_secs().min(1.0);
-    c.frame_s += (dt - c.frame_s) * (dt / 1.0).min(1.0);
+    // (A suspend frame simulated nothing: `perf::note_suspend`. It is no slow frame either.)
+    if !crate::perf::suspended(real.delta_secs()) {
+        c.frame_s += (dt - c.frame_s) * (dt / 1.0).min(1.0);
+    }
     if c.ticks > 0 {
         let per = (c.t0.elapsed().as_secs_f32() * 1000.0 + c.rollback_ms) / c.ticks as f32;
         let decay = (-dt / 2.0).exp();
@@ -1477,7 +1480,8 @@ fn resync_ticks() -> f32 {
 /// simply runs that much further ahead of the server (more prediction, no added
 /// input latency).
 fn adapt_input_margin(mut commands: Commands, time: Res<Time<Real>>, mut peak: Local<f32>, mut applied: Local<f32>, mut next: Local<f32>) {
-    let dt = time.delta_secs().min(0.5);
+    // (System sleep is not a slow frame: the margin is not raised for it.)
+    let dt = if crate::perf::suspended(time.delta_secs()) { 0.0 } else { time.delta_secs().min(0.5) };
     // Peak-hold with a ~3 s decay.
     *peak = dt.max(*peak * (-time.delta_secs() / 3.0).exp());
     let now = time.elapsed_secs();

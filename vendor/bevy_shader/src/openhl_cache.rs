@@ -35,6 +35,8 @@ pub static HITS: AtomicU64 = AtomicU64::new(0);
 pub static STORED: AtomicU64 = AtomicU64::new(0);
 /// See [`HITS`].
 pub static REJECTED: AtomicU64 = AtomicU64::new(0);
+/// Modules composed that cannot be kept on disk (extra imports, or an import not loaded yet).
+pub static UNKEYED: AtomicU64 = AtomicU64::new(0);
 
 /// Where the modules live (set once, before the first pipeline is built). Starts the size check.
 pub fn set_dir(dir: PathBuf) {

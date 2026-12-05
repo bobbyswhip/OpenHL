@@ -235,7 +235,7 @@ and steps the tier down one level when one holds, then pauses 60 s:
 |---|---|---|
 | Frame time | p50 over the last 10 s > 33.4 ms — or 1.5× the frame period of a player's frame cap / vsync'd refresh when that is longer (a 30 fps cap is not an overload) | 10 s |
 | Graphics memory | the texture pool is spent (at HL's 1000 MiB floor, or the guard's cuts have stalled) **and** the process is at ≥ 92 % of the **driver's memory budget** (what the OS enforces; render-128 COLDD died of OOM at driver 6330/6652 while our own count said 70 % of the card), our count against the card's total only when the driver gives no budget (`vram_overload`, minimising fixer) | 10 s |
-| System memory | free RAM within 1.5 GB of the watchdog's exit line (1.0.3: a twelfth of total RAM, 1-4 GB; `OPENHL_SAFETY_MIN_FREE_MB` overrides), judged during loads too | 5 s; at once (every 15 s) while the watchdog counts low-memory seconds |
+| System memory | free RAM still under the memory budget's Tight line (§7) after that stage's own levers have acted, judged during loads too | 5 s; the pause after such a step is 15 s while readings are under the Critical line |
 
 The step goes through `hw::set_tier`: `RenderSettings.quality`, and in the launcher's app the
 player's saved settings via the launcher's own `InGameSettings` message (so its live-apply
@@ -865,3 +865,168 @@ line on the server, no error line, no failed glb read on the client.
   gave on a quiet machine, with the same mesh data released (620 MiB). Runs with the switches off
   were not affected by the same load. Cause not found; a slow laptop may see 0.5 GB instead of
   0.75 GB at ready.
+
+## 7. Memory budget, shed stages and the exit rule (1.0.9, 2026-12-05)
+
+Two 1.0.8 reports from the low-end target laptop (Ryzen 5 7535HS, RTX 4050 Laptop 6 GB, 15.3 GB
+RAM, 7.0-7.4 GB free at launch, Medium): the game closed itself (exit 4) 9.4 minutes into one
+session and 70 s after "ready" in the next, at 1135-1263 MB available against a 1306 MB floor,
+2 s after a shed that returned 35-52 MiB, with available RAM rising and 21 GB of commit left.
+Playing closed after 3 low seconds and loading after 10: the second run had survived 431 MB.
+
+### 7.1 What the memory is (measured on this PC, the laptop's sizes pretended)
+
+`scratch\membudget\runs\base1` (1.0.8, Medium, `OPENHL_HW_RAM_MIB=15676
+OPENHL_HW_RAM_FREE_MIB=7218 OPENHL_VRAM_MIB=5921`, a fixed 8.5-minute route: spawn, outdoors,
+eight castle stops on foot and by `/tp`, outdoors again). Private bytes 9.7 GB at "ready" and
+12.4-13.0 GB in the castle; working set 4.6 GB and 6.2-6.8 GB. The laptop's own numbers (9.1 GB
+/ 5.0 GB at ready, 10.4-11.3 GB when it closed) are the same picture.
+
+At the end of the route (address-space census, `OPENHL_MEM_VMMAP=1`; MiB):
+
+| | committed | resident |
+|---|---|---|
+| Video driver's mappings of video memory (write-combined) | 5,250 | 290 |
+| Heap: allocator arenas | 6,140 | 5,490 |
+| Heap: blocks of 80-512 KiB (one `VirtualAlloc` each) | 880 | 800 |
+| Exe and DLLs | 720 | 210 |
+| Total | 13,130 | 6,910 |
+
+So private bytes are half video memory seen through the driver (it follows VRAM in use and is
+hardly resident), and **the working set, which is what takes RAM from the PC, is the heap**.
+The heap (`OPENHL_HEAP_TRACE=64`, run `trace1`; 4.7-4.9 GB live in the castle, 3.7 GB at ready):
+
+| holder | MiB | note |
+|---|---|---|
+| allocator slack (committed, not in use) | 710 at ready, 1,370 at the end | the largest thing that grows while moving; pages partly in use |
+| glTF loader | 720-760 | 510 of it there 2 s into the world load: character rigs and the keyframes of ~290 clips (inferred from when it appears) |
+| ECS tables | 190 at ready, 440 | tables never shrink; twice the rows in use |
+| spell library (Niagara systems, scripts) | 250-320 | loaded whole at startup |
+| shader modules and validation data (naga) | 250 | |
+| collision shapes | 140, 240-290 | |
+| asset-server path records | 75, 150 | |
+| mesh data kept (skinned, awaiting a material) | 130-180 | what §6 could not release |
+| image data kept | 165 | font atlases 46 |
+| sound banks | 60, 100 | |
+| level files as parsed | 110-130 | |
+| containers and decompressor state | 130 | |
+
+No single holder explains it; nothing leaks (the same place is 1.65 GB of working set heavier
+after the tour: slack, tables, large blocks, records).
+
+### 7.2 The budget and the stages (`hw/memory.rs`)
+
+`budget_for(total, free at launch, floor)`: three lines above the watchdog's exit floor, a
+32nd of total RAM apart (384-1024 MB). The laptop: exit under 1306 MB available, critical under
+1796, tight under 2286, ease under 2776, which leaves the game about 4.6 GB of working set
+before anything is shed. A 64 GB PC: 4096 / 5120 / 6144 / 7168, so nothing changes while 7 GB
+are available. Commit (RAM + page file) under 3 GB / 2 GB left asks for tight / critical too.
+
+The watchdog thread reads available RAM every second and holds a stage (`StageTracker`): up at
+once, as far as the reading asks; down one stage after 30 s (300 s out of ease) a full step
+clear of the line. The main thread applies the levers (`apply_stage`) and logs `mem shed:`.
+
+| stage | levers |
+|---|---|
+| ease | warm tiers dropped and none kept; detail tiers beyond 150 m release to their proxies outdoors too (the streamer's far-tier drop, as under VRAM pressure); texture loads in flight, uploads per frame and upload bytes halved, uploads capped at 4 ms a frame; allocator trimmed at once |
+| tight | the working set is handed back to Windows once (`SetProcessWorkingSetSize(-1, -1)`: pages in use come straight back, the rest leaves RAM for the page file); texture loads at a quarter, 2 ms; if readings are still under the line 5 s later the governor steps the quality down |
+| critical | far tiers from 100 m; one tier and one texture loading at a time, 1 ms; the working set handed back again every 20 s while that still helps (it has not climbed back to nine tenths of what it was before the last hand-back); governor steps 15 s apart |
+
+The hand-back is the lever that counts: the game touches 2.4-3.8 GB of the 6-7 GB it holds
+resident, and the rest (allocator slack, load-time data, tables that only grew) is what the
+other three stages cannot give back. It costs one long frame (0.9 s here, during a teleport's
+load) and a second or two of 100-200 ms frames while the pages in use come back.
+
+### 7.3 The exit rule (`hw::memory::ExitGuard`, called by `safety.rs`)
+
+One rule, loading or playing. A second is low when available RAM is under the floor or under
+1024 MB of commit is left. The game closes after 10 low seconds in a row, once the critical
+stage's levers have been in force for 8 s, and only while the low number is not rising (16 MB
+above the reading 3 s earlier); after 45 low seconds whatever else; after 3 s under a third of
+the floor and not rising. Every low second logs why the game is still open; the exit logs the
+game's own private bytes and working set and what the stages did (`tried: ...`). The player's
+message is unchanged.
+
+### 7.4 The `mem:` line
+
+Every 60 s (30 s while shedding) and 3 s after each stage change: stage, private bytes,
+working set, the PC's available RAM with the lines, commit left, heap live / committed / slack,
+large blocks, what is outside the heap with VRAM in use beside it, mesh and image data kept,
+collision shapes, ECS tables, level instance data, tiers and warm tiers, parked parts, textures
+loading and waiting, asset counts. ~2 ms. Sound banks and animation clips have no cheap count
+(the heap trace has them).
+
+### 7.5 Measurements (same route; this PC pretending the laptop, not the laptop)
+
+`OPENHL_MEM_PRETEND=1` with the two `OPENHL_HW_RAM_*` values: the budget, watchdog and governor
+see a 15.3 GB machine whose available RAM is 7218 MB minus the client's working-set growth.
+It leaves out what the laptop's other programs do and that pages handed back must first be
+written to its page file before they count as available.
+
+| stop | 1.0.8 private / working set (MiB) | 1.0.9 private / working set | 1.0.9 stage |
+|---|---|---|---|
+| ready | 9,743 / 4,570 | 9,782 / 4,664 | normal |
+| outdoors | 10,208 / 5,011 | 9,952 / 4,901 | ease (66 s) |
+| clock tower | 10,465 / 5,107 | 10,448 / 1,521 | tight (141 s, 2033 MB available), ease 30 s later |
+| faculty tower | 11,647 / 5,973 | 11,164 / 2,687 | ease |
+| reception hall | 11,970 / 6,160 | 11,283 / 2,836 | ease |
+| lower floors | 11,820 / 6,258 | 11,078 / 2,977 | ease |
+| stairs | 12,306 / 6,393 | 11,389 / 3,168 | ease |
+| deep interior | 12,329 / 6,475 | 11,572 / 3,273 | ease |
+| tower | 13,012 / 6,837 | 11,741 / 3,502 | ease |
+| outdoors again | 12,458 / 6,678 | 11,575 / 3,516 | ease |
+
+(`runs\base1`, `runs\new3`; `runs\new1`, an earlier build of the same rule, gave the same
+picture: tight at 158 s, 2.4-3.8 GB afterwards.) On the pretended laptop 1.0.8's working set
+means under 1306 MB available from the stairs on (5.7 min in): where it closed. 1.0.9's lowest
+reading was 2033 MB (5.7 GB of working set, the highest of the run) and it ended the route with
+4.1 GB available. Private bytes fall by at most 1.3 GB: they are video memory and heap, and
+the hand-back moves pages, it does not free them. Frame rate per minute in `new1` (the PC
+otherwise quiet) 52 / 43 / 39 / 39 / 39 fps against 1.0.8's 51 / 42 / 32 / 38 / 39; `new3` ran
+beside other builds (39-40 fps until minute 4, 20-27 after, every stage of the frame half as
+slow again) and says nothing about frame rate.
+
+Without the pretence (`runs\dev4`, this PC's own 64 GB, lines 7168 / 6144 / 5120 MB): stage normal
+for the whole route, no shed, 12.1-12.5 GB private and 6.1-6.4 GB of working set in the castle,
+34-61 fps per minute: as 1.0.8.
+
+Less free at launch (`OPENHL_HW_RAM_FREE_MIB`, same pretence):
+
+- **5.6 GB free** (`runs\tight2`): tight 8 s into the load, "ready" with 2.5 GB of working set,
+  two more hand-backs over the route (164 s, 310 s), working set 1.5-3.1 GB, 33-50 fps per
+  minute, no quality step, route completed. (`runs\tight1`, the same beside a release build
+  that took the PC's commit down to 4 GB, ended in the frame-rate guard's exit 5: not a result.)
+- **2.5 GB free** (`runs\starve1`): critical at the watchdog's first reading, and the game
+  closed 8 low seconds into the load (3 s under a third of the floor and not rising) with the
+  plain message and a log line naming its own 6.2 GB private / 2.7 GB working set and what the
+  stage did.
+
+### 7.6 Knobs (tests)
+
+| knob | effect |
+|---|---|
+| `OPENHL_MEM_PRETEND=1` | with `OPENHL_HW_RAM_MIB` and `OPENHL_HW_RAM_FREE_MIB`: the pretended machine above |
+| `OPENHL_MEM_STAGE=ease\|tight\|critical` | at least that stage from the start |
+| `OPENHL_SAFETY_MIN_FREE_MB` | the exit floor (the stage lines sit above it) |
+
+Tests: `hw::memory::tests` (`budget_lines_scale_with_the_machine`,
+`stages_rise_at_once_and_ease_slowly`, `the_1_0_8_reports_do_not_exit`,
+`a_starved_machine_exits_only_after_the_last_stage_had_its_time`,
+`the_pretend_machine_follows_the_working_set`, `working_set_hand_back_is_harmless`,
+`stage_levers_scale_and_never_reach_zero`, with `hand_back_helps`), `safety::tests`, `hw::governor::tests`.
+
+### 7.7 Left (by expected gain)
+
+1. Animation clips and rigs held by the glTF loader, ~0.5 GB from the start: constant channels
+   dropped, keys quantised, or clips loaded with the state that plays them.
+2. Allocator slack, 0.7 GB growing to 1.4 GB: `OPENHL_MEM_LARGE_BLOCKS=16-512` (blocks of
+   16-80 KiB out of the 512 KiB pages) gave 0.2-0.3 GB less working set at the first two stops
+   of one run that was cut short; not measured over the route.
+3. ECS tables, 0.25 GB of unused capacity: Bevy's tables never shrink (a vendored-crate change).
+4. The spell library, 0.25-0.3 GB at startup: load a spell's systems when it is first slotted.
+5. Shader modules and validation data, 0.25 GB.
+6. Collision shapes, 0.25 GB: a smaller collider radius (150 m) under the ease stage.
+7. A stage's far-tier release frees little main memory by itself (ease: 7 MiB at once, 0.2-0.7 GB
+   of private bytes over the route); the tiers' level files and asset records stay.
+8. Not verified on the laptop itself: how fast its page file takes the pages handed back, and
+   what its other programs do meanwhile.

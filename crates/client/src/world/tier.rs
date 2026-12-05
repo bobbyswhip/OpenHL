@@ -1865,6 +1865,20 @@ impl Tiers {
         self.warm.iter().map(|t| &t.key)
     }
 
+    /// Bytes of instance records the loaded and warm tiers keep from their parsed level files (the
+    /// `mem:` line; an estimate: each record with its strings, one small block per transform; the
+    /// sidecars and material tables beside them are not counted).
+    pub fn level_data_bytes(&self) -> usize {
+        let of = |t: &Tier| {
+            t.parsed.as_ref().map_or(0, |p| {
+                let instances: usize =
+                    p.json.instances.iter().map(|i| size_of::<InstanceJson>() + i.mesh.len() + i.source.len() + i.materials.len() * 40 + i.transforms.iter().map(|t| 32 + t.len() * 4).sum::<usize>()).sum();
+                instances + p.json.meshes.iter().map(|(k, m)| k.len() + m.glb.len() + m.path.len() + 120).sum::<usize>() + (p.json.lights.len() + p.json.blockers.len()) * 600
+            })
+        };
+        self.active.iter().chain(self.warm.iter()).map(of).sum()
+    }
+
     pub fn pending_despawns(&self) -> usize {
         self.despawn.len()
     }

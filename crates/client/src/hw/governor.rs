@@ -8,10 +8,11 @@
 //!   when that is longer: a player's 30 fps cap is not an overload);
 //! - graphics memory: the VRAM guard has the texture pool at HL's 1000 MiB floor and the process
 //!   still uses ≥ 92 % of the card;
-//! - free system memory within 1.5 GB of the watchdog's exit line (`safety::mem_floor_mb`: 1-4 GB
-//!   by total RAM) for [`RAM_HOLD_S`] s, judged during loads too; at once (and again after
-//!   [`PRESSURE_COOLDOWN_S`]) while the watchdog counts low-memory seconds, so the exit is the
-//!   last resort after the shed and the steps.
+//! - system memory: readings that still ask for the memory budget's Tight stage
+//!   (`hw::memory::asked_stage`) [`RAM_HOLD_S`] s on, i.e. after that stage's own levers (the
+//!   working set handed back, far tiers released) have acted; judged during loads too. The
+//!   pause after such a step is [`PRESSURE_COOLDOWN_S`] while readings ask for Critical, so the
+//!   watchdog's exit is the last resort after the sheds and the steps.
 //!
 //! Frame-time samples count only once the game is playable, uncovered and visible for
 //! [`SETTLE_S`], and never while streaming in bulk / exporting (`Tiers::busy()`) or minimised
@@ -30,8 +31,6 @@ use crate::render::{Quality, RenderSettings};
 /// Sustained-overload hold (s) and the pause after a step.
 pub const HOLD_S: f32 = 10.0;
 pub const COOLDOWN_S: f32 = 60.0;
-/// Free RAM this far (MiB) above the watchdog's exit line counts as pressure.
-pub const RAM_MARGIN_MIB: f32 = 1536.0;
 pub const RAM_HOLD_S: f32 = 5.0;
 const P50_LIMIT_MS: f32 = 33.4;
 const VRAM_FRACTION: f32 = 0.92;
@@ -161,12 +160,10 @@ pub fn step_cooldown_s(pressure: bool) -> f32 {
     if pressure { PRESSURE_COOLDOWN_S } else { COOLDOWN_S }
 }
 
-/// Since when system memory has been low. Under the watchdog's pressure the stamp is backdated
-/// so the step is due at once (no [`RAM_HOLD_S`] wait).
-pub fn ram_since_next(prev: Option<f32>, low: bool, pressure: bool, now: f32) -> Option<f32> {
+/// Since when system memory has been low.
+pub fn ram_since_next(prev: Option<f32>, low: bool, now: f32) -> Option<f32> {
     match (low, prev) {
         (false, _) => None,
-        (true, p) if pressure => Some(p.unwrap_or(now).min(now - RAM_HOLD_S)),
         (true, None) => Some(now),
         (true, p) => p,
     }
@@ -234,7 +231,8 @@ pub fn govern(
     let quiet = playable && !covered && g.visible;
     g.quiet_since = if quiet { g.quiet_since.or(Some(now)) } else { None };
     let active = sampling_allowed(playable, covered, streaming, g.visible, g.quiet_since.map_or(0.0, |s| now - s));
-    if active {
+    // System sleep is not a slow frame.
+    if active && !crate::perf::suspended(time.delta_secs()) {
         g.window.push_back((now, dt));
         while g.window.front().is_some_and(|(t, _)| now - *t > HOLD_S) {
             g.window.pop_front();
@@ -255,15 +253,16 @@ pub fn govern(
 
     // System memory: judged whenever the game is playable, streaming and unsettled included (a
     // load is where it peaks). Free RAM every 2 s (one GlobalMemoryStatusEx call), every second
-    // while the watchdog counts low-memory seconds; its pressure skips the hold.
-    let pressure = crate::safety::memory_pressure();
+    // while memory is short.
+    let asked = super::memory::asked_stage();
+    let pressure = asked == super::memory::Stage::Critical;
     if now >= g.next_ram || pressure {
         g.next_ram = now + 2.0;
         let g = &mut *g;
         g.ram_free_mib = crate::safety::system_mem(&mut g.sys).avail_mb as f32;
     }
-    let ram_low = playable && g.ram_free_mib < g.min_free_mib + RAM_MARGIN_MIB;
-    g.ram_since = ram_since_next(g.ram_since, ram_low || (playable && pressure), pressure, now);
+    let ram_low = playable && asked >= super::memory::Stage::Tight;
+    g.ram_since = ram_since_next(g.ram_since, ram_low, now);
     if render.quality == Quality::VeryLow || now - g.last_step < step_cooldown_s(pressure) {
         return;
     }
@@ -402,24 +401,22 @@ mod tests {
         assert!(!sampling_allowed(true, false, false, true, SETTLE_S - 1.0), "not settled yet");
     }
 
-    /// Memory steps: 5 s of low free RAM, at once under the watchdog's pressure; one step per
-    /// cooldown (15 s under pressure, else 60 s); recovery clears the stamp.
+    /// Memory steps: readings short for 5 s; one step per cooldown (15 s while they ask for the
+    /// critical stage, else 60 s); recovery clears the stamp.
     #[test]
     fn memory_step_down_rule() {
         let mut s = None;
         for t in [100.0, 102.0, 104.0] {
-            s = ram_since_next(s, true, false, t);
+            s = ram_since_next(s, true, t);
         }
         assert_eq!(s, Some(100.0));
         assert_eq!(due(104.0, 10.0, None, None, s), None);
         assert_eq!(due(105.0, 10.0, None, None, s), Some("system memory"));
-        assert_eq!(ram_since_next(s, false, false, 106.0), None);
-        let p = ram_since_next(None, true, true, 200.0);
-        assert_eq!(due(200.0, 10.0, None, None, p), Some("system memory"));
+        assert_eq!(ram_since_next(s, false, 106.0), None);
         assert_eq!((step_cooldown_s(true), step_cooldown_s(false)), (PRESSURE_COOLDOWN_S, COOLDOWN_S));
-        // The reporter's laptop (15.3 GB): its floor is 1305 MB, so 3030 MB available is no pressure.
-        let floor = crate::safety::mem_floor_for(15.3 * 1024.0) as f32;
-        assert!(3030.0 >= floor + RAM_MARGIN_MIB);
+        // The 1.0.2 reporter's laptop (15.3 GB): 3030 MB available during a load sheds nothing.
+        let b = super::super::memory::budget_for(15.3 * 1024.0, 6200.0, 150.0, crate::safety::mem_floor_for(15.3 * 1024.0));
+        assert_eq!(b.stage_for(3030.0, None), super::super::memory::Stage::Normal);
     }
 
     #[test]

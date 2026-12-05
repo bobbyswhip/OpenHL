@@ -914,9 +914,11 @@ fn view_text(view: Option<(f32, f32)>) -> String {
 /// back over. `OPENHL_VRAM_FAR_SHED=0` = off.
 pub static FAR_TIER_SHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The streamer's read of the shed (see [`FAR_TIER_SHED`]).
+/// The streamer's read of the shed (see [`FAR_TIER_SHED`]). 1.0.9: system memory running short
+/// (`hw::memory::Stage::Ease` and up) asks for the same release: a far detail tier's entities,
+/// materials, colliders and level data are main memory too.
 pub fn far_tier_shed() -> bool {
-    FAR_TIER_SHED.load(Ordering::Relaxed)
+    FAR_TIER_SHED.load(Ordering::Relaxed) || crate::hw::memory::stage() >= crate::hw::memory::Stage::Ease
 }
 
 fn far_shed_enabled() -> bool {

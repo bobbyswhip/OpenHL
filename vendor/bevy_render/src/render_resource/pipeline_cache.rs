@@ -309,12 +309,21 @@ impl PipelineCache {
         }
         self.openhl_saved = (done, bevy_platform::time::Instant::now());
         let (cache, path) = (cache.clone(), path.clone());
+        // OpenHL patch (frames, diagnostics): the variants compiled so far go in the cache data
+        // read below (it is read after this list), and are listed beside it for the next launch.
+        let variants = openhl_pipelines::diag::variants_to_save();
         let spawned = std::thread::Builder::new().name("pipeline-cache-save".into()).spawn(move || {
-            if let Some(data) = cache.get_data() {
-                let tmp = path.with_extension("tmp");
-                if std::fs::write(&tmp, &data).and_then(|_| std::fs::rename(&tmp, &path)).is_ok() {
-                    bevy_log::debug!("pipeline cache: saved {} KiB to {}", data.len() / 1024, path.display());
+            match cache.get_data() {
+                Some(data) => {
+                    match openhl_pipelines::exit::write_atomic(&path, &data) {
+                        Ok(()) => {
+                            openhl_pipelines::diag::saved(data.len() as u64, done, &path, &variants);
+                            bevy_log::info!("{}", openhl_pipelines::summary("saved"));
+                        }
+                        Err(e) => bevy_log::warn!("pipeline cache: saving {} failed: {e}", path.display()),
+                    }
                 }
+                None => bevy_log::warn!("pipeline cache: the driver gave no data to save"),
             }
             openhl_pipelines::SAVING.store(false, Relaxed);
         });
@@ -560,11 +569,13 @@ impl PipelineCache {
         // too) until the task ends or is dropped; and the variant's identity for slow lines.
         let started = openhl_pipelines::Started::new();
         let variant = openhl_variant(&descriptor);
+        let spawned = bevy_platform::time::Instant::now();
         create_pipeline_task(
             async move {
                 let _started = started;
                 // Timed from when a pool thread picks it up (queue wait excluded).
                 let mut timing = openhl_pipelines::begin(timing_label);
+                timing.pool_wait_us = spawned.elapsed().as_micros() as u64;
                 timing.variant = variant;
                 timing.id = id;
                 let mut shader_cache = openhl_lock_shaders(&shader_cache, false);
@@ -682,10 +693,12 @@ impl PipelineCache {
         );
         // OpenHL patch (warmup2): the compute variant's defs for the `OPENHL_PIPELINE_LOG` line.
         let compute_defs = if openhl_pipelines::log_enabled() { openhl_defs(&descriptor.shader_defs) } else { String::new() };
+        let spawned = bevy_platform::time::Instant::now();
         create_pipeline_task(
             async move {
                 // Timed from when a pool thread picks it up (queue wait excluded).
                 let mut timing = openhl_pipelines::begin(timing_label);
+                timing.pool_wait_us = spawned.elapsed().as_micros() as u64;
                 timing.variant = (0, compute_defs);
                 timing.id = id;
                 let mut shader_cache = openhl_lock_shaders(&shader_cache, false);
@@ -1128,6 +1141,10 @@ pub mod openhl_pipelines {
         /// OpenHL patch (warmup2): the pipeline's id and the frame its compile started (log only).
         pub(super) id: usize,
         started_frame: u64,
+        /// OpenHL patch (frames, diagnostics): the wait for a pool thread before [`begin`] (µs),
+        /// and this thread's CPU time at [`begin`] (µs; `None` where unknown).
+        pub(super) pool_wait_us: u64,
+        cpu0: Option<u64>,
     }
 
     /// Starts timing one compile.
@@ -1138,7 +1155,18 @@ pub mod openhl_pipelines {
         if let Ok(mut a) = ACTIVE.lock() {
             a.push((token, start, label.clone()));
         }
-        Compile { token, start, label, shader_us: 0, ok: false, variant: (0, String::new()), id: usize::MAX, started_frame: FRAME.load(Relaxed) }
+        Compile {
+            token,
+            start,
+            label,
+            shader_us: 0,
+            ok: false,
+            variant: (0, String::new()),
+            id: usize::MAX,
+            started_frame: FRAME.load(Relaxed),
+            pool_wait_us: 0,
+            cpu0: diag::thread_cpu_us(),
+        }
     }
 
     impl Compile {
@@ -1162,6 +1190,10 @@ pub mod openhl_pipelines {
             if !self.ok {
                 return;
             }
+            // OpenHL patch (frames, diagnostics): the split the summary lines report.
+            let cpu_us = self.cpu0.zip(diag::thread_cpu_us()).map(|(a, b)| b.saturating_sub(a));
+            let slow = us / 1000 >= slow_ms();
+            let known = diag::compiled(self.variant.0, us, self.shader_us, cpu_us, self.pool_wait_us, slow);
             COMPILED.fetch_add(1, Relaxed);
             TOTAL_US.fetch_add(us, Relaxed);
             MAX_US.fetch_max(us, Relaxed);
@@ -1183,15 +1215,22 @@ pub mod openhl_pipelines {
                     self.variant.1
                 );
             }
-            if us / 1000 >= slow_ms() {
+            if slow {
                 SLOW.fetch_add(1, Relaxed);
                 bevy_log::warn!(
-                    "pipeline: slow compile {:.0} ms ({:.0} ms shader modules incl. cache lock, {:.0} ms driver create) for {} variant {:016x}; {} still compiling",
+                    "pipeline: slow compile {:.0} ms ({:.0} ms shader modules incl. cache lock, {:.0} ms driver create; on CPU {}, {:.0} ms waiting for a pool thread before) for {} variant {:016x}{}; {} still compiling",
                     us as f64 / 1000.0,
                     self.shader_us as f64 / 1000.0,
                     us.saturating_sub(self.shader_us) as f64 / 1000.0,
+                    cpu_us.map_or("?".to_string(), |c| format!("{:.0} ms", c as f64 / 1000.0)),
+                    self.pool_wait_us as f64 / 1000.0,
                     self.label,
                     self.variant.0,
+                    match known {
+                        Some(true) => " (in the cache file's variant list)",
+                        Some(false) => " (not in the cache file's variant list)",
+                        None => "",
+                    },
                     IN_FLIGHT.load(Relaxed)
                 );
                 if us / 1000 >= DEFS_LOG_MS
@@ -1307,6 +1346,429 @@ pub mod openhl_pipelines {
             }
             *reported = Some((modules, Instant::now()));
             bevy_log::info!("{}", summary());
+        }
+    }
+
+    /// OpenHL patch (frames, 1.0.8 field reports): one `pipeline cache:` line saying where compile
+    /// time went and what the persistent cache did: pipelines created, slow ones (and whether the
+    /// cache file listed their variant at its last save), the time split (shader modules: lock
+    /// wait / compose / create_module; driver create; on-CPU; pool-thread wait), the composed
+    /// shader cache's hits and misses, the file's bytes loaded / kept by the driver / saved, and
+    /// how many pipelines came after the last save. Logged at each save; the client also logs it
+    /// at world ready and at exit. Cheap: atomics only.
+    pub fn summary(when: &str) -> String {
+        use diag::*;
+        let s = |v: &AtomicU64| v.load(Relaxed) as f64 / 1_000_000.0;
+        let kib = |v: u64| if v == u64::MAX { "?".to_string() } else { format!("{} KiB", v / 1024) };
+        let done = COMPILED.load(Relaxed);
+        let cpu = |v: &AtomicU64| if CPU_KNOWN.load(Relaxed) { format!("{:.1} s", s(v)) } else { "?".to_string() };
+        let compose = (s(&translate::GET_US) - s(&translate::CREATE_US)).max(0.0);
+        let saves = SAVES.load(Relaxed);
+        let disk = &bevy_shader::openhl_cache::HITS;
+        format!(
+            "pipeline cache: {when}: {done} pipelines created, {} slow (over {} ms, longest {:.1} s; {} of them listed in the cache file at its last save, {} not); compile time {:.1} s: shader modules {:.1} s (lock wait {:.1} s, compose {compose:.1} s, create_module {:.1} s), driver create {:.1} s, on CPU {}; slow ones {:.1} s, driver create {:.1} s of it, on CPU {}; waited {:.1} s for a pool thread; shader modules {} from disk, {} composed, {} not cacheable, {} bad files; file seeded {}, driver kept {}; {}; {} created since",
+            SLOW.load(Relaxed),
+            slow_ms(),
+            s(&MAX_US),
+            SLOW_LISTED.load(Relaxed),
+            SLOW_UNLISTED.load(Relaxed),
+            s(&TOTAL_US),
+            s(&SHADER_US),
+            s(&translate::WAIT_US),
+            s(&translate::CREATE_US),
+            s(&DRIVER_US),
+            cpu(&CPU_US),
+            s(&SLOW_US),
+            s(&SLOW_DRIVER_US),
+            cpu(&SLOW_CPU_US),
+            s(&POOL_WAIT_US),
+            disk.load(Relaxed),
+            bevy_shader::openhl_cache::STORED.load(Relaxed),
+            bevy_shader::openhl_cache::UNKEYED.load(Relaxed),
+            bevy_shader::openhl_cache::REJECTED.load(Relaxed),
+            kib(SEED_BYTES.load(Relaxed)),
+            kib(KEPT_BYTES.load(Relaxed)),
+            if saves == 0 { "not saved yet".to_string() } else { format!("saved {saves} time(s), last {} holding the first {} pipelines", kib(SAVED_BYTES.load(Relaxed)), SAVED_COMPILED.load(Relaxed)) },
+            done.saturating_sub(SAVED_COMPILED.load(Relaxed)),
+        )
+    }
+
+    /// The bookkeeping behind [`summary`] and the cache file's variant list.
+    pub(super) mod diag {
+        use super::Relaxed;
+        use core::sync::atomic::{AtomicBool, AtomicU64};
+        use std::collections::HashSet;
+        use std::path::{Path, PathBuf};
+        use std::sync::Mutex;
+
+        /// Created pipelines' time (µs): shader modules (lock included), driver create, on CPU,
+        /// and the wait for a pool thread before they started.
+        pub static SHADER_US: AtomicU64 = AtomicU64::new(0);
+        pub static DRIVER_US: AtomicU64 = AtomicU64::new(0);
+        pub static CPU_US: AtomicU64 = AtomicU64::new(0);
+        pub static CPU_KNOWN: AtomicBool = AtomicBool::new(false);
+        pub static POOL_WAIT_US: AtomicU64 = AtomicU64::new(0);
+        /// The same for the slow ones.
+        pub static SLOW_US: AtomicU64 = AtomicU64::new(0);
+        pub static SLOW_DRIVER_US: AtomicU64 = AtomicU64::new(0);
+        pub static SLOW_CPU_US: AtomicU64 = AtomicU64::new(0);
+        /// Slow render pipelines whose variant the cache file listed at its last save / did not.
+        pub static SLOW_LISTED: AtomicU64 = AtomicU64::new(0);
+        pub static SLOW_UNLISTED: AtomicU64 = AtomicU64::new(0);
+        /// The cache file's bytes read at start, what the driver held right after seeding (both
+        /// `u64::MAX` = none / unknown), and at the last save: its bytes and the pipelines created by then.
+        pub static SEED_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
+        pub static KEPT_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
+        pub static SAVES: AtomicU64 = AtomicU64::new(0);
+        pub static SAVED_BYTES: AtomicU64 = AtomicU64::new(0);
+        pub static SAVED_COMPILED: AtomicU64 = AtomicU64::new(0);
+        /// Render variants created this launch, and the list read beside the cache file
+        /// (`None` = no list: an older build wrote the file).
+        static DONE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+        static LISTED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+        /// The driver kept the seed (so its listed variants are still in the cache).
+        static SEED_KEPT: AtomicBool = AtomicBool::new(true);
+
+        /// The variant list beside a cache file.
+        pub(crate) fn list_path(cache: &Path) -> PathBuf {
+            cache.with_extension("variants")
+        }
+
+        /// Whether the driver kept a seed of `seed` bytes, holding `kept` right after (pure): a
+        /// refused seed leaves only a header.
+        pub(crate) fn seed_kept(seed: u64, kept: u64) -> bool {
+            kept >= seed / 2
+        }
+
+        /// At start: the cache file's size, what the driver holds after seeding, and its list.
+        pub(crate) fn opened(cache: &Path, seed: Option<u64>, kept: Option<u64>) {
+            SEED_BYTES.store(seed.unwrap_or(u64::MAX), Relaxed);
+            KEPT_BYTES.store(kept.unwrap_or(u64::MAX), Relaxed);
+            let refused = seed.zip(kept).is_some_and(|(s, k)| !seed_kept(s, k));
+            SEED_KEPT.store(seed.is_some() && !refused, Relaxed);
+            // No seed: an empty cache lists nothing. A seed without a list: an older build wrote it.
+            let list = if seed.is_none() { Some(HashSet::new()) } else { std::fs::read(list_path(cache)).ok().map(|b| decode(&b)) };
+            if let Ok(mut l) = LISTED.lock() {
+                *l = list;
+            }
+        }
+
+        fn decode(b: &[u8]) -> HashSet<u64> {
+            b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or_default())).collect()
+        }
+
+        fn encode(v: &[u64]) -> Vec<u8> {
+            v.iter().flat_map(|x| x.to_le_bytes()).collect()
+        }
+
+        /// One pipeline created: adds its times; `Some(listed)` for a render variant when the
+        /// cache file came with a list.
+        pub(crate) fn compiled(variant: u64, us: u64, shader_us: u64, cpu_us: Option<u64>, pool_wait_us: u64, slow: bool) -> Option<bool> {
+            let driver = us.saturating_sub(shader_us);
+            SHADER_US.fetch_add(shader_us, Relaxed);
+            DRIVER_US.fetch_add(driver, Relaxed);
+            POOL_WAIT_US.fetch_add(pool_wait_us, Relaxed);
+            if let Some(c) = cpu_us {
+                CPU_US.fetch_add(c, Relaxed);
+                CPU_KNOWN.store(true, Relaxed);
+            }
+            if variant == 0 {
+                return None;
+            }
+            if let Ok(mut d) = DONE.lock() {
+                d.push(variant);
+            }
+            let listed = LISTED.lock().ok().and_then(|l| l.as_ref().map(|l| l.contains(&variant)));
+            if slow {
+                SLOW_US.fetch_add(us, Relaxed);
+                SLOW_DRIVER_US.fetch_add(driver, Relaxed);
+                SLOW_CPU_US.fetch_add(cpu_us.unwrap_or(0), Relaxed);
+                match listed {
+                    Some(true) => SLOW_LISTED.fetch_add(1, Relaxed),
+                    Some(false) => SLOW_UNLISTED.fetch_add(1, Relaxed),
+                    None => 0,
+                };
+            }
+            listed
+        }
+
+        /// The variants a save about to read the cache covers: this launch's so far, and the
+        /// listed ones when the driver kept the seed.
+        pub(crate) fn variants_to_save() -> Vec<u64> {
+            let mut v = DONE.lock().map(|d| d.clone()).unwrap_or_default();
+            if SEED_KEPT.load(Relaxed)
+                && let Ok(l) = LISTED.lock()
+                && let Some(l) = l.as_ref()
+            {
+                v.extend(l.iter().copied());
+            }
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+
+        /// A save wrote `bytes` holding the first `compiled` pipelines; its variant list goes beside it.
+        pub(crate) fn saved(bytes: u64, compiled: u64, cache: &Path, variants: &[u64]) {
+            SAVES.fetch_add(1, Relaxed);
+            SAVED_BYTES.store(bytes, Relaxed);
+            SAVED_COMPILED.store(compiled, Relaxed);
+            let _ = super::exit::write_atomic(&list_path(cache), &encode(variants));
+        }
+
+        /// This thread's CPU time (µs, kernel + user), where the OS says.
+        pub(crate) fn thread_cpu_us() -> Option<u64> {
+            #[cfg(windows)]
+            {
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn GetCurrentThread() -> isize;
+                    fn GetThreadTimes(thread: isize, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+                }
+                let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+                // SAFETY: the pseudo-handle of the calling thread, and four FILETIME-sized outputs.
+                let ok = unsafe { GetThreadTimes(GetCurrentThread(), &mut c, &mut e, &mut k, &mut u) } != 0;
+                ok.then(|| (k + u) / 10)
+            }
+            #[cfg(not(windows))]
+            None
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            /// A refused seed (wgpu's fallback, or the driver's own check) leaves only a header.
+            #[test]
+            fn a_refused_seed_is_told() {
+                assert!(seed_kept(47_700_000, 47_690_000));
+                assert!(!seed_kept(47_700_000, 32));
+                assert!(seed_kept(0, 0));
+            }
+
+            /// The variant list survives its file round trip; a cut file loses only its tail.
+            #[test]
+            fn the_variant_list_round_trips() {
+                let v = [1u64, 0xdead_beef_0bad_f00d, u64::MAX];
+                let b = encode(&v);
+                assert_eq!(decode(&b), v.into_iter().collect());
+                assert_eq!(decode(&b[..12]).len(), 1);
+                assert!(super::super::slow_ms() > 0);
+            }
+
+            #[test]
+            fn this_thread_has_cpu_time() {
+                let t0 = thread_cpu_us();
+                let mut x = 0u64;
+                for i in 0..20_000_000u64 {
+                    x = x.wrapping_mul(31).wrapping_add(i);
+                }
+                assert!(x != 1);
+                if cfg!(windows) {
+                    assert!(thread_cpu_us().unwrap() >= t0.unwrap());
+                }
+            }
+        }
+    }
+
+    /// OpenHL patch (frames, owner-approved 2026-12-05): saves the persistent cache once at exit
+    /// (see [`exit`]) and logs one `pipeline cache: at exit:` line. Waits at most
+    /// [`exit::TIMEOUT`]; past it the process may exit (the file on disk stays whole).
+    pub fn save_now() -> exit::Outcome {
+        let o = exit::save(exit::TIMEOUT);
+        if let Some(line) = o.line() {
+            bevy_log::info!("{line}");
+        }
+        o
+    }
+
+    /// OpenHL patch (frames, owner-approved 2026-12-05): the cache file at exit. Every exit (the
+    /// watchdog's included) used to lose the pipelines compiled since the last periodic save (up to
+    /// 120 s of them while compiles never stop), and a launch that spawns where the last one quit
+    /// compiled exactly those again. `OPENHL_PIPELINE_SAVE_EXIT=0` = off.
+    pub mod exit {
+        use super::{COMPILED, Relaxed, SAVING, diag};
+        use core::sync::atomic::AtomicBool;
+        use core::time::Duration;
+        use std::path::{Path, PathBuf};
+        use std::sync::OnceLock;
+        use std::time::Instant;
+
+        /// Longest wait for the save (a periodic one in flight included).
+        pub const TIMEOUT: Duration = Duration::from_secs(2);
+        /// Commit (RAM + page file) the save leaves free beyond its two copies of the cache.
+        const MEMORY_SLACK_MIB: u64 = 128;
+
+        static CACHE: OnceLock<(wgpu::PipelineCache, PathBuf)> = OnceLock::new();
+        static RAN: AtomicBool = AtomicBool::new(false);
+
+        /// What the exit save did.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum Outcome {
+            Saved { kib: u64, ms: u64 },
+            /// `OPENHL_PIPELINE_SAVE_EXIT=0`.
+            Off,
+            /// An earlier exit path saved (or tried) already.
+            AlreadyRan,
+            NoCache,
+            NothingNew,
+            TimedOut,
+            /// Not attempted: this little commit (MB) was left.
+            LowMemory(u64),
+            Failed(String),
+        }
+
+        impl Outcome {
+            /// The log line (none for [`Outcome::AlreadyRan`]: the first exit path logged).
+            pub fn line(&self) -> Option<String> {
+                let not = |why: &str| Some(format!("pipeline cache: at exit: not saved ({why})"));
+                match self {
+                    Outcome::Saved { kib, ms } => Some(format!("pipeline cache: at exit: saved {kib} KiB in {ms} ms")),
+                    Outcome::Off => not("OPENHL_PIPELINE_SAVE_EXIT=0"),
+                    Outcome::AlreadyRan => None,
+                    Outcome::NoCache => not("no cache"),
+                    Outcome::NothingNew => not("nothing new"),
+                    Outcome::TimedOut => not(&format!("timed out after {:.0} s; the file keeps its last save", TIMEOUT.as_secs_f32())),
+                    Outcome::LowMemory(mb) => not(&format!("too little memory: {mb} MB of RAM and page file left")),
+                    Outcome::Failed(e) => not(&format!("failed: {e}")),
+                }
+            }
+        }
+
+        /// The cache and its file (at open).
+        pub(crate) fn keep(cache: &wgpu::PipelineCache, path: &Path) {
+            let _ = CACHE.set((cache.clone(), path.to_path_buf()));
+        }
+
+        fn enabled() -> bool {
+            !std::env::var("OPENHL_PIPELINE_SAVE_EXIT").is_ok_and(|v| v.trim() == "0")
+        }
+
+        /// Why not to save (pure): `first` = no exit path ran it yet.
+        pub fn skip(enabled: bool, first: bool, has_cache: bool, compiled: u64, saved_compiled: u64) -> Option<Outcome> {
+            if !first {
+                Some(Outcome::AlreadyRan)
+            } else if !enabled {
+                Some(Outcome::Off)
+            } else if !has_cache {
+                Some(Outcome::NoCache)
+            } else if compiled <= saved_compiled {
+                Some(Outcome::NothingNew)
+            } else {
+                None
+            }
+        }
+
+        /// Takes the one-writer `flag` (false -> true) before `deadline`: waits out a write in flight.
+        pub fn wait_turn(flag: &AtomicBool, deadline: Instant) -> bool {
+            loop {
+                if flag.compare_exchange(false, true, Relaxed, Relaxed).is_ok() {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+
+        /// Room for the save (pure): `get_data`'s copy and the driver's own, plus slack, within the
+        /// commit left (unknown: try). An allocation that fails aborts the process, so this is checked first.
+        pub fn enough_memory(commit_left_mib: Option<u64>, cache_bytes: u64) -> bool {
+            commit_left_mib.is_none_or(|left| left.saturating_mul(1 << 20) >= cache_bytes.saturating_mul(2).saturating_add(MEMORY_SLACK_MIB << 20))
+        }
+
+        /// Writes `path` whole or not at all: a `.tmp` beside it, then a rename over it.
+        pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+            let ext = path.extension().map_or("tmp".to_string(), |e| format!("{}.tmp", e.to_string_lossy()));
+            let tmp = path.with_extension(ext);
+            let r = std::fs::write(&tmp, data).and_then(|_| std::fs::rename(&tmp, path));
+            if r.is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            r
+        }
+
+        /// RAM + page file left (MiB), where the OS says.
+        fn commit_left_mib() -> Option<u64> {
+            #[cfg(windows)]
+            {
+                #[repr(C)]
+                struct MemoryStatusEx {
+                    length: u32,
+                    memory_load: u32,
+                    total_phys: u64,
+                    avail_phys: u64,
+                    total_page_file: u64,
+                    avail_page_file: u64,
+                    total_virtual: u64,
+                    avail_virtual: u64,
+                    avail_extended_virtual: u64,
+                }
+                #[link(name = "kernel32")]
+                unsafe extern "system" {
+                    fn GlobalMemoryStatusEx(buffer: *mut MemoryStatusEx) -> i32;
+                }
+                // SAFETY: a zeroed plain-data struct with its length set, as the API requires.
+                let mut m: MemoryStatusEx = unsafe { core::mem::zeroed() };
+                m.length = size_of::<MemoryStatusEx>() as u32;
+                (unsafe { GlobalMemoryStatusEx(&mut m) } != 0).then(|| m.avail_page_file >> 20)
+            }
+            #[cfg(not(windows))]
+            None
+        }
+
+        /// The cache's size as last seen (bytes).
+        fn cache_bytes() -> u64 {
+            [diag::SAVED_BYTES.load(Relaxed), diag::KEPT_BYTES.load(Relaxed), diag::SEED_BYTES.load(Relaxed)].into_iter().filter(|b| *b != u64::MAX).max().unwrap_or(0)
+        }
+
+        /// Saves once, waiting at most `timeout` (on a side thread; past the timeout it is left to finish or be cut off).
+        pub fn save(timeout: Duration) -> Outcome {
+            let first = !RAN.swap(true, Relaxed);
+            let cache = CACHE.get();
+            if let Some(o) = skip(enabled(), first, cache.is_some(), COMPILED.load(Relaxed), diag::SAVED_COMPILED.load(Relaxed)) {
+                return o;
+            }
+            let Some((cache, path)) = cache.cloned() else { return Outcome::NoCache };
+            let start = Instant::now();
+            let deadline = start + timeout;
+            // Never two writes at once: a periodic save in flight is waited for.
+            if !wait_turn(&SAVING, deadline) {
+                return Outcome::TimedOut;
+            }
+            let done = COMPILED.load(Relaxed);
+            if done <= diag::SAVED_COMPILED.load(Relaxed) {
+                SAVING.store(false, Relaxed);
+                return Outcome::NothingNew;
+            }
+            if let Some(left) = commit_left_mib().filter(|l| !enough_memory(Some(*l), cache_bytes())) {
+                SAVING.store(false, Relaxed);
+                return Outcome::LowMemory(left);
+            }
+            let variants = diag::variants_to_save();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let spawned = std::thread::Builder::new().name("pipeline-cache-exit".into()).spawn(move || {
+                let r = match cache.get_data() {
+                    Some(data) => write_atomic(&path, &data).map(|()| {
+                        diag::saved(data.len() as u64, done, &path, &variants);
+                        data.len() as u64
+                    }),
+                    None => Err(std::io::Error::other("the driver gave no data")),
+                };
+                SAVING.store(false, Relaxed);
+                let _ = tx.send(r.map_err(|e| e.to_string()));
+            });
+            if let Err(e) = spawned {
+                SAVING.store(false, Relaxed);
+                return Outcome::Failed(e.to_string());
+            }
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Ok(bytes)) => Outcome::Saved { kib: bytes / 1024, ms: start.elapsed().as_millis() as u64 },
+                Ok(Err(e)) => Outcome::Failed(e),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Outcome::TimedOut,
+                // (A panic in the driver call: the file keeps its last save.)
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Outcome::Failed("the save thread stopped".into()),
+            }
         }
     }
 
@@ -1435,10 +1897,33 @@ fn openhl_open_cache(
             fallback: true,
         })
     };
+    // OpenHL patch (frames, diagnostics): wgpu (another driver or wgpu version, a damaged file)
+    // and the driver itself drop a seed they refuse without a word; what the driver holds right
+    // after seeding says whether it was kept (read once, before any compile).
+    let seed = data.as_ref().map(|d| d.len() as u64);
+    let checked = bevy_platform::time::Instant::now();
+    let kept = seed.and_then(|_| cache.get_data()).map(|d| d.len() as u64);
+    openhl_pipelines::diag::opened(&path, seed, kept);
+    // OpenHL patch (frames, owner-approved 2026-12-05): kept for the save at exit.
+    openhl_pipelines::exit::keep(&cache, &path);
     bevy_log::info!(
         "pipeline cache: {} ({})",
         path.display(),
-        data.as_ref().map_or("new".to_string(), |d| format!("seeded with {} KiB", d.len() / 1024))
+        match (seed, kept) {
+            (None, _) => "new".to_string(),
+            (Some(s), Some(k)) if !openhl_pipelines::diag::seed_kept(s, k) => format!(
+                "seeded with {} KiB, but the driver kept only {} KiB: the seed was refused (another driver or wgpu version, or a damaged file); pipelines compile from scratch",
+                s / 1024,
+                k / 1024
+            ),
+            (Some(s), k) => format!(
+                "seeded with {} KiB; the driver holds {} after seeding ({:.0} ms); variant list {}",
+                s / 1024,
+                k.map_or("?".to_string(), |k| format!("{} KiB", k / 1024)),
+                checked.elapsed().as_secs_f64() * 1000.0,
+                if openhl_pipelines::diag::list_path(&path).is_file() { "read" } else { "none yet" }
+            ),
+        }
     );
     Some((cache, path))
 }

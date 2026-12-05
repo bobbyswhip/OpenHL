@@ -138,7 +138,7 @@ fn attach(
         let mat = mat.clone();
         commands.queue(move |world: &mut World| {
             let Ok(mut root) = world.get_entity_mut(e) else { return };
-            root.insert(HasBlob).with_children(|p| {
+            blob_parent(&mut root).with_children(|p| {
                 p.spawn((
                     Name::new("capsule shadow"),
                     CapsuleBlob,
@@ -151,6 +151,13 @@ fn attach(
             });
         });
     }
+}
+
+/// Readies a character root for its blob. A remote character's root is a data entity (its avatar
+/// is drawn apart) with no visibility of its own: it gets one, so the blob's hierarchy is whole
+/// (1.0.8: 41 "parent without InheritedVisibility" warnings). Inherited = no change to what shows.
+fn blob_parent<'a, 'w>(root: &'a mut EntityWorldMut<'w>) -> &'a mut EntityWorldMut<'w> {
+    root.insert_if_new(Visibility::Inherited).insert(HasBlob)
 }
 
 /// Indoors stronger, outdoors weaker (HL's capsule shadows only shadow the indirect light).
@@ -241,6 +248,27 @@ mod tests {
         let roots = vec![(e(1), Vec3::new(10.0, 0.0, 0.0)), (e(2), Vec3::new(1.0, 0.0, 0.0)), (e(3), Vec3::new(5.0, 0.0, 0.0))];
         assert_eq!(nearest(Vec3::ZERO, &roots, 2), vec![e(2), e(3)]);
         assert_eq!(nearest(Vec3::ZERO, &roots, 8).len(), 3);
+    }
+
+    /// 1.0.8: the blob's parent (a remote character's data entity) had no visibility, so every
+    /// blob warned B0004. The root now gets one; one it already has is kept.
+    #[test]
+    fn the_blob_parent_has_visibility() {
+        let mut world = World::new();
+        let remote = world.spawn((crate::net::RemoteView::default(), Transform::default())).id();
+        let local = world.spawn((crate::camera::LocalPlayer, Transform::default(), Visibility::Hidden)).id();
+        for (root, want) in [(remote, Visibility::Inherited), (local, Visibility::Hidden)] {
+            {
+                let mut r = world.entity_mut(root);
+                blob_parent(&mut r).with_children(|p| {
+                    p.spawn((CapsuleBlob, Transform::default(), Visibility::Inherited));
+                });
+            }
+            assert_eq!(world.get::<Visibility>(root), Some(&want));
+            assert!(world.get::<InheritedVisibility>(root).is_some() && world.get::<HasBlob>(root).is_some());
+            let kids: Vec<Entity> = world.get::<Children>(root).expect("the blob").to_vec();
+            assert!(kids.iter().all(|&c| world.get::<InheritedVisibility>(c).is_some()));
+        }
     }
 
     #[test]

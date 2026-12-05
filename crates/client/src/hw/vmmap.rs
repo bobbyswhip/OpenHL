@@ -677,6 +677,26 @@ pub fn wgpu_report(instance: Option<bevy::prelude::Res<bevy::render::renderer::R
     bevy::log::info!("mem wgpu:{out}");
 }
 
+/// ECS table storage in bytes: (allocated, in use by rows). The `mem:` line's numbers
+/// ([`table_census`] names the tables).
+pub fn table_bytes(world: &bevy::prelude::World) -> (usize, usize) {
+    use bevy::ecs::component::StorageType;
+    let mut seen = std::collections::HashSet::new();
+    let (mut cap_b, mut used_b) = (0usize, 0usize);
+    for a in world.archetypes().iter() {
+        let tid = a.table_id();
+        if !seen.insert(tid.as_usize()) {
+            continue;
+        }
+        let Some(t) = world.storages().tables.get(tid) else { continue };
+        // Each column's data plus its added / changed ticks, and the row's entity id.
+        let row = 8 + a.components().iter().filter_map(|id| world.components().get_info(*id)).filter(|i| i.storage_type() == StorageType::Table).map(|i| i.layout().size() + 8).sum::<usize>();
+        cap_b += t.entity_capacity() * row;
+        used_b += t.entity_count() as usize * row;
+    }
+    (cap_b, used_b)
+}
+
 /// ECS table storage (dev, with the vmmap census): bytes allocated (capacity) against bytes in
 /// use (rows), and the tables with the most unused capacity with their components. Bevy's tables
 /// never shrink, so a table that once held a burst of entities keeps that capacity.

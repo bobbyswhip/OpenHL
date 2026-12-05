@@ -395,6 +395,9 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                             shader,
                             &shader_defs,
                         );
+                        if key.is_none() && crate::openhl_cache::enabled() {
+                            crate::openhl_cache::UNKEYED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                        }
                         let naga = match key.as_ref().and_then(crate::openhl_cache::load) {
                             Some(naga) => {
                                 openhl_from_disk = key.map(|key| (key, shader_defs));

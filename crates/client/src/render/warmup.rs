@@ -998,6 +998,24 @@ const MENU_WARM_QUIET_S: f32 = 3.0;
 /// The menu warm camera never runs longer than this (a stuck compile must not keep it for good).
 const MENU_WARM_MAX_S: f32 = 600.0;
 const MENU_WARM_PX: UVec2 = UVec2::new(64, 36);
+/// Where the menu warm camera waits while the world's initial set loads (m above the world camera).
+const MENU_WARM_SKY_M: f32 = 4000.0;
+
+/// The menu warm camera's view. While the world's initial set loads it looks up from far above
+/// the world camera: the proxies follow it and are never culled, so the replayed and probed keys
+/// compile all the same, and no view walks, batches and shadows the tiers streaming in behind the
+/// menus, nor grows grass around itself (the 1.0.8 laptop: 127 ms menu frames, 35 ms of them
+/// batching, grass 52 ms; the load's budgets were per frame). Once the set is in it takes the
+/// world camera's view, and what only the world's own entities specialise compiles from there.
+fn menu_warm_view(world_cam: Transform, sky: bool) -> Transform {
+    if sky { Transform::from_translation(world_cam.translation + Vec3::Y * MENU_WARM_SKY_M).looking_to(Vec3::Y, Vec3::Z) } else { world_cam }
+}
+
+/// `OPENHL_MENU_WARM_SKY=0`: the menu warm camera sits at the world camera throughout (1.0.8).
+fn menu_warm_sky() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| !std::env::var("OPENHL_MENU_WARM_SKY").is_ok_and(|v| v.trim() == "0"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuWarmStep {
@@ -1029,17 +1047,23 @@ fn menu_warm_camera(
     time: Res<Time<Real>>,
     mut images: ResMut<Assets<Image>>,
     world_cams: Query<&GlobalTransform, (With<crate::camera::OrbitCam>, Without<MenuWarmCamera>)>,
+    stream: Option<Res<crate::world::stream::WorldStream>>,
     mut cams: Query<(Entity, &mut MenuWarmCamera, &mut Transform)>,
     proxies: Query<(), With<WarmProxy>>,
+    mut world_due: Local<bool>,
 ) {
     let Some(settings) = settings else { return };
     let in_menu = state.is_some_and(|s| *s.get() == crate::launcher::GameState::Launcher);
     let now = time.elapsed_secs();
     let waiting = bevy::render::render_resource::openhl_pipelines::WAITING.load(Ordering::Relaxed);
-    let busy = !w.queue.is_empty() || (!w.replayed && !w.replay.is_empty()) || !proxies.is_empty() || backlog() > 0 || waiting > 0;
     let compiled = bevy::render::render_resource::openhl_pipelines::COMPILED.load(Ordering::Relaxed);
-    let at = world_cams.iter().next().map(GlobalTransform::compute_transform);
+    let sky = stream.is_some_and(|s| !s.initial_ready) && menu_warm_sky();
+    let at = world_cams.iter().next().map(GlobalTransform::compute_transform).map(|t| menu_warm_view(t, sky));
     let mut existing = cams.iter_mut().next();
+    // The set that loaded under the sky view is owed one look from the world camera's place (the
+    // camera comes back for it if its queue went quiet meanwhile).
+    *world_due = sky || (*world_due && existing.is_none());
+    let busy = *world_due && !sky || !w.queue.is_empty() || (!w.replayed && !w.replay.is_empty()) || !proxies.is_empty() || backlog() > 0 || waiting > 0;
     if let Some((_, c, tf)) = existing.as_mut() {
         if busy {
             c.quiet_since = None;
@@ -1455,6 +1479,17 @@ mod tests {
         assert_eq!(menu_warm_step(true, false, Some((10.0, Some(MENU_WARM_QUIET_S)))), MenuWarmStep::Retire);
         assert_eq!(menu_warm_step(false, true, Some((10.0, None))), MenuWarmStep::Retire, "Play pressed");
         assert_eq!(menu_warm_step(true, true, Some((MENU_WARM_MAX_S, None))), MenuWarmStep::Retire);
+    }
+
+    /// While the initial set loads the menu warm camera looks straight up from far above the world
+    /// camera (the world is behind it); afterwards it is the world camera's view.
+    #[test]
+    fn the_menu_warm_camera_looks_at_the_sky_while_the_world_loads() {
+        let world_cam = Transform::from_xyz(10.0, 2.0, -30.0).looking_at(Vec3::new(40.0, 1.0, 0.0), Vec3::Y);
+        assert_eq!(menu_warm_view(world_cam, false), world_cam);
+        let sky = menu_warm_view(world_cam, true);
+        assert_eq!(sky.translation, Vec3::new(10.0, 2.0 + MENU_WARM_SKY_M, -30.0));
+        assert!(sky.forward().dot(Vec3::Y) > 0.999);
     }
 
     /// rc164-first: the creator's hold on new proxies lapses a second after its last refresh.

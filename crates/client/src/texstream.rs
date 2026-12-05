@@ -94,6 +94,9 @@ pub struct TexStreamSettings {
     /// Upload cap per frame.
     pub upload_mib_per_frame: f32,
     pub uploads_per_frame: usize,
+    /// Main-thread time (ms) a frame's uploads may take after its first one. Infinite unless
+    /// system memory is short (`hw::memory::Stage::upload_ms`).
+    pub upload_ms: f32,
     /// Swaps per frame, weighted by the entities drawing each texture (re-pointing
     /// a material re-specializes every entity that uses it). At least one per frame.
     pub swap_entities_per_frame: usize,
@@ -127,6 +130,7 @@ impl Default for TexStreamSettings {
             // hadn't caught up to its own already-decided target yet.
             upload_mib_per_frame: 24.0,
             uploads_per_frame: 24,
+            upload_ms: f32::INFINITY,
             swap_entities_per_frame: 3000,
             loads_in_flight: 24,
             load_mib_in_flight: 240.0,
@@ -2003,8 +2007,9 @@ fn pump(
         s => byte_cap.min(s),
     };
     let (mut up_bytes, mut up_n) = (0u64, 0usize);
+    let up_t0 = Instant::now();
     for &i in &pend {
-        if up_n >= settings.uploads_per_frame || (up_n > 0 && up_bytes >= byte_cap) {
+        if up_n >= settings.uploads_per_frame || (up_n > 0 && (up_bytes >= byte_cap || up_t0.elapsed().as_secs_f32() * 1000.0 > settings.upload_ms)) {
             break;
         }
         let Some(t) = ts.texs[i].as_mut() else { continue };

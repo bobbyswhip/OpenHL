@@ -50,7 +50,11 @@ const MENU_BUDGET_MS: f32 = 4.0;
 /// Entities spawned per frame under the menus (their commands apply outside the time
 /// budget): starts here, adapts to the frame time between the min and the cap.
 const MENU_MAX_ENTITIES: usize = 200;
-const MENU_MIN_ENTITIES: usize = 40;
+/// The floor of the adaptive rate. 120 under the menus (40 until 1.0.8): the frame time it backs
+/// off on is mostly not the spawns' (shader compiles, the machine itself), and at the floor a
+/// machine that never reaches `MENU_FRAME_OK_MS` loaded 40 entities a frame of a 170,000-entity set.
+const MENU_MIN_ENTITIES: usize = 120;
+const CREATOR_MIN_ENTITIES: usize = 40;
 const MENU_MAX_ENTITIES_CAP: usize = 3000;
 /// Frame times (ms) the adaptive spawn rate aims between.
 const MENU_FRAME_OK_MS: f32 = 22.0;
@@ -332,6 +336,10 @@ const MENU_FRAME_REPORT_S: f32 = 15.0;
 
 fn menu_frames(mut front: ResMut<Front>, time: Res<Time<Real>>, state: Res<State<GameState>>, theme: Res<UiTheme>, mut creator_since: Local<Option<Instant>>, mut report_at: Local<Option<Instant>>) {
     let ms = time.delta_secs() * 1000.0;
+    // System sleep is no frame of the menus or the loading screen.
+    if crate::perf::suspended(time.delta_secs()) {
+        return;
+    }
     match state.get() {
         GameState::Launcher if theme.settled() && front.window_s.is_some_and(|w| front.now() - w > 2.0) => {
             front.menu_frames.push(ms);
@@ -582,6 +590,7 @@ fn menu_budget(
     // and frame-pacing targets come from the tier.
     knobs: Option<Res<crate::hw::ScalingKnobs>>,
     mut load_pace: Local<f32>,
+    mut floor_dt: Local<f32>,
     render_q: Option<Res<crate::render::RenderSettings>>,
     gi_budget: Option<Res<crate::render::gi::GiMenuBudget>>,
 ) {
@@ -616,7 +625,8 @@ fn menu_budget(
         _ => {}
     }
     let Some(ws) = stream else { return };
-    if ws.initial_ready {
+    // (Past the initial set the rest of the wanted tiers keep the menus' budgets until Play.)
+    if ws.initial_ready && !menus {
         return;
     }
     // Under the menus the spawn rate adapts to the frame time (the spawned entities' commands
@@ -626,16 +636,27 @@ fn menu_budget(
     if *rate == 0.0 {
         *rate = MENU_MAX_ENTITIES as f32;
     }
-    let (ok, slow) = if *state.get() == GameState::Creator { (CREATOR_FRAME_OK_MS, CREATOR_FRAME_SLOW_MS) } else { (MENU_FRAME_OK_MS, MENU_FRAME_SLOW_MS) };
+    let creator = *state.get() == GameState::Creator;
+    let (ok, slow, floor) = if creator { (CREATOR_FRAME_OK_MS, CREATOR_FRAME_SLOW_MS, CREATOR_MIN_ENTITIES) } else { (MENU_FRAME_OK_MS, MENU_FRAME_SLOW_MS, MENU_MIN_ENTITIES) };
+    // What this machine's menu frames cost with the rate at its floor (a stall is not a frame).
+    if menus && !creator && *rate <= floor as f32 {
+        let sample = dt.min(if *floor_dt > 0.0 { *floor_dt * 2.0 } else { MENU_FLOOR_FRAME_MAX_MS });
+        *floor_dt = if *floor_dt > 0.0 { *floor_dt + (sample - *floor_dt) * 0.1 } else { sample };
+    }
+    // (Once Play is available the fixed band stands again: what loads behind the set can take its time.)
+    let (ok, slow) = if creator || ws.initial_ready { (ok, slow) } else { menu_frame_band(ok, slow, *floor_dt) };
     if menus {
         if dt < ok {
             *rate = (*rate * 1.08).min(MENU_MAX_ENTITIES_CAP as f32);
         } else if dt > slow {
-            *rate = (*rate * 0.7).max(MENU_MIN_ENTITIES as f32);
+            *rate = (*rate * 0.7).max(floor as f32);
         }
     }
-    let (ms, n) = if menus {
+    let (ms, n) = if creator {
+        // (Interactive 3D: a fixed slice per frame, as before.)
         (MENU_BUDGET_MS, *rate as usize)
+    } else if menus {
+        menu_load_budget(dt, *rate)
     } else if !paced {
         (settings.initial_budget_ms, settings.initial_max_entities)
     } else {
@@ -651,6 +672,32 @@ fn menu_budget(
         tier.max_entities_per_frame = n;
     }
 }
+
+/// The menus' tier budgets (ms, entities) for a frame that took `dt_ms`: [`MENU_BUDGET_MS`] and
+/// `rate` entities per 60 fps frame of real time, not per frame drawn. A machine whose menu frames
+/// run long for any other reason kept 4 ms and 40 entities a frame (the 1.0.8 laptop at 7 fps:
+/// 28 ms of tier work a second), and its first load ran into the 180 s cap on every launch.
+fn menu_load_budget(dt_ms: f32, rate: f32) -> (f32, usize) {
+    let frames = (dt_ms / MENU_FRAME_MS).clamp(1.0, MENU_BUDGET_MAX_FRAMES);
+    (MENU_BUDGET_MS * frames, (rate * frames) as usize)
+}
+
+/// The frame times (ms) the menus' spawn rate aims between: the fixed band, or on a machine whose
+/// frames run longer than that with the rate at its floor (`floor_ms`, 0 = not measured), a quarter
+/// to a half over those. The frame time is only partly the spawns': the 1.0.8 rule sat at the floor
+/// for the whole load wherever a menu frame over a loaded world never came under
+/// `MENU_FRAME_SLOW_MS`, which is every machine the load is slow on.
+fn menu_frame_band(ok: f32, slow: f32, floor_ms: f32) -> (f32, f32) {
+    let floor_ms = floor_ms.min(MENU_FLOOR_FRAME_MAX_MS);
+    (ok.max(floor_ms * 1.25), slow.max(floor_ms * 1.5))
+}
+
+/// The longest floor frame the band follows (ms): past it the rate stays at its floor.
+const MENU_FLOOR_FRAME_MAX_MS: f32 = 100.0;
+
+/// A 60 fps frame (ms), and how many of them one long frame's budgets may stand for.
+const MENU_FRAME_MS: f32 = 1000.0 / 60.0;
+const MENU_BUDGET_MAX_FRAMES: f32 = 6.0;
 
 fn tier_fraction(phase: TierPhase, collide_pending: bool) -> f32 {
     match phase {
@@ -690,6 +737,10 @@ fn update_progress(
         let loaded: std::collections::HashMap<&TierKey, (TierPhase, bool)> = tiers.iter().map(|t| (&t.key, (t.phase, t.is_settled()))).collect();
         for r in &ws.regions {
             let Some(w) = r.want else { continue };
+            // (Only what holds the initial set: the rest streams in behind it.)
+            if !ws.initial_ready && ws.initial_wait(r, &tiers).is_none() {
+                continue;
+            }
             wanted += 1;
             let f = loaded.get(&TierKey { region: r.key.clone(), tier: w }).map_or(0.0, |(phase, settled)| tier_fraction(*phase, r.collide && !settled));
             sum += f;
@@ -2972,6 +3023,30 @@ fn flow_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The menus' tier budgets follow real time: a 60 fps frame gets the 4 ms and the adaptive
+    /// entity rate as before, a long frame as many 60 fps frames' worth as it stood for (at most 6),
+    /// so a 7 fps menu loads as fast per second as a 60 fps one instead of an eighth as fast.
+    #[test]
+    fn the_menu_budgets_are_per_second_not_per_frame() {
+        assert_eq!(menu_load_budget(MENU_FRAME_MS, 200.0), (MENU_BUDGET_MS, 200));
+        assert_eq!(menu_load_budget(5.0, 3000.0), (MENU_BUDGET_MS, 3000), "never under a frame's worth");
+        let (ms, n) = menu_load_budget(50.0, 40.0);
+        assert!((ms - 12.0).abs() < 0.01 && (119..=120).contains(&n), "{ms} {n}");
+        assert_eq!(menu_load_budget(127.0, MENU_MIN_ENTITIES as f32), (MENU_BUDGET_MS * MENU_BUDGET_MAX_FRAMES, MENU_MIN_ENTITIES * 6), "the 1.0.8 laptop's frames: 5,700 entities a second at the floor, not 280");
+        assert_eq!(menu_load_budget(2000.0, 40.0), menu_load_budget(127.0, 40.0), "a stall is not a licence");
+    }
+
+    /// The spawn rate's frame-time band is the fixed one wherever the machine reaches it, and
+    /// follows the machine's own frame time at the floor rate where it does not.
+    #[test]
+    fn the_menu_frame_band_follows_a_slow_machine() {
+        let fixed = (MENU_FRAME_OK_MS, MENU_FRAME_SLOW_MS);
+        assert_eq!(menu_frame_band(fixed.0, fixed.1, 0.0), fixed, "not measured yet");
+        assert_eq!(menu_frame_band(fixed.0, fixed.1, 12.0), fixed, "a fast machine: as before");
+        assert_eq!(menu_frame_band(fixed.0, fixed.1, 40.0), (50.0, 60.0), "the 12-thread profile under the menus");
+        assert_eq!(menu_frame_band(fixed.0, fixed.1, 500.0), (125.0, 150.0), "never past the cap");
+    }
 
     /// rc162: the creator's cover lifts once the preview is quiet and the open tab's thumbnails are filmed, or after
     /// waiting for them [`COVER_THUMBS_S`]; with `OPENHL_CREATOR_COVER_THUMBS=0` the thumbnails don't hold it.

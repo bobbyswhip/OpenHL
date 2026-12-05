@@ -153,6 +153,15 @@ pub fn reached(stage: Stage) {
 
 /// The session ends (the first end counts).
 pub fn end(how: End) {
+    // The pipeline cache file gets what compiled since its last save (once, at most ~2 s; the
+    // watchdog's exits come through here before `process::exit`), then where the compiles' time
+    // went. `OPENHL_PIPELINE_SAVE_EXIT=0`: no save.
+    use bevy::render::render_resource::openhl_pipelines as p;
+    if p::COMPILED.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        if p::save_now() != p::exit::Outcome::AlreadyRan {
+            bevy::log::info!("{}", p::summary(&format!("at exit ({how:?})")));
+        }
+    }
     update(|r| r.end.is_none().then(|| r.end = Some(how)).is_some());
 }
 

@@ -8,6 +8,21 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-06
+
+### Changed
+
+- [performance] The menus are ready to play much sooner on slower computers: they wait only for the world within 1 km of where you stand, and the rest loads behind them. Loading no longer slows down when the frame rate is low.
+- [performance] The game fits the memory your PC has free. As memory runs short it lets go of far-away areas, loads textures more slowly and hands unused memory back to Windows, well before the point where it used to close.
+- [performance] The graphics driver's compiled shaders are saved when the game closes, so the next start does not compile them again.
+- [performance] The log notes what the game's memory is made of once a minute, and a report carries the shader and memory lines from the whole session.
+
+### Fixed
+
+- [fixes] The game no longer closes for low memory while memory is recovering; it closes only after ten seconds that do not improve.
+- [fixes] A laptop going to sleep is no longer counted as one very long frame.
+- [fixes] Other players' ground shadows no longer fill the log with warnings.
+
 ## [1.0.8] - 2026-12-05
 
 ### Changed

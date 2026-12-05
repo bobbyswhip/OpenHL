@@ -30,6 +30,61 @@ use bevy::{
 
 pub struct PerfPlugin;
 
+mod suspend;
+
+/// A frame of `gap_s` seconds that just ended was system sleep (or a frozen process), not a slow
+/// frame: frame statistics and slow-frame judges leave it out (see `perf/suspend.rs`).
+pub fn suspended(gap_s: f32) -> bool {
+    suspend::suspended(gap_s)
+}
+
+/// Frame start, after the time update: game time skips a suspend frame (its virtual delta, already
+/// clamped to the catch-up cap, becomes zero, so the fixed loop runs no catch-up ticks for hours of
+/// sleep), and the suspend is logged once. Judged on both this frame's own gap and `Time<Real>`'s
+/// delta: under pipelined rendering the latter can show the gap a frame later.
+fn note_suspend(mut last: Local<Option<Instant>>, mut logged: Local<Option<Instant>>, real: Res<Time<Real>>, mut virt: ResMut<Time<Virtual>>, mut time: ResMut<Time>) {
+    let now = Instant::now();
+    let gap = last.replace(now).map_or(0.0, |l| now.duration_since(l).as_secs_f32());
+    let (own, delta) = (suspended(gap), suspended(real.delta_secs()));
+    if !own && !delta {
+        return;
+    }
+    skip_game_time(&mut virt, &mut time);
+    if logged.is_none_or(|t| now.duration_since(t).as_secs_f32() > suspend::MIN_GAP_S) {
+        *logged = Some(now);
+        info!(
+            "frames: resumed after {:.0} s with the whole process stopped (system sleep); that frame is left out of the frame statistics and game time skips it",
+            gap.max(real.delta_secs())
+        );
+    }
+}
+
+/// 1.0.8 field reports: where the pipeline compiles' time went and what the persistent cache did,
+/// one `pipeline cache: at world ready:` line each time the world's initial set comes in (the
+/// vendored cache logs the same at each save, `release::session::end` at exit).
+fn pipeline_summary_at_ready(stream: Option<Res<crate::world::stream::WorldStream>>, mut was: Local<bool>) {
+    let ready = stream.is_some_and(|s| s.initial_ready);
+    if ready && !*was {
+        info!("{}", bevy::render::render_resource::openhl_pipelines::summary("at world ready"));
+    }
+    *was = ready;
+}
+
+/// On `AppExit`, while the renderer still runs: the pipeline cache file gets what compiled since its
+/// last save (once per process: `release::session::end` covers the exits that skip `AppExit`).
+fn save_pipelines_on_exit(mut exit: MessageReader<AppExit>) {
+    use bevy::render::render_resource::openhl_pipelines as p;
+    if exit.read().count() > 0 && p::COMPILED.load(std::sync::atomic::Ordering::Relaxed) > 0 && p::save_now() != p::exit::Outcome::AlreadyRan {
+        info!("{}", p::summary("at exit (AppExit)"));
+    }
+}
+
+/// This frame advances game time by nothing (the elapsed time it already gained stays).
+fn skip_game_time(virt: &mut Time<Virtual>, time: &mut Time) {
+    virt.advance_by(std::time::Duration::ZERO);
+    *time = virt.as_generic();
+}
+
 /// Main-world phases (between consecutive stamps). Baseline frame-time pass (2026-10-30): the old
 /// `first..postupdate` is split at the fixed loop (First + PreUpdate = lightyear receive, input;
 /// RunFixedMainLoop = avian + prediction ticks; Update = game systems).
@@ -170,8 +225,11 @@ impl Plugin for PerfPlugin {
     fn build(&self, app: &mut App) {
         let stats = PerfStats::default();
         let shared = stats.shared.clone();
+        suspend::start();
         app.insert_resource(stats)
             .init_resource::<MainStamps>()
+            .add_systems(First, note_suspend.after(bevy::time::TimeSystems))
+            .add_systems(Last, (pipeline_summary_at_ready, save_pipelines_on_exit))
             .add_systems(First, stamp_main::<0>)
             .add_systems(
                 RunFixedMainLoop,
@@ -369,6 +427,9 @@ fn count_pipelines(cache: Res<bevy::render::render_resource::PipelineCache>, cou
 /// `OPENHL_FRAME_LOG=1`: frame times over the last 5 s (p50 / p99 / max, hitches) + pipeline counts.
 fn log_frames(time: Res<Time<Real>>, counts: Res<PipelineCounts>, mut buf: Local<Vec<f32>>, mut since: Local<f32>, mut total: Local<(u64, u64, u64, u64)>) {
     let dt = time.delta_secs() * 1000.0;
+    if suspended(time.delta_secs()) {
+        return;
+    }
     buf.push(dt);
     total.0 += 1;
     total.1 += (dt > 33.4) as u64;
@@ -453,6 +514,11 @@ fn log_phase_window(time: Res<Time<Real>>, mut stats: ResMut<PerfStats>, mut sin
 /// means over that minute), so a player's report says what a slow machine is slow at.
 fn log_frame_minute(time: Res<Time<Real>>, stats: Res<PerfStats>, mut window: Local<(f32, u32, f32)>, mut seen: Local<Vec<(f64, u32)>>) {
     let now = time.elapsed_secs();
+    if suspended(time.delta_secs()) {
+        // System sleep: neither a frame nor time of this minute.
+        window.0 += time.delta_secs();
+        return;
+    }
     window.1 += 1;
     window.2 = window.2.max(time.delta_secs() * 1000.0);
     let secs = now - window.0;
@@ -633,6 +699,10 @@ fn stamp_main<const I: usize>(mut s: ResMut<MainStamps>) {
 fn finish_main(mut s: ResMut<MainStamps>, mut stats: ResMut<PerfStats>, hitch: Option<ResMut<HitchFrame>>) {
     s.0[6] = Some(Instant::now());
     let st = std::mem::take(&mut s.0);
+    // System sleep inside the main schedule: not a phase time.
+    if span_ms(st[0], st[6]).is_some_and(|t| suspended(t / 1000.0)) {
+        return;
+    }
     let mut frame = [0.0f32; 7];
     if let Some(t) = span_ms(st[0], st[6]) {
         stats.main_total.add(t);
@@ -717,7 +787,7 @@ fn log_hitch(time: Res<Time<Real>>, mut h: ResMut<HitchFrame>, mut prev_main: Lo
     // The render frame beside the slow main frame finished within it or during this one.
     let (render, uploads) = slowest_render(dt + h.main[0] + 2.0).unwrap_or_default();
     h.csv = (main[0], render[0], h.gpu);
-    if dt > thr {
+    if dt > thr && !suspended(dt / 1000.0) {
         let m = MAIN.iter().zip(&main[1..]).filter(|(_, v)| **v >= 0.5).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ");
         let r = RENDER.iter().zip(&render[1..]).filter(|(_, v)| **v >= 0.5).map(|(n, v)| format!("{n} {v:.1}")).collect::<Vec<_>>().join(", ");
         // rc90: the render frame's uploads (`note_uploads`) when its asset prepare ran long.
@@ -2079,6 +2149,64 @@ fn add_prepare_split(render_app: &mut bevy::app::SubApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The vendored exit save (`openhl_pipelines::exit`; bevy_render can't be tested in this
+    /// workspace): once only; off, no cache and nothing new skip; a session with new pipelines saves.
+    #[test]
+    fn the_exit_save_runs_once_and_only_when_needed() {
+        use bevy::render::render_resource::openhl_pipelines::exit::{Outcome, skip};
+        assert_eq!(skip(true, true, true, 812, 640), None);
+        assert_eq!(skip(true, false, true, 812, 640), Some(Outcome::AlreadyRan));
+        assert_eq!(skip(false, true, true, 812, 640), Some(Outcome::Off));
+        assert_eq!(skip(true, true, false, 812, 640), Some(Outcome::NoCache));
+        assert_eq!(skip(true, true, true, 812, 812), Some(Outcome::NothingNew));
+        assert_eq!(skip(true, true, true, 0, 0), Some(Outcome::NothingNew));
+        assert_eq!(Outcome::AlreadyRan.line(), None);
+        assert_eq!(Outcome::Saved { kib: 48812, ms: 640 }.line().unwrap(), "pipeline cache: at exit: saved 48812 KiB in 640 ms");
+        assert!(Outcome::NothingNew.line().unwrap().ends_with("not saved (nothing new)"));
+        assert!(Outcome::TimedOut.line().unwrap().starts_with("pipeline cache: at exit: not saved (timed out"));
+        // No cache in a test process: the real entry point skips at once, and runs only once.
+        let save = || bevy::render::render_resource::openhl_pipelines::exit::save(std::time::Duration::from_millis(50));
+        assert!(matches!(save(), Outcome::NoCache | Outcome::Off));
+        assert_eq!(save(), Outcome::AlreadyRan);
+    }
+
+    /// A periodic save in flight is waited for, within the deadline only; the exit save needs room
+    /// for two copies of the cache in the commit left; the file is replaced whole.
+    #[test]
+    fn the_exit_save_waits_checks_memory_and_writes_whole() {
+        use bevy::render::render_resource::openhl_pipelines::exit::{enough_memory, wait_turn, write_atomic};
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        use std::time::Duration;
+        let flag = AtomicBool::new(true);
+        let t = Instant::now();
+        assert!(!wait_turn(&flag, t + Duration::from_millis(50)));
+        assert!(t.elapsed() >= Duration::from_millis(50));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(30));
+                flag.store(false, Relaxed);
+            });
+            assert!(wait_turn(&flag, Instant::now() + Duration::from_secs(5)));
+        });
+        assert!(flag.load(Relaxed), "taken");
+
+        let cache = 50 << 20;
+        assert!(enough_memory(Some(21_000), cache), "the 1.0.8 exit 4: 21 GB of commit left");
+        assert!(!enough_memory(Some(200), cache));
+        assert!(enough_memory(None, cache));
+
+        let dir = std::env::temp_dir().join(format!("openhl-exit-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("cache.bin");
+        std::fs::write(&path, b"old").unwrap();
+        write_atomic(&path, b"new data").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new data");
+        assert!(!dir.join("cache.bin.tmp").exists());
+        assert!(write_atomic(&dir.join("missing").join("x.bin"), b"y").is_err());
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+    }
 
     /// Baseline frame-time pass: the A/B and census systems initialise in a World (overlapping
     /// `&mut Visibility` queries must not conflict: `hide_mask` panicked with B0001 before).

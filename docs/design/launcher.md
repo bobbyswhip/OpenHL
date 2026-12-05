@@ -243,8 +243,13 @@ moment the window opens:
    its root is predicted with the same `rt_dir` rule, and the reader resolves the runtime
    world at read time), which is what lets the window open before direct mode is on.
 2. **World**: when prep finishes the launcher sends `LoadWorld`; the streamer loads the
-   initial set around world.json's `player_start` under a small per-frame budget
-   (`MENU_BUDGET_MS`, 6 ms, instead of the loading screen's 25 ms) so the menus stay usable.
+   initial set around world.json's `player_start` under a small budget (`MENU_BUDGET_MS`, 4 ms
+   per 60 fps frame of real time, instead of the loading screen's 25 ms) so the menus stay
+   usable. The initial set is what Play waits for: the always-loaded levels, detail within
+   290 m and the proxies within 1 km. Farther proxies and far detail load behind it at the same
+   budgets until Play. While the set loads the menu warm camera looks at the sky, so no view
+   draws the world and only the warm-up's proxies compile; it takes the world camera's view
+   once the set is in. `world: initial set ready in N s: ...` logs the time split.
    The parked body is moved to the start (no physics yet) so everything camera-driven (texture
    streaming, LOD, area volumes) already works for the spawn view.
 3. **Character**: picking a saved character on the Character screen sets `LocalAppearance`;

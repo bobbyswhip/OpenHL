@@ -367,14 +367,88 @@ fn dir_key(dir: &Path) -> String {
 /// `--direct` runtime world converts materials on demand, so the pool grows while playing).
 /// [`add_dir`] classifies the queue.
 pub fn scan_dir_background(dir: &Path) {
+    // Every tier parse calls this for the world's one shared pool (32k files: 17 ms a listing on a
+    // fast disk, and each of the first load's ~670 tiers paid it on the 3 parse threads of the 1.0.8
+    // laptop). A dir whose modification time has not moved since its last listing holds no new file.
+    let key = dir_key(dir);
+    let stamp = std::fs::metadata(dir).and_then(|m| m.modified()).ok();
+    if scan_memo() && scan_unchanged(SCANNED.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied(), stamp) {
+        return;
+    }
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
-    let set = known.get_or_insert_with(HashMap::new).entry(dir_key(dir)).or_default();
-    let fresh: Vec<(PathBuf, String)> = names.into_iter().filter(|n| set.insert(n.to_lowercase())).map(|n| (dir.to_path_buf(), n)).collect();
-    if !fresh.is_empty() {
-        PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh);
+    {
+        let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+        let set = known.get_or_insert_with(HashMap::new).entry(key.clone()).or_default();
+        let fresh: Vec<(PathBuf, String)> = names.into_iter().filter(|n| set.insert(n.to_lowercase())).map(|n| (dir.to_path_buf(), n)).collect();
+        if !fresh.is_empty() {
+            PENDING.lock().unwrap_or_else(|e| e.into_inner()).extend(fresh);
+        }
     }
+    // Remembered only once the stamp is older than any file system's timestamp step (FAT: 2 s), so a
+    // file written in the same step as the listing is never missed: a dir still being written to
+    // (a first run converting materials) is listed on every call, as before.
+    if let Some(s) = stamp.filter(|s| scan_settled(*s, std::time::SystemTime::now())) {
+        SCANNED.lock().unwrap_or_else(|e| e.into_inner()).insert(key, s);
+    }
+}
+
+/// The dir was listed at this very modification time: nothing was added since.
+fn scan_unchanged(listed_at: Option<std::time::SystemTime>, stamp: Option<std::time::SystemTime>) -> bool {
+    stamp.is_some() && listed_at == stamp
+}
+
+/// A listing made `now` of a dir last modified at `stamp` saw everything written under that stamp.
+fn scan_settled(stamp: std::time::SystemTime, now: std::time::SystemTime) -> bool {
+    now.duration_since(stamp).is_ok_and(|age| age.as_secs_f32() > SCAN_SETTLED_S)
+}
+
+#[cfg(test)]
+mod scan_memo_tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    /// A dir is listed again whenever its modification time moved, and its listing is remembered
+    /// only once that time is older than a timestamp step.
+    #[test]
+    fn a_dir_is_listed_again_only_after_it_changed() {
+        let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert!(!scan_unchanged(None, Some(t)), "never listed");
+        assert!(scan_unchanged(Some(t), Some(t)));
+        assert!(!scan_unchanged(Some(t), Some(t + Duration::from_millis(1))), "a file was added");
+        assert!(!scan_unchanged(Some(t), None), "no modification time: always listed");
+        assert!(!scan_settled(t, t + Duration::from_secs(1)), "written in the listing's own timestamp step");
+        assert!(scan_settled(t, t + Duration::from_secs(4)));
+        assert!(!scan_settled(t, t - Duration::from_secs(4)), "a clock that went back");
+    }
+
+    /// A file written right after a listing is found by the next one (the fresh dir is not remembered).
+    #[test]
+    fn a_file_added_after_a_listing_is_queued() {
+        let dir = std::env::temp_dir().join(format!("openhl-scan-memo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("MI_First.json"), "{}").unwrap();
+        scan_dir_background(&dir);
+        std::fs::write(dir.join("MI_Second.json"), "{}").unwrap();
+        scan_dir_background(&dir);
+        let known = |n: &str| KNOWN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|k| k.get(&dir_key(&dir))).is_some_and(|s| s.contains(n));
+        assert!(known("mi_first.json") && known("mi_second.json"));
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).retain(|(d, _)| d != &dir);
+        let _ = std::fs::remove_file(dir.join("MI_First.json"));
+        let _ = std::fs::remove_file(dir.join("MI_Second.json"));
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
+
+/// Each material dir's modification time at its last full listing ([`scan_dir_background`]).
+static SCANNED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, std::time::SystemTime>>> = std::sync::LazyLock::new(Default::default);
+/// A dir modified more recently than this is listed again on the next call (s).
+const SCAN_SETTLED_S: f32 = 3.0;
+
+/// `OPENHL_MATERIAL_SCAN_MEMO=0`: every tier parse lists its material dirs (1.0.8).
+fn scan_memo() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| !std::env::var("OPENHL_MATERIAL_SCAN_MEMO").is_ok_and(|v| v.trim() == "0"))
 }
 
 /// Files the native decoders wrote into a material dir after the library indexed it (a mesh's

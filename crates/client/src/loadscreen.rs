@@ -198,6 +198,15 @@ pub fn screen_up() -> bool {
     SCREEN_UP.load(Ordering::Relaxed)
 }
 
+/// The launcher's menus cover the world (Play not pressed yet: nothing tracked).
+static MENUS_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the launcher's menus cover the world: no world frame and no gate to protect, so past
+/// its initial set the streamer keeps the menus' load budgets (`world::stream`) until Play.
+pub fn menus_up() -> bool {
+    MENUS_UP.load(Ordering::Relaxed)
+}
+
 /// The stage line while the world waits on game files converted from the install.
 pub const FIRST_RUN_STAGE: &str = "Preparing game files, first time only";
 /// The shader stage on a cold driver cache (the driver keeps what it compiled for later launches).
@@ -504,8 +513,8 @@ fn load_concurrency() -> usize {
 }
 
 /// The load cap for this frame: [`load_concurrency`] while nothing is played, else 0 (none). While
-/// the world's initial set is still loading, half of it (at least 2): the compiles share the async
-/// compute pool with tier parsing, and a cold-shader launch at the full cap stretched the menus'
+/// the world's initial set is still loading, half of it (at least 2): the compiles share the
+/// machine's cores with tier parsing, and a cold-shader launch at the full cap stretched the menus'
 /// initial set from 22.7 to 38.8 s (SC1on).
 pub(crate) fn load_cap_for(unplayed: bool, concurrency: usize, world_loading: bool) -> usize {
     if !unplayed || concurrency == 0 {
@@ -520,8 +529,10 @@ pub(crate) fn load_cap_for(unplayed: bool, concurrency: usize, world_loading: bo
 /// Raises / resets the vendored load cap each frame (see [`load_concurrency`]).
 fn pipeline_load_cap(r: Res<Readiness>, transit: Option<Res<crate::transit::TransitView>>, stream: Option<Res<WorldStream>>, mut last: Local<Option<usize>>) {
     let curtain = transit.is_some_and(|t| matches!(t.phase, crate::transit::Phase::Departing | crate::transit::Phase::Covering | crate::transit::Phase::Held));
-    // (Halved only while tier parses share the async compute pool: `OPENHL_TIER_POOL=0`.)
-    let world_loading = stream.is_some_and(|s| !s.initial_ready) && !crate::world::direct::tier_pool_separate();
+    // Halved while the initial set loads, whichever pool the tier parses run on: on 12 threads the
+    // compiles (6 at once), the parses, the glb loads and the main thread share the same few cores,
+    // and Play waits for the tiers (the 1.0.8 laptop: 873 s of compile thread time in a 200 s load).
+    let world_loading = stream.is_some_and(|s| !s.initial_ready);
     let n = load_cap_for(r.held || !r.playable() || curtain, load_concurrency(), world_loading);
     if *last != Some(n) {
         bevy::render::render_resource::openhl_pipelines::set_load_cap(n);
@@ -589,6 +600,7 @@ fn track(
     metered: Query<&Camera, With<bevy::post_process::auto_exposure::AutoExposure>>,
 ) {
     SCREEN_UP.store(!r.playable() && !r.held, Ordering::Relaxed);
+    MENUS_UP.store(r.held && !r.playable(), Ordering::Relaxed);
     if r.playable() || r.held {
         return;
     }

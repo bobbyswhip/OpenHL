@@ -65,8 +65,15 @@ fn watch(mut target: platform::Target, after_s: f32) {
     let (mut last, mut since, mut dumped, mut dumps) = (FRAME.load(Relaxed), Instant::now(), false, 0u32);
     let mut frames = [0u64; MAX_FRAMES];
     loop {
+        let slept = Instant::now();
         std::thread::sleep(Duration::from_millis(250));
         let f = FRAME.load(Relaxed);
+        // This thread overslept by seconds: the whole process stood still (system sleep), which is
+        // no main-thread stall; the wait starts afresh.
+        if slept.elapsed() >= Duration::from_secs(3) {
+            (last, since, dumped) = (f, Instant::now(), false);
+            continue;
+        }
         if f != last {
             (last, since, dumped) = (f, Instant::now(), false);
             continue;

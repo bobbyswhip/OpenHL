@@ -3476,6 +3476,7 @@ Notes: `scratch/notes/rc183-load-protocol.md`. Owner rc182: "it took a long time
 | `OPENHL_LAST_SPOT` | client | on | `0`: the launcher's menus stream the world (and park the menu body) around the world's start, as before. On: in game (online, Overland) the local player's feet go to `<home>\last_spot.ron` every 10 s when moved and at exit; at the next launch, when PLAY will use the same character online, the menus' initial set and parked body go there, so the server's placement finds its room loaded. A wrong guess (another server, the character moved by the server) costs what the start costs. Measured (character saved ~250 m from the start): Play to playable 10.0 / 11.1 s on, 14.3 / 16.4 s off. Log `launcher: the world loads behind the menus around ...`. Tests `guess_needs_online_and_the_same_character`, `saves_when_moved_and_due_or_exiting`, `spot_round_trips_through_ron`. | `crates/client/src/launcher/lastspot.rs`, `launcher/frontend.rs` (`FrontEndPlugin`, `park_at_start`), `world/direct.rs` (`in_separate_world`) |
 | `OPENHL_EARLY_PREP` | client | on | `0`: the launcher's prep (install containers, world index) starts once the app is built. On: it starts before `play::build`, so the world streams behind the menus as soon as the first frame runs (no measurable change on a warm start, where prep takes ~0.4 s; the owner's rc182 prep took 1.5 s after the first frame). | `crates/client/src/launcher/frontend.rs` (`run`, `early_prep_enabled`), `launcher/prep.rs` |
 | `OPENHL_PIPELINE_CACHE_CAP_AUTO` | client | on | `0`: the vendored pipeline cache cap stays 512 MiB. On: with 24 GB RAM or more the client sets `OPENHL_PIPELINE_CACHE_MAX_MIB=2048` at process start (unless set), so a cache that grew past 512 MiB is kept instead of started empty (every pipeline the driver's own cache dropped then compiles cold behind the loading screen). Test `pipeline_cache_cap_follows_ram`. | `crates/client/src/render/adapter.rs` (`pipeline_cache_cap_mib`, `apply_pipeline_cache_cap`), `main.rs` |
+| `OPENHL_PIPELINE_SAVE_EXIT` | client (+ vendored `bevy_render`) | on | `0`: the pipeline cache file is saved only by the periodic save (at most every 15 s when idle, every 120 s while compiles never stop), so whatever compiled after the last one is lost at exit and compiles again next launch (1.0.8 laptop: 135 slow compiles on a second launch). On: every exit path (`AppExit`, `release::session::end`, i.e. a clean exit, a panic and the watchdog's exits 4/5/6 before `process::exit`) saves it once, on a side thread waited for at most 2 s (a periodic save in flight is waited for, never two writes at once; past 2 s the process exits and the file keeps its last save, written `.tmp` + rename), skipped when nothing compiled since the last save or when the RAM and page file left can't hold two copies of the cache plus 128 MB (an allocation failure would abort). Refreshes the `.variants` list beside it. Logs `pipeline cache: at exit: saved N KiB in M ms` or `... not saved (nothing new / no cache / timed out ... / too little memory ... / failed ...)`, then the `pipeline cache: at exit (...)` summary. Tests `the_exit_save_runs_once_and_only_when_needed`, `the_exit_save_waits_checks_memory_and_writes_whole` (`crates/client/src/perf.rs`). | `vendor/bevy_render/src/render_resource/pipeline_cache.rs` (`openhl_pipelines::save_now`, `openhl_pipelines::exit`), `crates/client/src/release/session.rs` (`end`), `crates/client/src/perf.rs` (`save_pipelines_on_exit`) |
 
 ## rc184 seats and hall load-in (2026-11-30, server (+ shared), protocol unchanged, no store migration, no property)
 
@@ -3570,3 +3571,68 @@ composed as before and rewritten. Same 305 warm-up modules, one launch after the
 |---|---|---|---|---|
 | `OPENHL_SHADER_CACHE` | client | on | `0`: every shader variant is composed at every launch, as before (nothing read or written). `OPENHL_PIPELINE_CACHE=0` turns it off too. | `vendor/bevy_shader/src/openhl_cache.rs` (`set_dir`), `vendor/bevy_shader/src/shader_cache.rs` (`openhl_key`, `get`) |
 | `OPENHL_SHADER_CACHE_MAX_MIB` | client | `256` | The folder's size limit: over it, the oldest files are deleted at start until it is under three quarters. `0`: no limit. | `vendor/bevy_shader/src/openhl_cache.rs` (`trim`) |
+
+## Memory budget, shed stages and the exit rule (2026-12-05, client only, protocol unchanged, no store migration, no property)
+
+1.0.8 closed itself on a 15.3 GB laptop with 7 GB free at launch (exit 4, twice in five minutes). The memory is now
+shed in three stages above the watchdog's floor, the last resort before the exit is handing the working set back to
+Windows, and the exit waits for the stages and never fires while available RAM is rising. Design, measurements and
+what is left: `docs/design/hardware-scaling.md` section 7. Every 60 s the log has one `mem:` line (stage, private
+bytes, working set, available RAM, heap and the holders that can be counted).
+
+| Variable | Side | Default | Effect when changed | Code |
+|---|---|---|---|---|
+| `OPENHL_MEM_PRETEND` | client | off | Test only. `1`, with `OPENHL_HW_RAM_MIB` and `OPENHL_HW_RAM_FREE_MIB`: the memory budget, the watchdog and the governor see a machine with that much RAM, of which that much was available at launch and every MB the client's working set has grown since is gone. The real machine's commit numbers stay, and so does its real safety: a 64 GB PC sheds and exits at a 16 GB laptop's numbers. | `crates/client/src/hw/memory.rs` (`pretend_machine`, `pretend_sample`, `seen`), `crates/client/src/safety.rs` (`system_mem`) |
+| `OPENHL_MEM_STAGE` | client | unset | Test only. `ease`, `tight` or `critical`: at least that shed stage from the start, whatever the machine has free. | `crates/client/src/hw/memory.rs` (`forced_stage`) |
+| `OPENHL_SAFETY_MIN_FREE_MB` | client | a twelfth of total RAM, 1024-4096 | The exit floor in MB of available RAM. The stage lines sit one, two and three steps above it (a step is a 32nd of total RAM, 384-1024 MB). | `crates/client/src/safety.rs` (`mem_floor_mb`), `crates/client/src/hw/memory.rs` (`budget_for`) |
+
+## First load: what Play waits for (2026-12-05, client only, protocol unchanged, no store migration, no property)
+
+Field reports from the 16 GB / 6-core laptop (1.0.8): every launch took 190-200 s from the window to
+the menus' bar reading "Ready to play", always on the streamer's 180 s cap, against ~26 s on the dev PC.
+Reproduced with `scratch/playgate/run.sh` (the launcher's own `--launcher-test ingame`, Medium, 12 worker
+threads, the laptop's memory class, the process pinned to six E-cores of the 14700K; not the laptop):
+1.0.8 took 128 s to the initial set. The load's own main-thread work was 1.0 s; its tiers spent
+71 s each waiting to spawn. Causes and changes:
+
+- **The menus' budgets were per frame.** 4 ms of tier work and an entity count that backed off to 40
+  whenever a frame passed 34 ms. Menu frames over a loading world were 40 ms here and 127 ms on the
+  laptop whatever the load did, so the rate sat at its floor: ~55 entities a frame of a 175,000-entity
+  set. Now the budgets are per 60 fps frame of real time (a 100 ms frame gets six frames' worth), the
+  floor is 120, and the frame-time band the rate aims between follows the machine's own frame time at
+  the floor rate (a quarter to a half over it) wherever that is past the fixed 22 / 34 ms.
+- **Play waited for everything HL would draw.** 400 of the castle start's 650 tiers were proxies and
+  far-foliage tiles 1-4 km away. Now only what stands within 1 km holds the set (with the always-loaded
+  levels and detail within 290 m, as before); the rest loads right behind it, at the menus' budgets
+  and loading slots until Play.
+- **Every tier parse listed the shared materials folder** (32,000 files, 17 ms on a fast disk, ~650
+  times). A folder is listed again only once its modification time has moved.
+- **The menu warm camera drew the world** while it loaded. It now looks at the sky until the set is
+  in (its proxies still compile the replayed keys), then takes the world camera's view.
+- **Pipeline compiles took half the cores** from the load. While the initial set loads they run at
+  half their load concurrency again, as before the tier parses got their own pool.
+- `world: initial set ready in N s: ...` is now one summary line: the tiers that held the set, each
+  phase's mean wall time per tier (queued, parse, glbs, prepare, spawn, layers + colliders), the
+  slowest tier, main-thread tier work, frames, pipeline compiles and texture jobs pending. The menus'
+  bar counts the tiers that hold the set.
+
+Measured (`world: initial set ready` / `launcher: world initial set ready`, `launcher: TIMINGS`):
+
+| Same profile, warm tier cache | 1.0.8 | now |
+|---|---|---|
+| Waiting in the menus: initial set / the bar reads ready | 127.8 s / 129.6 s (649 tiers held it) | 9.5 s / 11.4 s (249 tiers) |
+| Play pressed 5 s after the bar: in the world | (Play at 202 s: 209 s, 7 s of loading screen) | 44.4 s (28 s of loading screen, 27 s of it textures) |
+| Play pressed at once (5 s): initial set / in the world | 32.7 s / 40.3 s | 12.7 s / 40.5 s (the screen then waits on textures and pipelines) |
+| Peak private bytes, menus run | 9.8 GB | 9.3 GB |
+
+Not re-measured on the dev PC's own profile (28 threads): the budget changes do nothing while menu frames
+stay under 22 ms; the horizon, the folder listing and the sky view apply there too. The first run that
+pressed Play at once compiled 92 pipeline variants no earlier run of this cache had needed (528 s of driver
+time, in the world at 118 s); the rows above are with those in the cache for both builds. The loading
+screen's texture gate is now the longest wait after Play.
+
+| Variable | Side | Default | Effect when changed | Code |
+|---|---|---|---|---|
+| `OPENHL_INITIAL_HORIZON_M` | client | `1000` | Metres from the start within which a tier holds the initial set. `0`: every wanted proxy and far-foliage tile holds it (1.0.8). | `crates/client/src/world/stream.rs` (`beyond_horizon`, `WorldStream::initial_wait`) |
+| `OPENHL_MATERIAL_SCAN_MEMO` | client | on | `0`: every tier parse lists its material folders (1.0.8). | `crates/client/src/hlmaterial.rs` (`scan_dir_background`) |
+| `OPENHL_MENU_WARM_SKY` | client | on | `0`: the menu warm camera sits at the world camera while the initial set loads (1.0.8). | `crates/client/src/render/warmup.rs` (`menu_warm_view`) |
