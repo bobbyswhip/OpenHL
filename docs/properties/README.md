@@ -59,7 +59,7 @@ keys = ["pvp.default"]
 | [market](market.md) | 14 |
 | [movement](movement.md) | 16 |
 | [netstate](netstate.md) | 10 |
-| [npc](npc.md) | 51 |
+| [npc](npc.md) | 54 |
 | [npclife](npclife.md) | 26 |
 | [owlpost](owlpost.md) | 15 |
 | [packs](packs.md) | 4 |

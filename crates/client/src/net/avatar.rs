@@ -134,7 +134,9 @@ fn spawn_avatars(
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    cams: Query<&GlobalTransform, With<OrbitCam>>,
 ) {
+    let cam = cams.iter().next().map(|t| t.translation());
     for (e, name, view, npc, creature, appearance) in &new {
         let av = commands
             .spawn((
@@ -176,7 +178,7 @@ fn spawn_avatars(
         }
         commands.entity(e).try_insert(HasAvatar);
         match (npc, creature) {
-            (Some(n), _) => info!("net: npc \"{}\" ({}) appears at ({:.1}, {:.1}, {:.1})", name.0, n.activity, view.pos.x, view.pos.y, view.pos.z),
+            (Some(n), _) => info!("net: npc \"{}\" ({}) appears at ({:.1}, {:.1}, {:.1}), {:.0} m away", name.0, n.activity, view.pos.x, view.pos.y, view.pos.z, cam.map_or(-1.0, |c| c.distance(view.pos))),
             (_, Some(c)) => info!(
                 "net: {} \"{}\" ({}, {}) appears at ({:.1}, {:.1}, {:.1})",
                 if c.hostile { "enemy" } else { "wildlife" },
@@ -192,16 +194,26 @@ fn spawn_avatars(
     }
 }
 
-/// Player left (or moved out of interest range): drop its avatar and tag.
+/// Player left (or moved out of interest range): drop its avatar and tag. An NPC body on screen
+/// fades out first (`npcs::fade`), then goes.
 fn cleanup_avatars(
     mut commands: Commands,
-    avatars: Query<(Entity, &RemoteAvatar, Option<&Name>)>,
+    avatars: Query<(Entity, &RemoteAvatar, Option<&Name>, &Transform), Without<super::npcs::fade::FadeOut>>,
+    cams: Query<&GlobalTransform, With<OrbitCam>>,
     data: Query<(), With<RemoteView>>,
     tags: Query<(Entity, &NameTag)>,
+    children: Query<&Children>,
+    looks: Query<&InheritedVisibility, With<super::npcs::NpcLookVisual>>,
 ) {
-    for (av, a, name) in &avatars {
+    let cam = cams.iter().next().map(|t| t.translation());
+    for (av, a, name, tf) in &avatars {
         if data.get(a.data).is_err() {
-            info!("net: {} left", name.map_or("remote player", |n| n.as_str()));
+            let drawn = super::npcs::fade::drawn(av, &children, &looks);
+            info!("net: {} left, {:.0} m away{}", name.map_or("remote player", |n| n.as_str()), cam.map_or(-1.0, |c| c.distance(tf.translation)), if drawn { " (drawn: fading out)" } else { "" });
+            if drawn {
+                commands.entity(av).try_insert(super::npcs::fade::FadeOut::despawn());
+                continue;
+            }
             commands.entity(av).try_despawn();
             for (t, tag) in &tags {
                 if tag.avatar == av {

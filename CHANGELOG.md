@@ -8,6 +8,17 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-06
+
+### Changed
+
+- [npcs] Characters no longer pop in and out. Crowds you can see are in place before you are close enough to watch them arrive, and stay until you have walked well away; a character at the edge of view, or one leaving through a door, fades instead of vanishing.
+
+### Fixed
+
+- [fixes] A character no longer disappears for a moment while another one wearing the same hair or clothes is still loading.
+- [fixes] After a server restart, crowds are in place when you arrive instead of turning up beside you up to a minute later.
+
 ## [1.0.9] - 2026-12-06
 
 ### Changed

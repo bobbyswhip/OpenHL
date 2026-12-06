@@ -371,6 +371,7 @@ storm take once dropped to 7.9 fps and the safety watchdog closed the client. Ti
 | Near | within `OPENHL_NPC_LOD_NEAR_M` (12 m): full rate, head turns to 18 m, never culled by the cap | `OPENHL_NPC_LOD_NEAR_M` |
 | Mid | 12-22 m: rig evaluated at most every 2nd frame; 22-32 m every 4th | `OPENHL_NPC_LOD_MID_M` |
 | Far | 32-40 m: pose held, re-posed every 12th frame (no per-frame skinning); beyond 40 m not drawn | `OPENHL_NPC_LOD_FAR_M`, `OPENHL_NPC_DRAW_M` |
+| Edge | 35-40 m: the body dithers away; it also fades when it turns visible, drops under the cap, or the server takes it away (`net/npcs/fade.rs`). Crowd rows in a player's view fill from 48 m (`npc.fill_seen_m`), hidden rows at HL's `FillDistance`; a filled row lingers 20 s and its members stay while watched | `OPENHL_NPC_FADE`, `npc.fill_seen_m`, `npc.crowd_linger_secs`, `npc.watched_m` |
 | Cap | at most 64 NPC bodies drawn, nearest first, 8 ranks of hysteresis | `OPENHL_NPC_LOD_CAP` |
 | Shadows | the nearest 12 NPCs within the shadow distance cast | `OPENHL_NPC_LOD_SHADOWS` |
 

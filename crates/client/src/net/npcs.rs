@@ -27,6 +27,8 @@ use shared::{
 };
 
 use super::{NetStatus, RenderTick, avatar::RemoteAvatar};
+
+pub mod fade;
 use crate::lookat::NpcLook;
 use crate::{
     anim::{AnimOverlay, AnimSet},
@@ -73,8 +75,17 @@ impl Plugin for NpcLifePlugin {
                     (prune_look_rig, rig_detail, freeze_offscreen_rigs).chain(),
                     creature_mesh_lod,
                     npc_cost_log,
+                    fade::tag_sections,
                 )
                     .in_set(super::NetSet),
+            )
+            // After visibility is propagated: a fade starts on the frame its look is first drawn.
+            .add_systems(
+                PostUpdate,
+                (fade::fade_in_shown, fade::run_fade_outs)
+                    .chain()
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
             )
             .init_resource::<AnimLodStats>()
             .init_resource::<NpcCostMode>()
@@ -745,9 +756,24 @@ fn release_queued_looks(
     }
 }
 
+/// On a look's rig and pieces: their scene, kept loaded. Once a rig is collected and a piece bound,
+/// its `WorldAssetRoot` goes ([`detach_scenes`]) and this holds the asset instead.
+#[derive(Component)]
+struct LookSceneKeep(Handle<bevy::world_serialization::WorldAsset>);
+
+/// `OPENHL_NPC_DETACH=0` keeps the scene roots on bound looks. Without them a late `Modified`
+/// event for a piece's file (another NPC still loading the same hair) no longer respawns every
+/// bound copy of it — which hid each of those NPCs until it had re-bound and was whole again:
+/// a blink on a fast machine, seconds at a low frame rate (owner report, 1.0.9 laptop test: NPCs
+/// vanishing and coming back while areas load).
+fn detach_scenes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("OPENHL_NPC_DETACH").map_or(true, |v| v.trim() != "0"))
+}
+
 /// One piece of look `owner`, hidden until `bind_look_pieces` has linked it to the rig.
 fn spawn_look_piece(commands: &mut Commands, owner: Entity, scene: Handle<bevy::world_serialization::WorldAsset>, params: Option<crate::appearance::catalog::Params>, mesh: String, queue: bool) {
-    let mut e = commands.spawn((Name::new("NpcLook piece"), LookPiece { owner, params, mesh }, Transform::IDENTITY, Visibility::Hidden, ChildOf(owner)));
+    let mut e = commands.spawn((Name::new("NpcLook piece"), LookPiece { owner, params, mesh }, LookSceneKeep(scene.clone()), Transform::IDENTITY, Visibility::Hidden, ChildOf(owner)));
     look_scene(&mut e, scene, queue);
     e.observe(|ev: On<bevy::world_serialization::WorldInstanceReady>, mut commands: Commands| {
         // Also fires when the piece's instance is respawned (a late sub-asset `Modified`
@@ -762,15 +788,20 @@ fn spawn_look_piece(commands: &mut Commands, owner: Entity, scene: Handle<bevy::
 /// spawned, skipping the pieces' own skeletons.
 fn collect_look_rig(
     mut commands: Commands,
-    scenes: Query<(Entity, &LookRigScene), With<LookRigSpawned>>,
+    scenes: Query<(Entity, &LookRigScene, Option<&WorldAssetRoot>), With<LookRigSpawned>>,
     mut rigs: Query<&mut LookRig>,
     children: Query<&Children>,
     names: Query<&Name>,
     transforms: Query<&Transform>,
-    pieces: Query<(&WorldAssetRoot, &LookPiece)>,
+    pieces: Query<(&LookSceneKeep, &LookPiece)>,
 ) {
-    for (rig, s) in &scenes {
+    for (rig, s, root) in &scenes {
         commands.entity(rig).try_remove::<LookRigSpawned>();
+        if detach_scenes()
+            && let Some(root) = root
+        {
+            commands.entity(rig).try_insert(LookSceneKeep(root.0.clone())).try_remove::<WorldAssetRoot>();
+        }
         let Ok(mut r) = rigs.get_mut(s.owner) else { continue };
         let respawned = !r.bones.is_empty();
         // A respawned rig instance (see `spawn_look_piece`): the old joints are gone, and with
@@ -925,6 +956,9 @@ fn bind_look_pieces(
         binds += 1;
         // (Re)bound: fresh LOD0 sections, so the LOD is re-applied from scratch; materials pending.
         commands.entity(piece).try_remove::<LookPieceSpawned>().try_insert((Visibility::Inherited, PieceLod::default(), MatsPending, PieceBound));
+        if detach_scenes() {
+            commands.entity(piece).try_remove::<WorldAssetRoot>();
+        }
         // HL's post-process AnimBP dynamics on its dangle bones (hair, hats, dresses, scarves).
         crate::animdyn::mark(&mut commands, piece, &p.mesh, p.owner);
         let scalp = !children.iter_descendants(piece).any(|e| names.get(e).is_ok_and(|n| n.as_str() == "Hips"));
@@ -2099,16 +2133,21 @@ fn npc_lod_ab(time: Res<Time<Real>>, mut last: Local<Option<bool>>) {
     }
 }
 
-/// Distance culling of NPC avatars (4 times a second), with 5 m of hysteresis; past the near ring at
-/// most [`lod_tiers::cap`] NPC bodies stay drawn (nearest first).
+/// Distance culling of NPC avatars (4 times a second), with hysteresis; past the near ring at
+/// most [`lod_tiers::cap`] NPC bodies stay drawn (nearest first). Nothing is cut on screen
+/// ([`fade`]): the sections dither away before the draw distance, so an avatar is hidden past it
+/// and shown again just outside it; a body the cap drops fades out first.
 fn npc_lod(
     time: Res<Time<Real>>,
     mut next: Local<f32>,
     knobs: Option<Res<crate::hw::ScalingKnobs>>,
     cams: Query<(&GlobalTransform, &Camera), With<Camera3d>>,
-    mut avatars: Query<(Entity, &RemoteAvatar, &GlobalTransform, &mut Visibility)>,
+    mut avatars: Query<(Entity, &RemoteAvatar, &GlobalTransform, &mut Visibility, Has<fade::FadeOut>)>,
     npcs: Query<(), With<Npc>>,
     mode: Res<NpcCostMode>,
+    mut commands: Commands,
+    children: Query<&Children>,
+    looks: Query<&InheritedVisibility, With<NpcLookVisual>>,
 ) {
     let now = time.elapsed_secs();
     if now < *next && !mode.is_changed() {
@@ -2119,14 +2158,16 @@ fn npc_lod(
     let Some(cam) = cams.iter().find(|(_, c)| c.is_active).map(|(t, _)| t.translation()) else { return };
     // Distance first, then the cap over those still wanted (nearest first, with hysteresis).
     let mut wanted: Vec<(Entity, f32, bool)> = vec![];
-    for (av, a, gt, mut vis) in &mut avatars {
-        if !npcs.contains(a.data) {
+    // With the fade, a body is gone at `r`: shown again from just outside it.
+    let show_m = if fade::on() { r + 2.0 } else { r };
+    for (av, a, gt, mut vis, fading) in &mut avatars {
+        if !npcs.contains(a.data) || fading {
             continue;
         }
         let d = gt.translation().distance(cam);
         let want = if *mode == NpcCostMode::Hidden || d > r + 5.0 {
             Visibility::Hidden
-        } else if d < r {
+        } else if d < show_m {
             Visibility::Inherited
         } else {
             *vis
@@ -2143,10 +2184,15 @@ fn npc_lod(
     let keep = lod_tiers::capped(&wanted.iter().map(|w| (w.1, w.2)).collect::<Vec<_>>(), cap, lod_tiers::near_m());
     for ((av, ..), keep) in wanted.into_iter().zip(keep) {
         let want = if keep { Visibility::Inherited } else { Visibility::Hidden };
-        if let Ok((_, _, _, mut vis)) = avatars.get_mut(av)
+        if let Ok((_, _, gt, mut vis, _)) = avatars.get_mut(av)
             && *vis != want
         {
-            *vis = want;
+            // Dropped by the cap while drawn: fades out, then hides.
+            if !keep && gt.translation().distance(cam) < r && fade::drawn(av, &children, &looks) {
+                commands.entity(av).try_insert(fade::FadeOut::hide());
+            } else {
+                *vis = want;
+            }
         }
     }
 }
@@ -3154,7 +3200,7 @@ fn reveal_looks(
     time: Res<Time<Real>>,
     mut looks: Query<(Entity, &LookRig, &Children, &mut Visibility, Option<&mut LookReveal>), With<NpcLookVisual>>,
     pieces: Query<(Has<LookPieceSpawned>, Has<PieceBound>, Has<MatsPending>), With<LookPiece>>,
-    roots: Query<&WorldAssetRoot, With<LookPiece>>,
+    roots: Query<&LookSceneKeep, With<LookPiece>>,
     server: Res<AssetServer>,
     children: Query<&Children>,
     sections: Query<(&Visibility, Has<crate::hlmaterial::HlApplied>, Option<&MeshMaterial3d<StandardMaterial>>, Option<&MeshMaterial3d<crate::appearance::material::AvatarMaterial>>), (With<Mesh3d>, Without<LookRig>)>,

@@ -388,9 +388,21 @@ pub fn marker_station(m: &Value) -> Option<Station> {
     })
 }
 
+/// Marker files being read off the main schedule: (region, its list when done).
+type Reading = Vec<(usize, std::sync::mpsc::Receiver<Vec<Station>>)>;
+
+/// Regions read at once (each on its own short-lived thread).
+const READERS: usize = 4;
+
+/// Loads the markers of the regions near players, nearest first. The files are read off the main
+/// schedule, up to [`READERS`] at a time: one region a second on the main thread (a big tier's
+/// markers take ~0.5 s) left a crowd waiting for its place's stations up to a minute after a
+/// player arrived on a freshly started server, and it then appeared next to them (owner report,
+/// 1.0.9: NPCs appearing as areas load).
 pub(crate) fn load_stations(
     time: Res<Time<Real>>,
     mut next: Local<f32>,
+    mut reading: Local<Reading>,
     settings: Res<ServerSettings>,
     mut st: ResMut<Stations>,
     chars: Query<(&Position, Has<crate::ServerPlayer>, Option<&shared::net::PlayerWorld>), With<Character>>,
@@ -399,12 +411,34 @@ pub(crate) fn load_stations(
     if now < *next {
         return;
     }
-    *next = now + 1.0;
+    *next = now + 0.1;
     let Some(w) = &settings.world else { return };
+    reading.retain(|(i, rx)| match rx.try_recv() {
+        Ok(list) => {
+            apply(&mut st, w, *i, list);
+            false
+        }
+        Err(std::sync::mpsc::TryRecvError::Empty) => true,
+        // The reader died: look again later.
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            st.retry.insert(*i, now + RETRY_S);
+            false
+        }
+    });
+    if reading.len() >= READERS {
+        return;
+    }
     // rc156: a body in a dungeon is in its own frame (`dungeons::overland_eye`).
     let eyes: Vec<Vec3> = chars.iter().filter(|(.., w)| crate::dungeons::overland_eye(*w)).map(|(p, ..)| p.0).collect();
     let players: Vec<Vec3> = chars.iter().filter(|(_, pl, w)| *pl && crate::dungeons::overland_eye(*w)).map(|(p, ..)| p.0).collect();
-    load_near(&mut st, w, &players, &eyes, now);
+    let busy: Vec<usize> = reading.iter().map(|(i, _)| *i).collect();
+    for i in pick(&mut st, w, &players, &eyes, now, &busy, READERS - reading.len()) {
+        let Some(dir) = w.regions[i].detail.clone() else { continue };
+        let (tx, rx) = std::sync::mpsc::channel();
+        if std::thread::Builder::new().name("stations".into()).spawn(move || drop(tx.send(read_markers(&dir)))).is_ok() {
+            reading.push((i, rx));
+        }
+    }
 }
 
 /// Loads the markers of every region within [`LOAD_RADIUS`] of `eyes` whose tier is on disk,
@@ -414,9 +448,36 @@ pub(crate) fn load_stations(
 ///
 /// Incremental: at most one region is loaded per call (a big tier's markers took ~0.5 s and several arriving together
 /// stalled the server), and a region that is not ready is not probed again for [`RETRY_S`] (the probe read and parsed
-/// `tier_report.json` every second for every pending region).
+/// `tier_report.json` every second for every pending region). The server reads them off the main
+/// schedule instead ([`load_stations`]).
 pub fn load_near(st: &mut Stations, w: &WorldIndex, players: &[Vec3], eyes: &[Vec3], now: f32) {
-    let mut loaded_one = false;
+    for i in pick(st, w, players, eyes, now, &[], 1) {
+        let list = w.regions[i].detail.as_deref().map(read_markers).unwrap_or_default();
+        apply(st, w, i, list);
+    }
+}
+
+/// Region `i`'s markers, read: into the index.
+fn apply(st: &mut Stations, w: &WorldIndex, i: usize, list: Vec<Station>) {
+    if st.loaded.contains(&i) {
+        return;
+    }
+    if !list.is_empty() {
+        let kinds = |k: &str| list.iter().filter(|s| s.kind == k).count();
+        info!("stations: {} in {} ({} stations, {} ghost spawners, {} owl perches)", list.len(), w.regions[i].key, kinds("station"), kinds("ghost_spawner"), kinds("owl"));
+    }
+    for s in list {
+        let idx = st.all.len();
+        st.grid.entry(cell(s.pos)).or_default().push(idx);
+        st.all.push(s);
+    }
+    st.loaded.insert(i);
+}
+
+/// The next (at most `n`) regions whose markers are ready to read, nearest a player first; `busy`
+/// ones are being read already.
+fn pick(st: &mut Stations, w: &WorldIndex, players: &[Vec3], eyes: &[Vec3], now: f32, busy: &[usize], n: usize) -> Vec<usize> {
+    let mut out = vec![];
     let ahead = fill_ahead();
     let near = |b, at: &[Vec3]| at.iter().map(|e| aabb_dist(*e, b)).fold(f32::INFINITY, f32::min);
     // rc184 ([`fill_ahead`]): among equally near regions (a player inside a dozen overlapping
@@ -438,11 +499,11 @@ pub fn load_near(st: &mut Stations, w: &WorldIndex, players: &[Vec3], eyes: &[Ve
     order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
     for (.., i) in order {
         let r = &w.regions[i];
-        if st.loaded.contains(&i) || st.retry.get(&i).is_some_and(|t| now < *t) {
+        if st.loaded.contains(&i) || busy.contains(&i) || st.retry.get(&i).is_some_and(|t| now < *t) {
             continue;
         }
         let Some(dir) = &r.detail else { continue };
-        if loaded_one {
+        if out.len() >= n {
             break;
         }
         let on_disk = dir.join("level.json").is_file();
@@ -459,17 +520,7 @@ pub fn load_near(st: &mut Stations, w: &WorldIndex, players: &[Vec3], eyes: &[Ve
             st.retry.insert(i, now + RETRY_S);
             continue;
         }
-        loaded_one = true;
-        let list = read_markers(dir);
-        if !list.is_empty() {
-            let kinds = |k: &str| list.iter().filter(|s| s.kind == k).count();
-            info!("stations: {} in {} ({} stations, {} ghost spawners, {} owl perches)", list.len(), r.key, kinds("station"), kinds("ghost_spawner"), kinds("owl"));
-        }
-        for s in list {
-            let idx = st.all.len();
-            st.grid.entry(cell(s.pos)).or_default().push(idx);
-            st.all.push(s);
-        }
-        st.loaded.insert(i);
+        out.push(i);
     }
+    out
 }

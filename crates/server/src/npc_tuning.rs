@@ -111,6 +111,19 @@ shared::tunables! {
     /// ...and at most this.
     #[prop(unit = "m", min = 1.0, max = 500.0)]
     pub static FILL_MAX_M: f32 = 45.0;
+    /// A crowd row a player has in plain view fills from this far instead (past the 40 m a client
+    /// draws NPCs to), and is emptied past 1.25 x this: HL's own 20 m put a crowd down, and took it
+    /// away again at 25 m, in front of the player. Rows behind walls keep their `FillDistance`.
+    #[prop(unit = "m", min = 1.0, max = 500.0)]
+    pub static FILL_SEEN_M: f32 = 48.0;
+    /// A filled crowd row nobody is near or looking at any more is kept this long before it is
+    /// emptied (a player pacing around a corner does not respawn it each time).
+    #[prop(unit = "s", min = 0.0, max = 600.0)]
+    pub static CROWD_LINGER_SECS: f32 = 20.0;
+    /// A crowd member that should go (hours over, row lingered out) stays while a player within
+    /// this has it in plain view.
+    #[prop(unit = "m", min = 0.0, max = 500.0)]
+    pub static WATCHED_M: f32 = 45.0;
     /// Speed of drifting ghosts.
     #[prop(unit = "m/s", min = 0.0, max = 20.0)]
     pub static GHOST_SPEED: f32 = 0.7;

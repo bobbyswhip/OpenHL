@@ -3468,6 +3468,15 @@ fn talk_face(me: Vec3, spots: &[Vec3]) -> Option<f32> {
     (d.length() > tuning::TALK_FACE_MIN.get()).then(|| f32::atan2(-d.x, -d.z))
 }
 
+/// Is the body at `b` in plain view from the player at `a` (both body centres; characters don't
+/// block)?
+fn in_sight(spatial: &SpatialQuery, filter: &SpatialQueryFilter, a: Vec3, b: Vec3) -> bool {
+    let (from, to) = (a + Vec3::Y * 0.6, b + Vec3::Y * 0.35);
+    let d = to - from;
+    let Ok(dir) = Dir3::new(d) else { return true };
+    spatial.cast_ray(from, dir, d.length(), true, filter).is_none()
+}
+
 fn crowd_member_id(row: &CrowdRow, i: u16) -> String {
     format!("SF:{}:{i}", row.key)
 }
@@ -3488,9 +3497,11 @@ fn crowd(
     characters: Query<Entity, With<Character>>,
     mut waiting: Local<HashMap<usize, f32>>,
     flights: Res<FlightGround>,
-    mut refused: Local<HashMap<(usize, u16), f32>>,
+    // Spots refused until a time; and when each row was last in someone's reach.
+    mut memo: Local<(HashMap<(usize, u16), f32>, HashMap<usize, f32>)>,
     looks: Query<(&Position, &Appearance, &Npc)>,
 ) {
+    let (refused, kept) = &mut *memo;
     let now = time.elapsed_secs();
     if now < *next {
         return;
@@ -3534,11 +3545,37 @@ fn crowd(
     let hhmm = clock.hhmm();
     let dist = |r: &CrowdRow| eyes.iter().map(|e| (e.distance(r.center) - r.radius * 0.5).max(0.0)).fold(f32::INFINITY, f32::min);
     let ground_dist = |r: &CrowdRow| ground_eyes.iter().map(|e| (e.distance(r.center) - r.radius * 0.5).max(0.0)).fold(f32::INFINITY, f32::min);
-    // Empty rows that are out of their hours or out of everyone's range.
+    let filter = if stair_rule { flights.filter(characters.iter()) } else { SpatialQueryFilter::from_excluded_entities(characters.iter().collect::<Vec<_>>()) };
+    // A row is in reach within its fill distance, or (in plain view of a player) from `npc.fill_seen_m`:
+    // its crowd is there before the player is close enough to see anyone arrive.
+    let seen_m = tuning::FILL_SEEN_M.get();
+    // In view: a clear line to the row's middle (at chest and above head height) or to one of four
+    // spots half its radius out — one pillar or table in the way does not hide a whole crowd.
+    let in_view = |r: &CrowdRow, from: &[Vec3]| {
+        let h = r.radius * 0.5;
+        let spots = [Vec3::Y * 0.3, Vec3::Y * 1.6, Vec3::new(h, 0.3, 0.0), Vec3::new(-h, 0.3, 0.0), Vec3::new(0.0, 0.3, h), Vec3::new(0.0, 0.3, -h)];
+        from.iter().any(|eye| (eye.distance(r.center) - h).max(0.0) < seen_m && spots.iter().any(|o| in_sight(&spatial, &filter, *eye, r.center + Vec3::Y * FLOAT_HEIGHT + *o)))
+    };
+    let reach: Vec<bool> = pop.crowd_rows.iter().map(|r| window(r.start, r.end, hhmm) && (ground_dist(r) < r.fill_m || (ground_dist(r) < seen_m && in_view(r, &ground_eyes)))).collect();
+    // Rows to keep filled: in reach of anyone (flying past included), and `npc.crowd_linger_secs` after.
+    for (ri, r) in pop.crowd_rows.iter().enumerate() {
+        if reach[ri] || dist(r) < r.fill_m * 1.25 || (dist(r) < seen_m && in_view(r, &eyes)) {
+            kept.insert(ri, now);
+        }
+    }
+    kept.retain(|_, at| now - *at < tuning::CROWD_LINGER_SECS.get().max(1.0) + 600.0);
+    // Empty rows that are out of everyone's range, or out of their hours. A member that should go
+    // while a player is still around stays as long as that player can see it: nobody vanishes in
+    // plain view.
+    let watched = |e: Entity| {
+        looks.get(e).is_ok_and(|(p, ..)| eyes.iter().any(|eye| eye.distance(p.0) < tuning::WATCHED_M.get() && in_sight(&spatial, &filter, *eye, p.0)))
+    };
     let mut drop = vec![];
     for (&(ri, i), b) in &pop.crowd {
         let r = &pop.crowd_rows[ri];
-        if !window(r.start, r.end, hhmm) || dist(r) > r.fill_m * 1.25 || i >= r.wanted(pop.rain) {
+        let far = dist(r) > seen_m.max(r.fill_m) * 1.25;
+        let unwanted = !window(r.start, r.end, hhmm) || i >= r.wanted(pop.rain) || kept.get(&ri).is_none_or(|at| now - *at > tuning::CROWD_LINGER_SECS.get());
+        if far || (unwanted && !watched(b.entity)) {
             drop.push((ri, i, b.entity, b.place));
         }
     }
@@ -3554,9 +3591,8 @@ fn crowd(
         return;
     }
     // Fill the nearest wanted rows first, a few bodies per pass.
-    let mut wanted: Vec<(f32, usize)> = pop.crowd_rows.iter().enumerate().filter(|(_, r)| window(r.start, r.end, hhmm)).map(|(i, r)| (ground_dist(r), i)).filter(|(d, i)| *d < pop.crowd_rows[*i].fill_m).collect();
+    let mut wanted: Vec<(f32, usize)> = pop.crowd_rows.iter().enumerate().filter(|(i, _)| reach[*i]).map(|(i, r)| (ground_dist(r), i)).collect();
     wanted.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let filter = if stair_rule { flights.filter(characters.iter()) } else { SpatialQueryFilter::from_excluded_entities(characters.iter().collect::<Vec<_>>()) };
     let tick = timeline.tick().0;
     let mut budget = 12;
     for (_, ri) in wanted {

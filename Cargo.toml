@@ -5,7 +5,7 @@ members = ["crates/hlassets", "crates/shared", "crates/client", "crates/server",
 exclude = ["plugins", "crates/ttslab"]
 
 [workspace.package]
-version = "1.0.9"
+version = "1.0.10"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-or-later"
