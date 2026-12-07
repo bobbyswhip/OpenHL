@@ -929,8 +929,8 @@ clear of the line. The main thread applies the levers (`apply_stage`) and logs `
 | stage | levers |
 |---|---|
 | ease | warm tiers dropped and none kept; detail tiers beyond 150 m release to their proxies outdoors too (the streamer's far-tier drop, as under VRAM pressure); texture loads in flight, uploads per frame and upload bytes halved, uploads capped at 4 ms a frame; allocator trimmed at once |
-| tight | the working set is handed back to Windows once (`SetProcessWorkingSetSize(-1, -1)`: pages in use come straight back, the rest leaves RAM for the page file); texture loads at a quarter, 2 ms; if readings are still under the line 5 s later the governor steps the quality down |
-| critical | far tiers from 100 m; one tier and one texture loading at a time, 1 ms; the working set handed back again every 20 s while that still helps (it has not climbed back to nine tenths of what it was before the last hand-back); governor steps 15 s apart |
+| tight | texture loads at a quarter, 2 ms; if readings are still under the line 5 s later the governor steps the quality down (1.0.11: the working set is no longer emptied here, which cost one frame of 0.56-0.72 s on the dev PC and seconds on the report laptop while the pages came back; instead about a third of it, oldest pages first, goes back over 4 s in four steps, worst frame 80 ms in the same run) |
+| critical | far tiers from 100 m; one tier and one texture loading at a time, 1 ms; the working set is handed back to Windows (`SetProcessWorkingSetSize(-1, -1)`: pages in use come straight back, the rest leaves RAM for the page file), again every 20 s while that still helps (it has not climbed back to nine tenths of what it was before the last hand-back); governor steps 15 s apart |
 
 The hand-back is the lever that counts: the game touches 2.4-3.8 GB of the 6-7 GB it holds
 resident, and the rest (allocator slack, load-time data, tables that only grew) is what the

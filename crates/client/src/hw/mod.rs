@@ -76,6 +76,8 @@ pub struct HardwareScaling {
     /// say so once.
     pub applied_this_launch: bool,
     detected: bool,
+    /// The pre-flight's adapter part came from its cache: checked against the renderer's adapter.
+    gpu_cached: bool,
     first_launch_pending: bool,
     auto_requested: bool,
 }
@@ -150,6 +152,11 @@ pub struct Preflight {
     pub recommendation: Recommendation,
     /// The tier written into the player's settings this launch, if any.
     pub applied: Option<Quality>,
+    /// The adapter part came from `detect::AdapterCache` (checked against the renderer's adapter
+    /// on the first frame).
+    pub gpu_cached: bool,
+    /// Where the pre-flight's time went, for the launcher's `startup:` line.
+    pub split: String,
 }
 
 static PREFLIGHT: OnceLock<Preflight> = OnceLock::new();
@@ -204,7 +211,7 @@ pub fn preflight(settings: &mut Settings, writable: bool) -> Option<&'static Pre
         return Some(p);
     }
     let t = std::time::Instant::now();
-    let profile = detect::detect_headless();
+    let detect::Detected { profile, system_ms, gpu_ms, gpu_cached } = detect::detect_headless();
     let recommendation = tiers::recommend(&profile.specs());
     let fingerprint = profile.fingerprint();
     let record = detect::HardwareRecord::load();
@@ -298,8 +305,19 @@ pub fn preflight(settings: &mut Settings, writable: bool) -> Option<&'static Pre
             if !writable { " (test / capture run: nothing written)" } else if decision == AutoDecision::Nothing { " (same hardware as last time)" } else { "" }
         ));
     }
-    pre_log(bevy::log::Level::DEBUG, format!("hw: pre-flight detection took {:.0} ms", t.elapsed().as_secs_f32() * 1000.0));
-    Some(PREFLIGHT.get_or_init(|| Preflight { profile, recommendation, applied }))
+    let total_ms = t.elapsed().as_secs_f32() * 1000.0;
+    let split = preflight_split(system_ms, gpu_ms, gpu_cached, total_ms);
+    pre_log(bevy::log::Level::DEBUG, format!("hw: pre-flight detection took {total_ms:.0} ms ({split})"));
+    Some(PREFLIGHT.get_or_init(|| Preflight { profile, recommendation, applied, gpu_cached, split }))
+}
+
+/// "hw 8270 ms: memory + CPU 40, GPU 8200 (probed), record + settings 30".
+fn preflight_split(system_ms: f32, gpu_ms: f32, gpu_cached: bool, total_ms: f32) -> String {
+    format!(
+        "hw {total_ms:.0} ms: memory + CPU {system_ms:.0}, GPU {gpu_ms:.0} ({}), record + settings {:.0}",
+        if gpu_cached { "cached" } else { "probed" },
+        (total_ms - system_ms - gpu_ms).max(0.0)
+    )
 }
 
 /// What the auto tier does at a launch (coordinator rule, RC20).
@@ -338,6 +356,7 @@ impl Plugin for HardwareScalingPlugin {
             hw.recommended = p.recommendation.tier;
             hw.reasons = p.recommendation.reasons.clone();
             hw.detected = true;
+            hw.gpu_cached = p.gpu_cached;
             hw.applied_this_launch = p.applied.is_some();
             hw.first_launch_pending = p.applied.is_some();
             if let Some(q) = p.applied {
@@ -419,6 +438,15 @@ fn first_frame(
     if !hw.detected {
         detect::adapter_part(&mut hw.profile, &adapter.0);
         hw.detected = true;
+    } else if hw.gpu_cached && !detect::same_adapter(&hw.profile, &adapter.0.get_info()) {
+        // The cached adapter part named another GPU than the renderer opened (a preference
+        // changed in the driver's control panel, which the cache key cannot see): drop the cache,
+        // take the live adapter, and let the recommendation below step the Auto tier down if the
+        // live card rates lower (the first-launch branch).
+        warn!("hw: the remembered GPU ({}) is not the one the renderer opened ({}): adapter cache dropped, tier re-judged", hw.profile.gpu_name, adapter.0.get_info().name);
+        detect::forget_adapter_cache();
+        detect::adapter_part(&mut hw.profile, &adapter.0);
+        hw.gpu_cached = false;
     }
     if let Some(m) = monitors.iter().next() {
         hw.profile.display = Some((m.physical_width, m.physical_height));
@@ -654,14 +682,15 @@ fn apply_knobs(
     knobs.0 = k.clone();
     if ram_capped {
         info!(
-            "hw: {:.0} GB of system memory, {:.1} GB free at launch ({:?}): {} keeps its preset and texture pool, {} warm tiers, {} texture loads in flight, {} tiers loading at once (OPENHL_HW_RAM_BUDGETS=0 = the tier's own)",
+            "hw: {:.0} GB of system memory, {:.1} GB free at launch ({:?}): {} keeps its preset and texture pool, {} warm tiers, {} texture loads in flight, {} tiers loading at once ({} while the world loads) (OPENHL_HW_RAM_BUDGETS=0 = the tier's own)",
             hw.profile.ram_mib / 1024.0,
             hw.profile.ram_free_mib / 1024.0,
             memory::usable_ram_class(hw.profile.ram_mib, hw.profile.ram_free_mib),
             tier_label(q),
             k.warm_tiers,
             k.texture_loads_in_flight,
-            k.max_loading
+            k.max_loading,
+            k.load_max_loading
         );
     }
     if let Some(mut t) = tex {
@@ -687,6 +716,9 @@ fn apply_knobs(
         }
         s.initial_budget_ms = k.initial_budget_ms;
         s.initial_max_entities = k.initial_spawns_per_frame;
+        if !env_set("OPENHL_INITIAL_MAX_LOADING") {
+            s.initial_max_loading = k.load_max_loading;
+        }
         if !env_set("OPENHL_TRANSIT_BUDGET_MS") {
             s.covered_budget_ms = k.covered_budget_ms;
         }

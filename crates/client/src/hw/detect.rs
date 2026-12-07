@@ -92,11 +92,15 @@ fn env_f(k: &str) -> Option<f32> {
 pub fn system_part(p: &mut HardwareProfile) {
     use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
     let mut sys = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
-    // The CPU list alone (brands), no usage sampling.
-    sys.refresh_cpu_list(CpuRefreshKind::nothing());
     p.ram_mib = env_f("OPENHL_HW_RAM_MIB").unwrap_or((sys.total_memory() as f64 / MIB) as f32);
     p.ram_free_mib = env_f("OPENHL_HW_RAM_FREE_MIB").unwrap_or((sys.available_memory() as f64 / MIB) as f32);
-    p.cpu_brand = sys.cpus().first().map(|c| c.brand().trim().to_owned()).unwrap_or_default();
+    // The brand from CPUID, as sysinfo reads it. sysinfo's CPU list on Windows also opens a
+    // performance-counter (PDH) query for usage, which loads every counter provider the machine
+    // has: the slow part of the pre-flight on some laptops, for a name only the log shows.
+    p.cpu_brand = cpu_brand().unwrap_or_else(|| {
+        sys.refresh_cpu_list(CpuRefreshKind::nothing());
+        sys.cpus().first().map(|c| c.brand().trim().to_owned()).unwrap_or_default()
+    });
     p.cores = System::physical_core_count();
     p.threads = std::env::var("OPENHL_HW_THREADS").ok().and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
 }
@@ -142,12 +146,79 @@ pub fn device_local_mib(adapter: &wgpu::Adapter) -> Option<f32> {
     }
 }
 
+/// The processor's brand string (CPUID leaves 0x80000002-4); `None` off x86-64.
+fn cpu_brand() -> Option<String> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use std::arch::x86_64::__cpuid;
+        // (`__cpuid` is a safe fn on newer compilers.)
+        #[allow(unused_unsafe)]
+        // SAFETY: CPUID exists on every x86-64 processor; the brand leaves are checked first.
+        let r = |leaf: u32| unsafe { __cpuid(leaf) };
+        if r(0x8000_0000).eax < 0x8000_0004 {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(48);
+        for leaf in 0x8000_0002u32..=0x8000_0004 {
+            let c = r(leaf);
+            for v in [c.eax, c.ebx, c.ecx, c.edx] {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+        let s = String::from_utf8_lossy(&bytes[..end]).trim().to_owned();
+        (!s.is_empty()).then_some(s)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    None
+}
+
+/// A headless detection and what it cost (the launcher's `startup:` line).
+pub struct Detected {
+    pub profile: HardwareProfile,
+    /// Memory + CPU.
+    pub system_ms: f32,
+    /// The graphics part: the adapter cache's key, then the cached adapter or a Vulkan probe.
+    pub gpu_ms: f32,
+    /// The graphics part came from [`AdapterCache`] (no Vulkan instance was created).
+    pub gpu_cached: bool,
+}
+
 /// Headless detection before any window exists (the launcher's pre-flight): sysinfo plus the
-/// high-performance adapter of a throw-away wgpu instance (Vulkan first, as the game itself picks
-/// it; else any backend). ~50-150 ms; the instance is dropped before the app is built.
-pub fn detect_headless() -> HardwareProfile {
+/// adapter part, from [`AdapterCache`] when the machine's display adapters, their drivers, the
+/// Vulkan loader's environment and this build are what they were when it was written, else from
+/// [`probe_adapter`] (which refreshes the cache).
+pub fn detect_headless() -> Detected {
+    let ms = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1000.0;
+    let t = std::time::Instant::now();
     let mut p = HardwareProfile::default();
     system_part(&mut p);
+    let system_ms = ms(t);
+    let t = std::time::Instant::now();
+    let key = adapter_cache_enabled().then(|| display_adapters().and_then(|d| adapter_key(&build_id(), &d, &loader_env()))).flatten();
+    let cached = key.as_deref().and_then(|k| AdapterCache::load().filter(|c| c.key == k));
+    let gpu_cached = match cached {
+        Some(c) => {
+            c.apply(&mut p);
+            true
+        }
+        None => {
+            if probe_adapter(&mut p)
+                && let Some(k) = key
+            {
+                let _ = AdapterCache::of(k, &p).save();
+            }
+            false
+        }
+    };
+    Detected { profile: p, system_ms, gpu_ms: ms(t), gpu_cached }
+}
+
+/// The adapter part from the high-performance adapter of a throw-away wgpu instance (Vulkan first,
+/// as the game itself picks it; else any backend). The instance is dropped before the app is built.
+/// ~50-150 ms on a desktop; on a laptop with two GPUs it loads both Vulkan drivers and wakes the
+/// discrete card. Returns whether an adapter was found.
+pub fn probe_adapter(p: &mut HardwareProfile) -> bool {
     let pick = |backends: wgpu::Backends| -> Option<wgpu::Adapter> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         let adapters = bevy::tasks::block_on(instance.enumerate_adapters(backends));
@@ -163,15 +234,173 @@ pub fn detect_headless() -> HardwareProfile {
     };
     let adapter = pick(wgpu::Backends::VULKAN).filter(|a| a.get_info().device_type != wgpu::DeviceType::Cpu).or_else(|| pick(wgpu::Backends::all()));
     match adapter {
-        Some(a) => adapter_part(&mut p, &a),
+        Some(a) => {
+            adapter_part(p, &a);
+            true
+        }
         None => {
             p.gpu_name = std::env::var("OPENHL_HW_GPU").unwrap_or_default();
             p.gpu_kind = std::env::var("OPENHL_HW_GPU_KIND").unwrap_or_else(|_| "unknown".to_owned());
             p.vram_source = "unknown".to_owned();
             p.vram_mib = env_f("OPENHL_VRAM_MIB");
+            false
         }
     }
-    p
+}
+
+/// The adapter part of a probe, kept between launches in `<OpenHL home>\cache\gpu\adapter.ron`
+/// (`OPENHL_HW_PROBE_CACHE=0`: always probe). Only what wgpu reported is kept; memory, CPU and
+/// the display are read fresh every launch. Its [`adapter_key`] names this build and every
+/// display adapter Windows has present, with its state and driver version, so a new or removed
+/// card, a disabled one, a driver update or an OpenHL update probes again. What the key cannot
+/// see (a GPU preference changed in the driver's control panel) the renderer's own adapter
+/// catches on the first frame (`hw::first_frame`: the cache is dropped and the tier re-judged).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdapterCache {
+    pub key: String,
+    pub gpu_name: String,
+    pub gpu_kind: String,
+    pub backend: String,
+    pub driver: String,
+    pub vram_mib: Option<f32>,
+    pub vram_source: String,
+}
+
+impl AdapterCache {
+    pub fn of(key: String, p: &HardwareProfile) -> Self {
+        AdapterCache { key, gpu_name: p.gpu_name.clone(), gpu_kind: p.gpu_kind.clone(), backend: p.backend.clone(), driver: p.driver.clone(), vram_mib: p.vram_mib, vram_source: p.vram_source.clone() }
+    }
+
+    pub fn apply(&self, p: &mut HardwareProfile) {
+        p.gpu_name = self.gpu_name.clone();
+        p.gpu_kind = self.gpu_kind.clone();
+        p.backend = self.backend.clone();
+        p.driver = self.driver.clone();
+        p.vram_mib = self.vram_mib;
+        p.vram_source = self.vram_source.clone();
+    }
+
+    fn load() -> Option<Self> {
+        std::fs::read_to_string(adapter_cache_path()?).ok().and_then(|t| ron::from_str(&t).ok())
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
+        let p = adapter_cache_path().ok_or_else(|| anyhow::anyhow!("no OpenHL home"))?;
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d)?;
+        }
+        std::fs::write(&p, ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default().struct_names(true))?)?;
+        Ok(())
+    }
+}
+
+/// `<OpenHL home>\cache\gpu\adapter.ron` (next to the pipeline cache).
+pub fn adapter_cache_path() -> Option<PathBuf> {
+    shared::paths::openhl_path("cache").map(|d| d.join("gpu").join("adapter.ron"))
+}
+
+/// Drops the adapter cache (the renderer opened another GPU than it named).
+pub fn forget_adapter_cache() {
+    if let Some(p) = adapter_cache_path() {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+/// The cache is used: not turned off, and no detection override is set (an override is applied
+/// on top of what wgpu reports, so a cached profile would carry it into the next launch).
+fn adapter_cache_enabled() -> bool {
+    !std::env::var("OPENHL_HW_PROBE_CACHE").is_ok_and(|v| v.trim() == "0") && ["OPENHL_HW_GPU", "OPENHL_HW_GPU_KIND", "OPENHL_VRAM_MIB"].iter().all(|k| std::env::var_os(k).is_none())
+}
+
+fn build_id() -> String {
+    format!("{} {}", shared::version::VERSION, shared::version::build_stamp())
+}
+
+/// The environment that changes which adapters the Vulkan loader and wgpu report (driver and
+/// layer selection, NVIDIA's offload switches).
+fn loader_env() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())))
+        .filter(|(k, _)| ["VK_", "WGPU_", "DISABLE_LAYER", "__NV"].iter().any(|p| k.to_ascii_uppercase().starts_with(p)))
+        .collect()
+}
+
+/// [`AdapterCache`]'s key (pure, tested): order-independent; `None` without a device list (the
+/// cache is then never used: no list, no proof the hardware is the same).
+pub fn adapter_key(build: &str, adapters: &[String], env: &[(String, String)]) -> Option<String> {
+    if adapters.is_empty() {
+        return None;
+    }
+    let mut a = adapters.to_vec();
+    a.sort();
+    let mut e: Vec<String> = env.iter().map(|(k, v)| format!("{}={v}", k.to_ascii_uppercase())).collect();
+    e.sort();
+    Some(format!("v1|{build}|{}|{}", a.join(";"), e.join(";")))
+}
+
+/// Every display adapter Windows has present (device instance id, started / problem state and
+/// problem code, driver version), without creating a graphics device (a few ms, no GPU wake-up).
+#[cfg(windows)]
+pub fn display_adapters() -> Option<Vec<String>> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Status, CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_SUCCESS, DN_HAS_PROBLEM, DN_STARTED,
+    };
+    // GUID_DEVCLASS_DISPLAY.
+    let filter: Vec<u16> = "{4d36e968-e325-11ce-bfc1-08002be10318}".encode_utf16().chain(Some(0)).collect();
+    let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+    let mut len = 0u32;
+    // SAFETY: a NUL-terminated filter and an out-length.
+    if unsafe { CM_Get_Device_ID_List_SizeW(&mut len, filter.as_ptr(), flags) } != CR_SUCCESS || len == 0 {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` UTF-16 units, as the call was told.
+    if unsafe { CM_Get_Device_ID_ListW(filter.as_ptr(), buf.as_mut_ptr(), len, flags) } != CR_SUCCESS {
+        return None;
+    }
+    let mut out = Vec::new();
+    for id in buf.split(|c| *c == 0).filter(|s| !s.is_empty()) {
+        let z: Vec<u16> = id.iter().copied().chain(Some(0)).collect();
+        let mut inst = 0u32;
+        // SAFETY: a NUL-terminated device instance id from the list above.
+        if unsafe { CM_Locate_DevNodeW(&mut inst, z.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+            return None;
+        }
+        let (mut status, mut problem) = (0u32, 0u32);
+        // SAFETY: two out-values and a devnode handle from `CM_Locate_DevNodeW`.
+        if unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, inst, 0) } != CR_SUCCESS {
+            return None;
+        }
+        out.push(format!("{}|{}|{}|{}", String::from_utf16_lossy(id), status & (DN_STARTED | DN_HAS_PROBLEM), problem, driver_version(inst).unwrap_or_default()));
+    }
+    Some(out)
+}
+
+#[cfg(not(windows))]
+pub fn display_adapters() -> Option<Vec<String>> {
+    None
+}
+
+/// The driver version of a display devnode (its driver key's `DriverVersion`).
+#[cfg(windows)]
+fn driver_version(inst: u32) -> Option<String> {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{CM_DRP_DRIVER, CM_Get_DevNode_Registry_PropertyW, CR_SUCCESS};
+    let mut buf = [0u16; 260];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: `buf` is `len` bytes; the type out-pointer may be null.
+    if unsafe { CM_Get_DevNode_Registry_PropertyW(inst, CM_DRP_DRIVER, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut len, 0) } != CR_SUCCESS {
+        return None;
+    }
+    let n = (len as usize / 2).min(buf.len());
+    let key = String::from_utf16_lossy(&buf[..n]).trim_end_matches('\0').to_owned();
+    let k = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}")).ok()?;
+    k.get_value::<String, _>("DriverVersion").ok()
+}
+
+/// Whether the renderer's adapter is the one the profile names (name and kind as wgpu reports them).
+pub fn same_adapter(p: &HardwareProfile, info: &wgpu::AdapterInfo) -> bool {
+    p.gpu_name.trim() == info.name.trim() && p.gpu_kind == gpu_kind_name(info.device_type)
 }
 
 /// What `hardware.ron` remembers.
@@ -240,6 +469,52 @@ mod tests {
         let mut p = HardwareProfile::default();
         system_part(&mut p);
         assert!(p.ram_mib > 1024.0 && p.threads >= 1, "{p:?}");
+    }
+
+    /// The adapter cache's key: the same machine in any enumeration order hits; another build, a
+    /// card added, removed or disabled, a driver update or a Vulkan loader switch misses; no device
+    /// list, no key.
+    #[test]
+    fn adapter_key_changes_with_build_hardware_driver_and_loader() {
+        let igpu = r"PCI\VEN_1002&DEV_1681&SUBSYS_0B291028&REV_C8\4&1|8|0|31.0.21921.1000".to_owned();
+        let dgpu = r"PCI\VEN_10DE&DEV_28A1&SUBSYS_0B291028&REV_A1\4&2|8|0|32.0.15.6094".to_owned();
+        let env = vec![];
+        let k = adapter_key("1.0.10 r1", &[igpu.clone(), dgpu.clone()], &env).unwrap();
+        assert_eq!(adapter_key("1.0.10 r1", &[dgpu.clone(), igpu.clone()], &env).unwrap(), k, "order");
+        assert_ne!(adapter_key("1.0.11 r1", &[igpu.clone(), dgpu.clone()], &env).unwrap(), k, "build");
+        assert_ne!(adapter_key("1.0.10 r1", std::slice::from_ref(&igpu), &env).unwrap(), k, "card removed");
+        let disabled = r"PCI\VEN_10DE&DEV_28A1&SUBSYS_0B291028&REV_A1\4&2|1024|22|32.0.15.6094".to_owned();
+        assert_ne!(adapter_key("1.0.10 r1", &[igpu.clone(), disabled], &env).unwrap(), k, "card disabled");
+        let updated = r"PCI\VEN_10DE&DEV_28A1&SUBSYS_0B291028&REV_A1\4&2|8|0|32.0.15.6109".to_owned();
+        assert_ne!(adapter_key("1.0.10 r1", &[igpu.clone(), updated], &env).unwrap(), k, "driver update");
+        let vk = vec![("VK_ICD_FILENAMES".to_owned(), "C:\\x.json".to_owned())];
+        assert_ne!(adapter_key("1.0.10 r1", &[igpu.clone(), dgpu.clone()], &vk).unwrap(), k, "loader env");
+        assert_eq!(adapter_key("1.0.10 r1", &[], &env), None);
+    }
+
+    /// The cache carries the adapter part only: memory, CPU and the display stay this launch's.
+    #[test]
+    fn adapter_cache_carries_only_the_adapter_part() {
+        let probed = HardwareProfile { gpu_name: "NVIDIA GeForce RTX 4050 Laptop GPU".into(), gpu_kind: "discrete".into(), backend: "Vulkan".into(), driver: "NVIDIA 561.09".into(), vram_mib: Some(5921.0), vram_source: "vulkan heaps".into(), ram_mib: 15_667.0, ram_free_mib: 6_000.0, threads: 12, ..default() };
+        let c = AdapterCache::of("k".into(), &probed);
+        let text = ron::ser::to_string_pretty(&c, ron::ser::PrettyConfig::default().struct_names(true)).unwrap();
+        let back: AdapterCache = ron::from_str(&text).unwrap();
+        assert_eq!(back, c);
+        let mut now = HardwareProfile { ram_mib: 15_667.0, ram_free_mib: 4_000.0, threads: 12, display: Some((1920, 1080)), ..default() };
+        back.apply(&mut now);
+        assert_eq!(now.fingerprint(), probed.fingerprint());
+        assert_eq!((now.ram_free_mib, now.display), (4_000.0, Some((1920, 1080))));
+        assert_eq!(now.vram_source, "vulkan heaps");
+    }
+
+    /// CPUID's brand is the name sysinfo reports (without opening its performance-counter query).
+    #[test]
+    fn cpu_brand_matches_sysinfo() {
+        if let Some(b) = cpu_brand() {
+            let mut sys = sysinfo::System::new();
+            sys.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+            assert_eq!(b, sys.cpus()[0].brand().trim());
+        }
     }
 
     fn default<T: Default>() -> T {

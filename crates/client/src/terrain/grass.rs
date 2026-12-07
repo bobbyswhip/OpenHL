@@ -302,7 +302,12 @@ pub(super) fn build(app: &mut App) {
     app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
         .init_resource::<GrassSettings>()
         .init_resource::<GrassState>()
-        .add_systems(Update, (stamp_start, poll_tiles, poll_meshes, sync_materials, update_cells, poll_cells, update_templates, stamp_end, log_stats).chain())
+        // Ordered, but without the command flushes `.chain()` inserts after each system with
+        // Commands (poll_meshes, update_cells, poll_cells): each was an exclusive sync point that
+        // stalled the whole Update schedule. No grass system reads the previous one's commands:
+        // they spawn / despawn entities of other cells, templates the next frame finds, and
+        // mesh inserts the renderer picks up.
+        .add_systems(Update, (stamp_start, poll_tiles, poll_meshes, sync_materials, update_cells, poll_cells, update_templates, stamp_end, log_stats).chain_ignore_deferred())
         .add_observer(on_load_layer)
         .add_observer(on_unload_layer)
         .add_observer(on_template_material);
@@ -549,10 +554,12 @@ struct GrassState {
     rebake_m: f32,
     built_ms: f32,
     builds: usize,
-    /// Main-thread cost of the grass systems since the last stats line: (frames, total ms,
-    /// worst ms, scan ms, material sync ms).
-    main: (u32, f32, f32, f32, f32),
-    main_t0: Option<std::time::Instant>,
+    /// Main-thread cost of the grass systems since the last stats line, per phase.
+    prof: Prof,
+    /// Something the cell scan reads changed besides the camera (a build finished, a mesh or
+    /// material twin became ready, a tile came or went, the season, the settings): the next
+    /// scan is due without camera movement ([`scan_due`]).
+    scan_dirty: bool,
     /// A material template was added whose twin is not made yet ([`sync_materials`] has work).
     twins_pending: bool,
     /// Pool mode: meshes no cell draws, kept for the next build that fits one.
@@ -726,17 +733,63 @@ fn write_grass_meshes(mut w: ResMut<GrassWrites>, alloc: Res<bevy::render::mesh:
     d.2 += bytes;
 }
 
+/// Main-thread phases of the grass systems, in schedule order ([`Prof`]).
+const PH_TILES: usize = 0;
+const PH_MESHES: usize = 1;
+const PH_MATS: usize = 2;
+const PH_SCAN: usize = 3;
+const PH_START: usize = 4;
+const PH_JOIN: usize = 5;
+const PH_TEMPL: usize = 6;
+const PHASES: usize = 7;
+const PHASE_NAMES: [&str; PHASES] = ["tiles", "meshes", "material sync", "cell scans", "build starts", "cell joins", "templates"];
+
+/// Main-thread cost of the grass systems since the last stats line. Each phase times its own
+/// work. The old single figure was the wall time from the first grass system to the last, which
+/// also counted every other Update system the executor ran in between and the three command
+/// flushes the chain forced (laptop: 5.8 ms standing, 21-40 ms moving, while the grass work
+/// itself was a fraction of a millisecond); it stays as `span` for comparison.
+#[derive(Default)]
+struct Prof {
+    t0: Option<Instant>,
+    frame: [f32; PHASES],
+    frames: u32,
+    total: f32,
+    worst: f32,
+    phases: [f32; PHASES],
+    span: f32,
+    scans: u32,
+    /// Finished cells held for a later frame by the join budgets.
+    held: u32,
+}
+
+impl Prof {
+    fn add(&mut self, phase: usize, t0: Instant) {
+        self.frame[phase] += t0.elapsed().as_secs_f32() * 1000.0;
+    }
+    fn start_frame(&mut self) {
+        self.t0 = Some(Instant::now());
+        self.frame = [0.0; PHASES];
+    }
+    fn end_frame(&mut self) {
+        let Some(t0) = self.t0.take() else { return };
+        self.span += t0.elapsed().as_secs_f32() * 1000.0;
+        let ms: f32 = self.frame.iter().sum();
+        for (a, f) in self.phases.iter_mut().zip(self.frame) {
+            *a += f;
+        }
+        self.frames += 1;
+        self.total += ms;
+        self.worst = self.worst.max(ms);
+    }
+}
+
 fn stamp_start(mut st: ResMut<GrassState>) {
-    st.main_t0 = Some(std::time::Instant::now());
+    st.prof.start_frame();
 }
 
 fn stamp_end(mut st: ResMut<GrassState>) {
-    if let Some(t0) = st.main_t0.take() {
-        let ms = t0.elapsed().as_secs_f32() * 1000.0;
-        st.main.0 += 1;
-        st.main.1 += ms;
-        st.main.2 = st.main.2.max(ms);
-    }
+    st.prof.end_frame();
 }
 
 #[derive(Component)]
@@ -771,6 +824,7 @@ fn on_unload_layer(ev: On<UnloadLayer>, mut commands: Commands, mut st: ResMut<G
     }
     let st = &mut *st;
     st.queue.clear(); // indices into `tiles`
+    st.scan_dirty = true;
     let mut tiles = std::mem::take(&mut st.tiles);
     tiles.retain_mut(|t| {
         if t.tier != ev.tier {
@@ -802,10 +856,13 @@ fn on_template_material(ev: On<Insert, MeshMaterial3d<StandardMaterial>>, q: Que
 // ---------------------------------------------------------------------------
 
 fn poll_tiles(mut st: ResMut<GrassState>, terrains: Res<Terrains>, server: Res<AssetServer>, season: Option<Res<crate::world::seasons::SeasonState>>) {
+    let t0 = Instant::now();
     let st = &mut *st;
-    let season_now = season.map_or("spring", |s| s.season.name()).to_owned();
-    if st.season != season_now {
-        st.season = season_now;
+    let season_now = season.map_or("spring", |s| s.season.name());
+    let season_changed = st.season != season_now;
+    if season_changed {
+        st.season = season_now.to_owned();
+        st.scan_dirty = true;
         // Season meshes differ: rebuild everything that is built.
         for t in &mut st.tiles {
             for c in &mut t.cells {
@@ -860,6 +917,7 @@ fn poll_tiles(mut st: ResMut<GrassState>, terrains: Res<Terrains>, server: Res<A
             }
         }
         t.cells_ready = true;
+        st.scan_dirty = true;
         info!("grass {}: {} components, {} cells, {} grass types", t.dir.display(), data.json.components.len(), t.cells.len(), data.json.types.len());
         for ty in &data.json.types {
             for v in &ty.varieties {
@@ -870,8 +928,8 @@ fn poll_tiles(mut st: ResMut<GrassState>, terrains: Res<Terrains>, server: Res<A
             }
         }
     }
-    // Season switches can need new meshes for already-ready tiles.
-    for t in st.tiles.iter().filter(|t| t.cells_ready) {
+    // Season switches can need new meshes for already-ready tiles (newly ready tiles asked above).
+    for t in st.tiles.iter().filter(|t| season_changed && t.cells_ready) {
         let Some(data) = &t.data else { continue };
         for ty in &data.json.types {
             for v in &ty.varieties {
@@ -887,6 +945,7 @@ fn poll_tiles(mut st: ResMut<GrassState>, terrains: Res<Terrains>, server: Res<A
     for (key, info, prefix) in wanted {
         st.meshes.entry(key).or_insert_with(|| MeshEntry::Loading(info.lods.iter().map(|(glb, _)| server.load::<Gltf>(format!("{prefix}{glb}"))).collect(), info.clone()));
     }
+    st.prof.add(PH_TILES, t0);
 }
 
 fn values3(m: &Mesh, a: MeshVertexAttribute) -> Option<Vec<Vec3>> {
@@ -904,6 +963,7 @@ fn poll_meshes(
     gmeshes: Res<Assets<GltfMesh>>,
     meshes: Res<Assets<Mesh>>,
 ) {
+    let t0 = Instant::now();
     let st = &mut *st;
     let mut new_mats: Vec<(String, Handle<Mesh>)> = vec![];
     for (key, entry) in st.meshes.iter_mut() {
@@ -911,6 +971,7 @@ fn poll_meshes(
         if handles.iter().any(|h| server.load_state(h).is_failed()) {
             warn!("grass: mesh {key} failed to load");
             *entry = MeshEntry::Failed;
+            st.scan_dirty = true;
             continue;
         }
         if !handles.iter().all(|h| gltfs.get(h).is_some()) {
@@ -953,11 +1014,13 @@ fn poll_meshes(
             continue;
         }
         *entry = MeshEntry::Ready(Arc::new(MeshCpu { radius: info.radius, template_mesh: template_mesh.unwrap_or_default(), lods }));
+        st.scan_dirty = true;
     }
     // Material templates for the meshes' own materials (overrides are requested by update_cells).
     for (name, mesh) in new_mats {
         ensure_template(&mut commands, st, &name, mesh);
     }
+    st.prof.add(PH_MESHES, t0);
 }
 
 fn ensure_template(commands: &mut Commands, st: &mut GrassState, name: &str, mesh: Handle<Mesh>) {
@@ -972,7 +1035,7 @@ fn ensure_template(commands: &mut Commands, st: &mut GrassState, name: &str, mes
 
 /// Twins: created once the source exists, and kept in sync (hlmaterial / texstream fill it later).
 fn sync_materials(mut st: ResMut<GrassState>, mut events: MessageReader<AssetEvent<StandardMaterial>>, std_mats: Res<Assets<StandardMaterial>>, mut grass_mats: ResMut<Assets<GrassMaterial>>) {
-    let t0 = std::time::Instant::now();
+    let t0 = Instant::now();
     let modified: HashSet<AssetId<StandardMaterial>> = events.read().filter_map(|e| if let AssetEvent::Modified { id } = e { Some(*id) } else { None }).collect();
     // Nothing changed and every twin exists: no work (this ran over every material each frame).
     if modified.is_empty() && !st.twins_pending {
@@ -989,7 +1052,11 @@ fn sync_materials(mut st: ResMut<GrassState>, mut events: MessageReader<AssetEve
         // rc90 light: the instance's terrain blend (registered by hlmaterial when it mapped it).
         let blend = crate::hlmaterial::terrain_blend_params(name);
         match &m.grass {
-            None => m.grass = Some(grass_mats.add(GrassMaterial { base: base.clone(), extension: GrassExt::new(m.wind, blend) })),
+            None => {
+                m.grass = Some(grass_mats.add(GrassMaterial { base: base.clone(), extension: GrassExt::new(m.wind, blend) }));
+                // Varieties on this material may be drawable now.
+                st.scan_dirty = true;
+            }
             Some(h) if modified.contains(&src.id()) => {
                 if let Some(mut g) = grass_mats.get_mut(h) {
                     g.base = base.clone();
@@ -1001,7 +1068,7 @@ fn sync_materials(mut st: ResMut<GrassState>, mut events: MessageReader<AssetEve
     }
     // Stays pending while a template's source material is not there yet.
     st.twins_pending = pending && st.materials.values().any(|m| m.grass.is_none());
-    st.main.4 += t0.elapsed().as_secs_f32() * 1000.0;
+    st.prof.add(PH_MATS, t0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1101,13 +1168,29 @@ struct CellOut {
     ms: f32,
 }
 
-/// The cell scan (every cell's wanted variety set) runs at most 5×/s or when the camera moved,
-/// so its cost stays off most frames; builds are started from its queue every frame.
+/// Seconds between cell scans while anything changed (the old fixed rate).
+const SCAN_MIN_S: f32 = 0.2;
+/// Seconds between cell scans when nothing changed (a safety net: a still scene needs none).
+const SCAN_MAX_S: f32 = 2.0;
+/// Camera / lead-point travel (m) since the last scan that counts as a change.
+const SCAN_STILL_M: f32 = 0.1;
+
+/// Whether the cell scan runs this frame. It was every 0.2 s whatever happened; its result
+/// only depends on the camera, the lead point (velocity, which also sets the re-bake distance)
+/// and what `scan_dirty` tracks, so a still scene with nothing finishing skips it. With any
+/// change it runs exactly as before: every `SCAN_MIN_S`, or at once after `move_m` of travel.
+fn scan_due(since_s: f32, cam_moved_m: f32, lead_moved_m: f32, dirty: bool, move_m: f32) -> bool {
+    let moved = cam_moved_m.max(lead_moved_m);
+    moved > move_m || since_s >= SCAN_MAX_S || (since_s >= SCAN_MIN_S && (dirty || moved > SCAN_STILL_M))
+}
+
+/// The cell scan (every cell's wanted variety set) runs when the camera moved or an input changed
+/// ([`scan_due`]), so its cost stays off most frames; builds are started from its queue every frame.
 #[allow(clippy::too_many_arguments)]
 fn update_cells(
     settings: Res<GrassSettings>,
     time: Res<Time>,
-    mut last: Local<(f32, Vec3)>,
+    mut last: Local<(f32, Vec3, Vec3)>,
     mut motion: Local<Option<(Vec3, f32)>>,
     mut vel: Local<Vec3>,
     cams: Query<(&GlobalTransform, &Camera), With<Camera3d>>,
@@ -1132,13 +1215,22 @@ fn update_cells(
     let v = if settings.flight { *vel } else { Vec3::ZERO };
     st.speed = v.length();
     st.rebake_m = if settings.flight { settings.rebuild_move_m.max((st.speed * REBAKE_S).min(REBAKE_MAX_M)) } else { settings.rebuild_move_m };
-    if now - last.0 >= 0.2 || last.1.distance(cam) > settings.rebuild_move_m * 0.5 {
-        *last = (now, cam);
-        let t0 = std::time::Instant::now();
-        scan_cells(&settings, cam, v, &mut commands, st);
-        st.main.3 += t0.elapsed().as_secs_f32() * 1000.0;
+    if settings.is_changed() {
+        st.scan_dirty = true;
     }
+    let lead = lead_point(cam, v);
+    // (A teleport is far from the last scan's camera: due at once.)
+    if scan_due(now - last.0,last.1.distance(cam), last.2.distance(lead), st.scan_dirty, settings.rebuild_move_m * 0.5) {
+        *last = (now, cam, lead);
+        st.scan_dirty = false;
+        let t0 = Instant::now();
+        scan_cells(&settings, cam, v, &mut commands, st);
+        st.prof.add(PH_SCAN, t0);
+        st.prof.scans += 1;
+    }
+    let t0 = Instant::now();
     start_builds(&settings, cam, v, st);
+    st.prof.add(PH_START, t0);
 }
 
 /// The camera's lead point for grass prefetch.
@@ -1345,19 +1437,29 @@ fn new_piece(filled: Option<usize>, add: usize, max: usize) -> bool {
 /// whatever the moving-upload budget.
 const GRASS_NEVER_HOLD_M: f32 = 50.0;
 
+/// Main-thread time (ms) finished cells may spend joining the scene a frame (moving or not);
+/// the rest wait a frame, nearest first.
+const JOIN_BUDGET_MS: f32 = 2.0;
+
 /// Whether a finished cell at box distance `d` waits for a later frame (`spent` vertices already
-/// joined this frame against `budget`; cells come nearest first).
-fn hold_cell(spent: usize, budget: usize, d: f32) -> bool {
-    spent >= budget && d > GRASS_NEVER_HOLD_M
+/// joined this frame against `budget`, `ms` spent joining against [`JOIN_BUDGET_MS`]; cells come
+/// nearest first).
+fn hold_cell(spent: usize, budget: usize, ms: f32, d: f32) -> bool {
+    (spent >= budget || ms >= JOIN_BUDGET_MS) && d > GRASS_NEVER_HOLD_M
 }
 
 fn poll_cells(
     mut commands: Commands,
     mut st: ResMut<GrassState>,
-    mut meshes: ResMut<Assets<Mesh>>,
+    meshes: Res<Assets<Mesh>>,
     settings: Res<GrassSettings>,
     cams: Query<(&GlobalTransform, &Camera), With<Camera3d>>,
 ) {
+    // Nothing building: nothing to join (the common standing frame).
+    if st.in_flight == 0 {
+        return;
+    }
+    let t0 = Instant::now();
     let st = &mut *st;
     let cam = cams.iter().find(|(_, c)| c.is_active).map(|(t, _)| t.translation());
     // Finished builds join the scene nearest first; while moving, under a vertex budget a frame
@@ -1374,9 +1476,13 @@ fn poll_cells(
     let budget = if settings.flight && st.speed > MOVING_MPS { settings.integrate_verts } else { usize::MAX };
     let mut spent = 0usize;
     let mut done = 0;
-    for (d, ti, ci) in done_cells {
+    let n_done = done_cells.len();
+    // Big buffers of meshes a pooled rewrite did not need: freed on a worker.
+    let mut drop_later: Vec<Mesh> = vec![];
+    for (k, (d, ti, ci)) in done_cells.into_iter().enumerate() {
         // Nearest first; cells within GRASS_NEVER_HOLD_M are never held back.
-        if hold_cell(spent, budget, d) {
+        if hold_cell(spent, budget, t0.elapsed().as_secs_f32() * 1000.0, d) {
+            st.prof.held += (n_done - k) as u32;
             break;
         }
         let t = &mut st.tiles[ti];
@@ -1422,9 +1528,10 @@ fn poll_cells(
                     let mut s = s.expect("own slot");
                     st.pool_stats.3 += queue_write(&mut st.writes, &mut s.pm, p, ni);
                     st.pool_stats.0 += 1;
-                    commands.entity(e).insert(aabb);
+                    commands.entity(e).try_insert(aabb);
                     entities.push(e);
                     slots.push(Some(s));
+                    drop_later.push(o.mesh);
                     continue;
                 }
                 // 2. A free mesh that fits, or 3. the padded mesh as a new asset.
@@ -1433,10 +1540,11 @@ fn poll_cells(
                         let m = pm.mesh.clone();
                         st.pool_stats.3 += queue_write(&mut st.writes, &mut pm, p, ni);
                         st.pool_stats.1 += 1;
+                        drop_later.push(o.mesh);
                         (pm, m)
                     }
                     None => {
-                        let m = meshes.add(o.mesh);
+                        let m = add_mesh(&mut commands, &meshes, o.mesh);
                         st.pool_stats.2 += 1;
                         (PoolMesh { mesh: m.clone(), key: p.key, stride: p.stride, vcap: p.vcap, icap: p.icap, used_idx: ni }, m)
                     }
@@ -1444,7 +1552,8 @@ fn poll_cells(
                 entities.push(spawn_chunk(&mut commands, mesh, h, origin, aabb, tier, o.shadow, settings.crossfade));
                 slots.push(Some(Slot { mat: o.mat, shadow: o.shadow, pm }));
             } else {
-                entities.push(spawn_chunk(&mut commands, meshes.add(o.mesh), h, origin, aabb, tier, o.shadow, settings.crossfade));
+                let m = add_mesh(&mut commands, &meshes, o.mesh);
+                entities.push(spawn_chunk(&mut commands, m, h, origin, aabb, tier, o.shadow, settings.crossfade));
                 slots.push(None);
             }
         }
@@ -1461,6 +1570,27 @@ fn poll_cells(
         c.verts = verts;
     }
     st.in_flight = st.in_flight.saturating_sub(done);
+    if done > 0 {
+        // These cells were skipped by scans while building: look at them again.
+        st.scan_dirty = true;
+    }
+    if !drop_later.is_empty() {
+        AsyncComputeTaskPool::get().spawn(async move { drop(drop_later) }).detach();
+    }
+    st.prof.add(PH_JOIN, t0);
+}
+
+/// A new mesh asset: the handle now, the insert with this frame's commands (so the grass systems
+/// only read `Assets<Mesh>` and don't wait on every system that touches it).
+fn add_mesh(commands: &mut Commands, meshes: &Assets<Mesh>, mesh: Mesh) -> Handle<Mesh> {
+    let h = meshes.reserve_handle();
+    let id = h.id();
+    commands.queue(move |w: &mut World| {
+        if let Some(mut m) = w.get_resource_mut::<Assets<Mesh>>() {
+            let _ = m.insert(id, mesh);
+        }
+    });
+    h
 }
 
 /// Queues `p` over pooled mesh `pm` (indices beyond the new content up to the old content's
@@ -1498,20 +1628,33 @@ fn crossfade_range() -> bevy::camera::visibility::VisibilityRange {
 }
 
 /// Templates sit at the nearest built cell (texture streaming ranks their materials there).
-fn update_templates(time: Res<Time>, mut next: Local<f32>, st: Res<GrassState>, cams: Query<(&GlobalTransform, &Camera), With<Camera3d>>, mut tf: Query<&mut Transform, With<GrassTemplate>>) {
+/// (Through commands, only when the spot moved: a `&mut Transform` query here made the grass
+/// chain wait on every system that writes a Transform.)
+fn update_templates(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    mut placed: Local<(Vec3, usize)>,
+    mut st: ResMut<GrassState>,
+    cams: Query<(&GlobalTransform, &Camera), With<Camera3d>>,
+    mut commands: Commands,
+) {
     if time.elapsed_secs() < *next {
         return;
     }
+    let t0 = Instant::now();
     *next = time.elapsed_secs() + 1.0;
     let Some(cam) = cams.iter().find(|(_, c)| c.is_active).map(|(t, _)| t.translation()) else { return };
     let nearest = st.tiles.iter().flat_map(|t| t.cells.iter()).filter(|c| !c.entities.is_empty()).map(|c| (box_distance(cam, c.lo, c.hi), c)).min_by(|a, b| a.0.total_cmp(&b.0));
     let Some((_, c)) = nearest else { return };
     let p = cam.clamp(c.lo, c.hi);
-    for m in st.materials.values() {
-        if let Ok(mut t) = tf.get_mut(m.template) {
-            t.translation = p;
+    // New templates (spawned at the origin) are placed too.
+    if *placed != (p, st.materials.len()) {
+        *placed = (p, st.materials.len());
+        for m in st.materials.values() {
+            commands.entity(m.template).try_insert(Transform::from_translation(p));
         }
     }
+    st.prof.add(PH_TEMPL, t0);
 }
 
 fn log_stats(time: Res<Time>, mut next: Local<f32>, mut st: ResMut<GrassState>) {
@@ -1546,15 +1689,28 @@ fn log_stats(time: Res<Time>, mut next: Local<f32>, mut st: ResMut<GrassState>) 
             );
         }
     }
-    let (n, total, worst, scan, sync) = std::mem::take(&mut st.main);
-    if n > 0 && (ents > 0 || total > 0.0) {
-        info!(
-            "grass: main thread {:.2} ms/frame mean, worst {worst:.2} ms (cell scans {:.2} ms/frame, material sync {:.2} ms/frame) over {n} frames",
-            total / n as f32,
-            scan / n as f32,
-            sync / n as f32
-        );
+    let p = std::mem::take(&mut st.prof);
+    let n = p.frames;
+    if n > 0 && (ents > 0 || p.total > 0.0) {
+        info!("{}", main_line(&p));
     }
+}
+
+/// `grass: main thread ...`: the grass systems' own work per frame, split by phase, then the old
+/// wall-clock span (which includes the other Update systems that ran in between).
+fn main_line(p: &Prof) -> String {
+    let n = p.frames.max(1) as f32;
+    let phases: Vec<String> = PHASE_NAMES.iter().zip(p.phases).map(|(name, ms)| format!("{name} {:.3}", ms / n)).collect();
+    format!(
+        "grass: main thread {:.3} ms/frame mean, worst {:.2} ms ({} ms/frame; {} scans, {} cell joins held) over {} frames; schedule span {:.2} ms/frame incl. other systems",
+        p.total / n,
+        p.worst,
+        phases.join(", "),
+        p.scans,
+        p.held,
+        p.frames,
+        p.span / n
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1866,7 +2022,7 @@ mod keep_tests {
         world.init_resource::<Time>();
         world.init_resource::<Assets<Mesh>>();
         let mut schedule = Schedule::default();
-        schedule.add_systems((update_cells, poll_cells).chain());
+        schedule.add_systems((stamp_start, update_cells, poll_cells, update_templates, stamp_end).chain_ignore_deferred());
         schedule.initialize(&mut world).expect("grass systems initialise");
         schedule.run(&mut world);
     }
@@ -1949,13 +2105,52 @@ mod upload_budget_tests {
 
     #[test]
     fn grass_upload_budget_never_holds_near_cells() {
-        assert!(!hold_cell(0, 120_000, 500.0));
-        assert!(!hold_cell(500_000, 120_000, 49.0));
-        assert!(hold_cell(120_000, 120_000, 51.0));
-        assert!(!hold_cell(10, usize::MAX, 1.0e6));
+        assert!(!hold_cell(0, 120_000, 0.0, 500.0));
+        assert!(!hold_cell(500_000, 120_000, 0.0, 49.0));
+        assert!(hold_cell(120_000, 120_000, 0.0, 51.0));
+        assert!(!hold_cell(10, usize::MAX, 0.0, 1.0e6));
+        // The join time budget (moving or not): far cells wait, near ones never do.
+        assert!(!hold_cell(0, usize::MAX, JOIN_BUDGET_MS - 0.1, 500.0));
+        assert!(hold_cell(0, usize::MAX, JOIN_BUDGET_MS, 51.0));
+        assert!(!hold_cell(0, usize::MAX, 50.0, 49.0));
         if std::env::var_os("OPENHL_GRASS_UPLOAD_THROTTLE").is_none() && std::env::var_os("OPENHL_GRASS_INTEGRATE_VERTS").is_none() {
             assert_eq!(GrassSettings::default().integrate_verts, 120_000);
         }
+    }
+
+    /// A still scene with nothing changing skips scans (up to the safety net); any camera or
+    /// lead travel, or a dirty input, keeps the old 0.2 s rate; a jump (teleport) scans at once.
+    #[test]
+    fn grass_scan_runs_only_on_change() {
+        let m = 1.25;
+        assert!(!scan_due(0.5, 0.0, 0.0, false, m), "still and clean");
+        assert!(!scan_due(1.9, 0.05, 0.05, false, m), "sub-threshold drift");
+        assert!(scan_due(SCAN_MAX_S, 0.0, 0.0, false, m), "safety net");
+        assert!(scan_due(0.2, 0.0, 0.0, true, m), "a build finished / input changed");
+        assert!(!scan_due(0.1, 0.0, 0.0, true, m), "dirty, but within the old rate");
+        assert!(scan_due(0.2, 0.5, 0.0, false, m), "walking: the old 0.2 s rate");
+        assert!(scan_due(0.2, 0.0, 0.5, false, m), "velocity changed (lead point moved)");
+        assert!(scan_due(0.0, 1.3, 0.0, false, m), "moved past the scan distance");
+        assert!(scan_due(0.0, 5000.0, 0.0, false, m), "teleport");
+    }
+
+    /// The stats line splits the main-thread time into every phase and keeps the old span.
+    #[test]
+    fn grass_main_line_splits_phases() {
+        let mut p = Prof::default();
+        for _ in 0..2 {
+            p.start_frame();
+            p.frame[PH_SCAN] = 0.5;
+            p.frame[PH_JOIN] = 1.0;
+            p.end_frame();
+        }
+        assert_eq!(p.frames, 2);
+        let s = main_line(&p);
+        assert!(s.starts_with("grass: main thread 1.500 ms/frame mean, worst 1.50 ms"), "{s}");
+        for name in PHASE_NAMES {
+            assert!(s.contains(name), "{s}");
+        }
+        assert!(s.contains("cell scans 0.500") && s.contains("cell joins 1.000") && s.contains("schedule span"), "{s}");
     }
 }
 

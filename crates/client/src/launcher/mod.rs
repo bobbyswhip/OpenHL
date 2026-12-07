@@ -257,7 +257,8 @@ fn start(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     // Hardware scaling (docs/design/hardware-scaling.md): at first launch and when the hardware
     // changed, the detected quality tier and texture pool go into the settings before they apply
     // (`OPENHL_HW_AUTO=0` opts out; `--launcher-test` and capture runs only detect and log).
-    let _ = crate::hw::preflight(&mut settings, test.is_none());
+    let before_hw_ms = launched.elapsed().as_secs_f32() * 1000.0;
+    let hw_split = crate::hw::preflight(&mut settings, test.is_none()).map_or_else(|| "auto tier off".to_owned(), |p| p.split.clone());
     let preflight_ms = launched.elapsed().as_secs_f32() * 1000.0;
     if let Some(dir) = &settings.game_dir {
         // SAFETY: single-threaded here (no app, no worker threads yet).
@@ -309,7 +310,7 @@ fn start(args: impl Iterator<Item = String>) -> anyhow::Result<()> {
     early(
         false,
         format!(
-            "startup: process to launcher {:.0} ms (GPU lock, allocator), settings + hardware {preflight_ms:.0} ms, install found at {:.0} ms",
+            "startup: process to launcher {:.0} ms (GPU lock, allocator), settings + hardware {preflight_ms:.0} ms (links + settings {before_hw_ms:.0} ms, {hw_split}), install found at {:.0} ms",
             process_started().map_or(0.0, |t| launched.duration_since(t).as_secs_f32() * 1000.0),
             launched.elapsed().as_secs_f32() * 1000.0
         ),

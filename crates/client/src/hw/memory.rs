@@ -70,6 +70,20 @@ pub fn process_mem() -> Option<ProcessMem> {
     None
 }
 
+/// Page faults of this process so far (soft and hard together; 0 when unknown). The `hitch:` line
+/// prints the frame's share: a frozen frame with tens of thousands of them was waiting for memory.
+pub fn page_faults() -> u64 {
+    #[cfg(not(feature = "system-alloc"))]
+    {
+        let (mut e, mut u, mut s, mut rss, mut prss, mut c, mut pc, mut pf) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        // SAFETY: plain out-pointers to locals.
+        unsafe { mi_process_info(&mut e, &mut u, &mut s, &mut rss, &mut prss, &mut c, &mut pc, &mut pf) };
+        pf as u64
+    }
+    #[cfg(feature = "system-alloc")]
+    0
+}
+
 /// mimalloc's own committed bytes (`mi_stats_print_out`'s `committed:` current column).
 #[cfg(not(feature = "system-alloc"))]
 pub fn allocator_committed() -> Option<u64> {
@@ -230,6 +244,25 @@ static TRIM_RSS_FREED: AtomicU64 = AtomicU64::new(0);
 static TRIM_COMMIT_FREED: AtomicU64 = AtomicU64::new(0);
 static TRIM_US: AtomicU64 = AtomicU64::new(0);
 static TRIMS: AtomicU64 = AtomicU64::new(0);
+/// Main-thread time (µs) of the trim that ran since the `hitch:` line last asked ([`take_trim_ms`]).
+static TRIM_FRAME_US: AtomicU64 = AtomicU64::new(0);
+
+/// The main-thread trim since the last call, in ms (0 = none ran).
+pub fn take_trim_ms() -> f32 {
+    TRIM_FRAME_US.swap(0, Relaxed) as f32 / 1000.0
+}
+
+/// A trim pass over this long (ms) is a stall the player sees: the next one waits longer.
+pub const TRIM_SLOW_MS: f32 = 20.0;
+/// The longest wait between trims (s) after slow passes.
+pub const TRIM_MAX_S: f32 = 120.0;
+
+/// Seconds to the next trim after a pass that took `ms`, given the wait before it (`every`) and
+/// the base period. A slow pass doubles the wait (a collection that walks a heap Windows has
+/// paged out stalled a 16 GB laptop for 1.8 s every 5 s, 1.0.10); quick ones halve it back.
+pub fn next_trim_s(every: f32, ms: f32, base: f32) -> f32 {
+    if ms > TRIM_SLOW_MS { (every * 2.0).min(TRIM_MAX_S.max(base)) } else { (every * 0.5).max(base) }
+}
 
 /// One allocator collection on the calling thread (`force`: also reclaim abandoned segments and
 /// purge the arenas; only meaningful on the main thread).
@@ -269,12 +302,15 @@ fn collect_workers() {
 
 /// Main-thread trim (exclusive: runs on the main thread). The workers' collections were asked for
 /// on the previous pass, so the forced collection here reclaims what they released meanwhile.
-fn trim_main(world: &mut World, mut next: Local<f32>, mut logged: Local<f32>) {
+fn trim_main(world: &mut World, mut next: Local<f32>, mut logged: Local<f32>, mut every: Local<f32>) {
     let now = world.resource::<Time<Real>>().elapsed_secs();
     if now < *next {
         return;
     }
-    *next = now + trim_every_s();
+    let base = trim_every_s();
+    if *every < base {
+        *every = base;
+    }
     let before = process_mem();
     let t0 = std::time::Instant::now();
     // rc164-mem3: routed blocks waiting for reuse go back to the OS first.
@@ -282,6 +318,14 @@ fn trim_main(world: &mut World, mut next: Local<f32>, mut logged: Local<f32>) {
     collect_here(true);
     let us = t0.elapsed().as_micros() as u64;
     collect_workers();
+    TRIM_FRAME_US.store(us, Relaxed);
+    let ms = us as f32 / 1000.0;
+    let wait = next_trim_s(*every, ms, base);
+    if ms > TRIM_SLOW_MS {
+        warn!("mem trim: the main-thread collection took {ms:.0} ms; next one in {wait:.0} s instead of {:.0} s", *every);
+    }
+    *every = wait;
+    *next = now + wait;
     let after = process_mem();
     if let (Some(b), Some(a)) = (before, after) {
         TRIM_RSS_FREED.fetch_add(b.rss.saturating_sub(a.rss), Relaxed);
@@ -663,13 +707,14 @@ pub enum Stage {
     /// released to their proxies (the lever the VRAM guard already uses), texture loads halve,
     /// the allocator is trimmed at once.
     Ease = 1,
-    /// The process's working set is handed back to Windows once ([`trim_working_set`]: what the
-    /// game is not using right now leaves RAM for the page file and comes back when touched),
-    /// texture loads drop to a quarter. If readings stay this short for 5 s after that, the
+    /// Texture loads drop to a quarter and the oldest pages of the working set are handed back
+    /// to Windows ([`shrink_working_set`]). If readings stay this short for 5 s after that, the
     /// governor steps the quality down.
     Tight = 2,
     /// Detail tiers are released beyond 100 m; one tier and one texture load at a time; the
-    /// working set is handed back again every [`WS_TRIM_EVERY_S`] while that still helps
+    /// process's working set is handed back to Windows ([`trim_working_set`]: what the game is
+    /// not using right now leaves RAM for the page file and comes back when touched, at the
+    /// price of a stall), again every [`WS_TRIM_EVERY_S`] while that still helps
     /// ([`hand_back_helps`]).
     Critical = 3,
 }
@@ -1061,6 +1106,50 @@ pub fn trim_working_set() -> bool {
     false
 }
 
+/// The `tight` stage hands the working set back in this many steps, a second apart, each
+/// keeping [`WS_KEEP_STEP`] of what is there: about a third goes in all. One 40% step cost a
+/// 0.2-0.57 s frame (the pages Windows picked were not all idle); small steps let the pages in
+/// use come back and count as young before the next one.
+pub const WS_TIGHT_STEPS: u8 = 4;
+pub const WS_KEEP_STEP: f64 = 0.9;
+
+/// Asks Windows to shrink this process's working set to `keep` bytes. Unlike
+/// [`trim_working_set`] the pages are taken oldest first, so what the game is using stays in and
+/// the frame after does not stall on its own pages coming back (the full hand-back cost one
+/// frame of 0.5-0.7 s on a desktop and seconds on a 16 GB laptop). The limits are put back
+/// afterwards (a soft maximum well above anything the game holds). False when a call failed.
+pub fn shrink_working_set(keep: u64) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessWorkingSetSizeEx(process: isize, min: *mut usize, max: *mut usize, flags: *mut u32) -> i32;
+            fn SetProcessWorkingSetSizeEx(process: isize, min: usize, max: usize, flags: u32) -> i32;
+        }
+        const SOFT: u32 = 0x2 | 0x8; // QUOTA_LIMITS_HARDWS_MIN_DISABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE
+        let keep = (keep as usize).max(64 << 20);
+        let (mut min, mut max, mut flags) = (0usize, 0usize, 0u32);
+        // SAFETY: the pseudo-handle of this process; the three out pointers are live locals.
+        unsafe {
+            let h = GetCurrentProcess();
+            if GetProcessWorkingSetSizeEx(h, &mut min, &mut max, &mut flags) == 0 {
+                return false;
+            }
+            let ok = SetProcessWorkingSetSizeEx(h, min.min(keep / 2), keep, SOFT) != 0;
+            // Back to a maximum nothing here reaches: the old one may be under the working set,
+            // and setting it would trim again.
+            SetProcessWorkingSetSizeEx(h, min, max.max(1 << 40), SOFT);
+            ok
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = keep;
+        false
+    }
+}
+
 type StageTargets<'w> = (
     Option<ResMut<'w, crate::world::tier::Tiers>>,
     Option<ResMut<'w, crate::world::tier::TierSettings>>,
@@ -1073,7 +1162,7 @@ type StageTargets<'w> = (
 /// the far-tier release and the governor read [`stage`] themselves), and lifts them when it
 /// eases. Logs one `mem shed:` line per change with what it freed at once (released tiers go
 /// over the following seconds).
-fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_on): StageTargets, mut applied: Local<Stage>, mut ws_trim: Local<f32>, mut ws_before: Local<u64>, mut in_use_logged: Local<bool>) {
+fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_on): StageTargets, mut applied: Local<Stage>, mut ws_trim: Local<f32>, mut ws_before: Local<u64>, mut in_use_logged: Local<bool>, mut tight_steps: Local<u8>) {
     let s = stage();
     let now = time.elapsed_secs();
     // The budgets a stage scales are the quality tier's: set again when the tier changes too
@@ -1095,7 +1184,15 @@ fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_o
             t.upload_ms = s.upload_ms();
         }
     }
+    if s != Stage::Tight {
+        *tight_steps = 0;
+    }
     if s == *applied {
+        if *tight_steps > 0 && now >= *ws_trim {
+            *tight_steps -= 1;
+            *ws_trim = now + 1.0;
+            shrink_working_set((process_mem().unwrap_or_default().rss as f64 * WS_KEEP_STEP) as u64);
+        }
         // (What the released tiers free goes back to the OS with the periodic trim, `trim_main`.)
         if s == Stage::Critical && now >= *ws_trim {
             *ws_trim = now + WS_TRIM_EVERY_S;
@@ -1121,18 +1218,24 @@ fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_o
     crate::CountingAlloc::flush_large_cache();
     collect_here(true);
     collect_workers();
-    if s >= Stage::Tight && s > from {
+    // Emptying the working set froze the game while its pages came back (0.5-0.7 s on a desktop,
+    // seconds in the 1.0.9 and 1.0.10 laptop reports): that is kept for the last stage before the
+    // exit. `tight` hands back only the oldest pages.
+    if s == Stage::Critical && s > from {
         *ws_trim = now + WS_TRIM_EVERY_S;
         *ws_before = before.rss;
         *in_use_logged = false;
         trim_working_set();
+    } else if s == Stage::Tight && s > from {
+        *tight_steps = WS_TIGHT_STEPS;
+        *ws_trim = now;
     }
     let after = process_mem().unwrap_or_default();
     let what = match s {
         Stage::Normal => "levers lifted".to_owned(),
         _ if s < from => format!("back to the {} levers", s.label()),
         Stage::Ease => format!("{warm} warm tiers dropped and none kept, tiers beyond 150 m released, texture loads halved, allocator trimmed"),
-        Stage::Tight => format!("{warm} warm tiers dropped, working set handed back to Windows, texture loads at a quarter"),
+        Stage::Tight => format!("{warm} warm tiers dropped, texture loads at a quarter, the oldest third of the working set handed back to Windows over {WS_TIGHT_STEPS} s"),
         Stage::Critical => format!("{warm} warm tiers dropped, tiers beyond {:.0} m released, one tier and one texture loading at a time, working set handed back to Windows", 150.0 * s.far_tier_factor()),
     };
     let line = format!(
@@ -1259,6 +1362,41 @@ pub fn add_systems(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_partial_hand_back_keeps_part_of_the_working_set() {
+        let mut v = vec![0u8; 256 << 20];
+        for i in (0..v.len()).step_by(4096) {
+            v[i] = 1;
+        }
+        let before = process_mem().unwrap().rss;
+        assert!(shrink_working_set(before / 2));
+        let after = process_mem().unwrap().rss;
+        eprintln!("working set {} -> {} MiB", before >> 20, after >> 20);
+        assert!(after < before * 3 / 4, "{before} -> {after}");
+        assert!(after > before / 4, "{before} -> {after}");
+        // The limits are back: touching the pages grows the working set again.
+        let sum: u64 = v.iter().step_by(4096).map(|b| u64::from(*b)).sum();
+        assert_eq!(sum, (v.len() / 4096) as u64);
+        assert!(process_mem().unwrap().rss > before * 3 / 4);
+    }
+
+    #[test]
+    fn a_slow_trim_backs_off_and_quick_ones_come_back() {
+        // 1.8 s passes: 5 -> 10 -> 20 ... capped.
+        let mut every = TRIM_S;
+        for want in [10.0, 20.0, 40.0, 80.0, 120.0, 120.0] {
+            every = next_trim_s(every, 1800.0, TRIM_S);
+            assert_eq!(every, want);
+        }
+        // Quick passes halve the wait back to the base, never under it.
+        for want in [60.0, 30.0, 15.0, 7.5, 5.0, 5.0] {
+            every = next_trim_s(every, 3.0, TRIM_S);
+            assert_eq!(every, want);
+        }
+        assert!(page_faults() > 0 || cfg!(feature = "system-alloc"));
+    }
 
     #[test]
     fn committed_line_parses() {

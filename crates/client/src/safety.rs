@@ -263,6 +263,23 @@ pub fn mark_ready() {
     READY.store(true, Ordering::Relaxed);
 }
 
+/// The player is in the world with nothing covering the view (not loading, not behind a curtain).
+pub(crate) fn in_play() -> bool {
+    READY.load(Ordering::Relaxed) && !LOADING.load(Ordering::Relaxed)
+}
+
+/// Seconds after the PC wakes from sleep in which memory is neither shed nor a reason to close:
+/// right after a wake every program's pages are coming back at once and available RAM reads low
+/// for a while (1.0.9 closed 9 s after a 5 h sleep, at 1189 MB available).
+pub const WAKE_GRACE_S: u64 = 60;
+/// A watchdog second this long (s) was system sleep.
+const WAKE_GAP_S: u64 = 10;
+
+/// Whether the memory rules rest: within [`WAKE_GRACE_S`] of a wake.
+pub fn wake_grace(since_wake_s: Option<u64>) -> bool {
+    since_wake_s.is_some_and(|s| s < WAKE_GRACE_S)
+}
+
 fn count_frame() {
     FRAMES.fetch_add(1, Ordering::Relaxed);
 }
@@ -323,10 +340,19 @@ pub(crate) fn spawn_watch(guard_fps: bool) {
         let mut still = 0u32;
         let hard_s = stall_hard_s();
         let mut held = false;
+        let mut woke: Option<std::time::Instant> = None;
         loop {
+            let slept = std::time::Instant::now();
             std::thread::sleep(Duration::from_secs(1));
+            if slept.elapsed().as_secs() >= WAKE_GAP_S {
+                warn!("safety watchdog: the PC was asleep for {} s; memory is not judged for {WAKE_GRACE_S} s", slept.elapsed().as_secs());
+                woke = Some(std::time::Instant::now());
+                mem = crate::hw::memory::ExitGuard::default();
+                judge.reset();
+                still = 0;
+            }
             let s = system_mem(&mut sys);
-            {
+            if !wake_grace(woke.map(|w| w.elapsed().as_secs())) {
                 use crate::hw::memory::{self, ExitVerdict};
                 let free_line = || format!("{:.0} MB available, {} MB of commit left; floor {floor:.0} MB", s.avail_mb, s.commit_free_mb.map_or("?".to_owned(), |c| format!("{c:.0}")));
                 let was = stages.stage();
@@ -495,6 +521,13 @@ mod tests {
     }
 
     /// The floor scales with the machine: 4 GB on the owner's 64 GB PC as before, 1305 MB on the
+    #[test]
+    fn memory_rests_for_a_minute_after_a_wake() {
+        assert!(!wake_grace(None));
+        assert!(wake_grace(Some(0)) && wake_grace(Some(WAKE_GRACE_S - 1)));
+        assert!(!wake_grace(Some(WAKE_GRACE_S)));
+    }
+
     /// 1.0.2 reporter's 15.3 GB laptop, never under 1 GB.
     #[test]
     fn memory_floor_scales_with_total_ram() {

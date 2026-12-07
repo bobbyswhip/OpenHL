@@ -266,6 +266,11 @@ pub struct TierKnobs {
     /// Tiers kept warm (RAM) after unloading, and tiers loading at once.
     pub warm_tiers: usize,
     pub max_loading: usize,
+    /// Tiers loading at once while the world's initial set loads behind the launcher's menus or a
+    /// loading screen (nobody is playing, so frame time does not matter); [`Self::max_loading`]
+    /// returns once the world is playable. The streamer backs it off by memory stage
+    /// (`world::stream::load_slots`). `OPENHL_INITIAL_MAX_LOADING` overrides it.
+    pub load_max_loading: usize,
     /// Frame times (ms) the loading screen's pacing aims between: the budgets grow under `ok`
     /// and shrink above `slow`, so frames settle near `slow`. 14 / 18 = a 60 fps loading screen
     /// (hardware-scaling.md §5.3: 17 / 26 settled at ~25 ms).
@@ -320,6 +325,7 @@ impl TierKnobs {
                 despawns_per_frame: 600,
                 warm_tiers: 0,
                 max_loading: 2,
+                load_max_loading: 6,
                 load_frame_ok_ms: 14.0,
                 load_frame_slow_ms: 18.0,
                 load_pace_start: 0.05,
@@ -353,6 +359,7 @@ impl TierKnobs {
                 despawns_per_frame: 800,
                 warm_tiers: 2,
                 max_loading: 3,
+                load_max_loading: 8,
                 load_frame_ok_ms: 14.0,
                 load_frame_slow_ms: 18.0,
                 load_pace_start: 0.05,
@@ -386,6 +393,7 @@ impl TierKnobs {
                 despawns_per_frame: 1000,
                 warm_tiers: 4,
                 max_loading: 3,
+                load_max_loading: 12,
                 load_frame_ok_ms: 14.0,
                 load_frame_slow_ms: 18.0,
                 load_pace_start: 0.05,
@@ -419,6 +427,7 @@ impl TierKnobs {
                 despawns_per_frame: 1000,
                 warm_tiers: 6,
                 max_loading: 3,
+                load_max_loading: 12,
                 load_frame_ok_ms: 14.0,
                 load_frame_slow_ms: 18.0,
                 load_pace_start: 0.05,
@@ -452,6 +461,7 @@ impl TierKnobs {
                 despawns_per_frame: 1000,
                 warm_tiers: 8,
                 max_loading: 4,
+                load_max_loading: 12,
                 load_frame_ok_ms: 14.0,
                 load_frame_slow_ms: 18.0,
                 load_pace_start: 0.05,
@@ -492,10 +502,12 @@ impl TierKnobs {
             self.warm_tiers = self.warm_tiers.min(low.warm_tiers);
             self.texture_loads_in_flight = self.texture_loads_in_flight.min(low.texture_loads_in_flight);
             self.max_loading = self.max_loading.min(low.max_loading);
+            self.load_max_loading = self.load_max_loading.min(low.load_max_loading);
         }
         if class == RamClass::Tiny {
             self.warm_tiers = 0;
             self.max_loading = self.max_loading.min(2);
+            self.load_max_loading = self.load_max_loading.min(4);
         }
         self
     }
@@ -635,6 +647,27 @@ mod tests {
         // Little free: steps further.
         assert_eq!(recommend(&with_free(s.clone(), 4.0)).tier, Quality::Low);
         assert_eq!(recommend(&with_free(s, 2.5)).tier, Quality::VeryLow);
+    }
+
+    /// The loading-time slots: never fewer than the play value, growing with the tier, 12 (the
+    /// shipped `initial_max_loading`) from Medium up and on the 1.0.10 reporter's 16 GB laptop
+    /// (1.0.3: 4 vs 12 slots there, same peak working set), fewer only in the small memory classes.
+    #[test]
+    fn loading_slots_follow_tier_and_memory_class() {
+        use super::super::memory::RamClass;
+        let mut last = 0;
+        for q in Quality::ALL {
+            let k = TierKnobs::for_quality(q);
+            assert!(k.load_max_loading >= k.max_loading && k.load_max_loading >= last, "{q:?}");
+            last = k.load_max_loading;
+            for class in [RamClass::Tiny, RamClass::Small, RamClass::Sixteen] {
+                let c = k.clone().capped_for_ram(class);
+                assert!(c.load_max_loading >= c.max_loading && c.load_max_loading <= k.load_max_loading, "{q:?} {class:?}");
+            }
+        }
+        let laptop = TierKnobs::for_quality(Quality::Medium).capped_for_ram(super::super::memory::usable_ram_class(15.3 * 1024.0, 6.2 * 1024.0));
+        assert_eq!((laptop.max_loading, laptop.load_max_loading), (3, 12));
+        assert_eq!(TierKnobs::for_quality(Quality::High).capped_for_ram(RamClass::Tiny).load_max_loading, 4);
     }
 
     /// An 8 GB machine with a 4 GB card: Very Low, Very Low's budgets.

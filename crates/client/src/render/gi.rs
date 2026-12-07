@@ -917,7 +917,7 @@ fn refresh_step(
     if refresh_blocked_by_transit(transit.as_deref().map(|t| t.phase), refresh_in_transit()) {
         return;
     }
-    let refresh_budget_ms = knobs.as_deref().map_or(REFRESH_BUDGET_MS, |k| k.0.gi_refresh_ms);
+    let refresh_budget_ms = refresh_budget_for(knobs.as_deref().map_or(REFRESH_BUDGET_MS, |k| k.0.gi_refresh_ms), time.delta_secs() * 1000.0);
     let Some((sun_to, sun_e)) = gi.sun else { return };
     let now = time.elapsed_secs();
     let gi = &mut *gi;
@@ -1058,6 +1058,13 @@ fn refresh_step(
 
 /// `OPENHL_GI_REFRESH_IN_TRANSIT=1`: local GI refreshes may run while a transit (a teleport, Floo,
 /// or the return from a separate world) is in progress, as before RC42's castle pass (read once).
+/// The refresh's main-thread budget for a frame that took `frame_ms`: a quarter (1 ms at least)
+/// once frames are over 33 ms. A machine already under 30 fps (the 1.0.10 laptop on battery, 11 fps
+/// while a 15 s refresh ran) gets its frames first; the refresh just takes longer.
+pub fn refresh_budget_for(budget_ms: f32, frame_ms: f32) -> f32 {
+    if frame_ms > 33.4 { (budget_ms * 0.25).max(1.0).min(budget_ms) } else { budget_ms }
+}
+
 fn refresh_in_transit() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("OPENHL_GI_REFRESH_IN_TRANSIT").is_ok_and(|v| v.trim() == "1"))
@@ -1458,6 +1465,15 @@ mod tests {
         w.insert_resource(super::super::AmbientBase(100.0));
         w.run_system_once(super::super::apply_sky_state).expect("apply_sky_state runs");
         assert!((w.resource::<GlobalAmbientLight>().brightness - want).abs() < 1e-3, "{}", w.resource::<GlobalAmbientLight>().brightness);
+    }
+
+    #[test]
+    fn slow_frames_get_a_quarter_of_the_refresh_budget() {
+        assert_eq!(refresh_budget_for(4.0, 16.0), 4.0);
+        assert_eq!(refresh_budget_for(4.0, 50.0), 1.0);
+        assert_eq!(refresh_budget_for(6.0, 50.0), 1.5);
+        // Never more than the budget itself.
+        assert_eq!(refresh_budget_for(0.5, 50.0), 0.5);
     }
 
     /// RC42 castle cast root cause: no local refresh while a transit is in progress (the return

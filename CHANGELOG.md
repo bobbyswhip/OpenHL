@@ -8,6 +8,22 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-07
+
+### Changed
+
+- [performance] Grass costs far less while you move: it is looked at again only when you have moved, and new patches join the world a few at a time instead of holding a frame.
+- [performance] The world loads sooner at the start: as many areas load at once as memory allows, where a setting used to hold it to three. The launcher also opens sooner, because the graphics card is remembered from the last start.
+- [performance] The log names the cause of a freeze: any half-second freeze in play records what the game was doing, and every slow frame notes its memory activity.
+
+### Fixed
+
+- [fixes] The game no longer freezes for up to two seconds when memory runs short. It gave all of its memory back to Windows at once and then waited for it to return; it now gives back a little at a time, oldest first.
+- [fixes] Memory clean-up that takes too long on a slow PC now runs less often instead of every five seconds.
+- [fixes] The game no longer closes for low memory in the first minute after the PC wakes from sleep.
+- [fixes] Lighting updates take a smaller share of each frame while the frame rate is low.
+- [security] The JSON library (serde_json) is updated to 1.0.157, which fixes the two security advisories published against the version before.
+
 ## [1.0.10] - 2026-12-06
 
 ### Changed

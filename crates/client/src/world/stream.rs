@@ -323,7 +323,8 @@ pub struct StreamSettings {
     /// Concurrent tier loads (parse + glb loads + prepare) until the initial set is in; then the
     /// steady [`TierSettings::max_loading`] (3) returns. Behind the loading screen the slots, not
     /// the IO or the CPU, were the limit: 692 tiers took 56 s at ~12 a second with 3 slots
-    /// (render-4). `OPENHL_INITIAL_MAX_LOADING`.
+    /// (render-4). Set from the tier's `hw::TierKnobs::load_max_loading`, backed off by memory
+    /// stage ([`load_slots`]); `OPENHL_INITIAL_MAX_LOADING` overrides the knob.
     pub initial_max_loading: usize,
     /// Tier time / entities per frame while a transition covers the screen ([`StreamOverride`]).
     pub covered_budget_ms: f32,
@@ -536,6 +537,13 @@ pub struct WorldStream {
     steady_max_loading: usize,
     /// The load's slots ([`StreamSettings::initial_max_loading`]) are still in `TierSettings`.
     load_boost: bool,
+    /// What [`hold_load_slots`] last wrote into `TierSettings::max_loading` (another value there
+    /// means the knobs or a memory stage wrote theirs).
+    boost_slots: usize,
+    /// Until the initial set is in: the most tiers loading at once and the fewest slots in force
+    /// (the summary line: whether the load ran at its slots).
+    peak_loading: usize,
+    min_slots: usize,
     /// Frames until the initial set was in (its summary line).
     load_frames: u32,
     /// Eased mount distance scale (1 on foot, [`mount_dist_scale`] flying).
@@ -773,7 +781,8 @@ fn start_world(
     tier_settings.frame_budget_ms = settings.initial_budget_ms;
     // (A world replaced before its own reveal still holds the load's slots: its steady count stands.)
     let steady_max_loading = prev.filter(|p| p.load_boost).map_or(tier_settings.max_loading, |p| p.steady_max_loading);
-    tier_settings.max_loading = steady_max_loading.max(settings.initial_max_loading);
+    let boost_slots = load_slots(steady_max_loading, settings.initial_max_loading, crate::hw::memory::stage());
+    tier_settings.max_loading = boost_slots;
     tier_settings.max_entities_per_frame = settings.initial_max_entities;
     if let Some(mib) = settings.upload_mib_per_frame {
         commands.insert_resource(bevy::render::render_asset::RenderAssetBytesPerFrame::new((mib * 1024.0 * 1024.0) as usize));
@@ -793,6 +802,9 @@ fn start_world(
         budget_at: None,
         steady_max_loading,
         load_boost: true,
+        boost_slots,
+        peak_loading: 0,
+        min_slots: boost_slots,
         load_frames: 0,
         mount_scale: 1.0,
         flight_cap: 0.0,
@@ -1965,6 +1977,39 @@ impl PipelineLoad {
     }
 }
 
+/// Tiers loading at once while the world loads (pure, tested): `initial` (the tier's
+/// `load_max_loading`, [`StreamSettings::initial_max_loading`]) while memory is normal, half of it
+/// once the memory budget eases, the play value `steady` from tight on (critical's is 1). Never
+/// under `steady`: the load is never slower than play.
+pub fn load_slots(steady: usize, initial: usize, stage: crate::hw::memory::Stage) -> usize {
+    use crate::hw::memory::Stage;
+    match stage {
+        Stage::Normal => steady.max(initial),
+        Stage::Ease => steady.max(initial / 2),
+        Stage::Tight | Stage::Critical => steady,
+    }
+}
+
+/// Keeps the load's slots in `TierSettings::max_loading` while [`WorldStream::load_boost`] holds.
+/// The tier knobs (`hw::apply_knobs`, on a quality change) and the memory stages
+/// (`hw::memory::apply_stage`, on a stage change) write their play value there; before, that
+/// ended the load's slots for good (a 16 GB laptop that touched a shed stage loaded the rest of
+/// its initial set 3 at a time). Their value becomes the play value to return to, and the slots
+/// follow the stage in force. A value above the load's own (a travel curtain's) is left alone.
+/// `slots` = (`boost_slots`, `steady_max_loading`), updated; returns the value to write, if any.
+fn hold_load_slots(slots: &mut (usize, usize), current: usize, initial: usize, stage: crate::hw::memory::Stage) -> Option<usize> {
+    let (boost, steady) = slots;
+    if current != *boost {
+        if current > initial.max(*steady) {
+            return None;
+        }
+        *steady = current;
+    }
+    let want = load_slots(*steady, initial, stage);
+    *boost = want;
+    (current != want).then_some(want)
+}
+
 fn update_level_state(
     stream: Option<ResMut<WorldStream>>,
     tiers: Res<Tiers>,
@@ -1977,8 +2022,19 @@ fn update_level_state(
 ) {
     let Some(mut stream) = stream else { return };
     let now = time.elapsed_secs();
+    if stream.load_boost {
+        let mut slots = (stream.boost_slots, stream.steady_max_loading);
+        let write = hold_load_slots(&mut slots, tier_settings.max_loading, settings.initial_max_loading, crate::hw::memory::stage());
+        (stream.boost_slots, stream.steady_max_loading) = slots;
+        if let Some(n) = write {
+            tier_settings.max_loading = n;
+        }
+    }
     if !stream.initial_ready {
         stream.load_frames += 1;
+        let loading = tiers.iter().filter(|t| matches!(t.phase, super::tier::TierPhase::Parsing | super::tier::TierPhase::Loading | super::tier::TierPhase::Preparing)).count();
+        stream.peak_loading = stream.peak_loading.max(loading);
+        stream.min_slots = stream.min_slots.min(tier_settings.max_loading);
         // What holds it: `WorldStream::initial_wait`.
         let all = !stream.survey_pending() && stream.regions.iter().all(|r| stream.initial_wait(r, &tiers) != Some(false));
         let timeout = stream.started.elapsed().as_secs_f32() > settings.initial_timeout_s;
@@ -2010,7 +2066,15 @@ fn update_level_state(
             }
             let split = LoadSplit::of(stream.initial_tiers(&tiers).map(|t| (t.key.to_string(), t.key.tier, &t.timing, t.entities)));
             let work_ms: f32 = stream.initial_tiers(&tiers).map(|t| t.timing.work_ms).sum();
-            info!("world: initial set ready in {s:.2} s: {}", split.line(wanted.len(), work_ms, stream.load_frames, s, PipelineLoad::now(), progress.pending));
+            info!(
+                "world: initial set ready in {s:.2} s: {} | loading slots {} (fewest {}, {} once playable; OPENHL_INITIAL_MAX_LOADING), {} tiers loading at most, tier parses on {} threads",
+                split.line(wanted.len(), work_ms, stream.load_frames, s, PipelineLoad::now(), progress.pending),
+                settings.initial_max_loading,
+                stream.min_slots,
+                stream.steady_max_loading,
+                stream.peak_loading,
+                if super::direct::tier_pool_separate() { super::direct::tier_pool_threads(crate::hw::threads::logical_cpus()).to_string() } else { "the async compute pool's".to_owned() }
+            );
             debug!("world: wanted at the initial set ({}): {}", wanted.len(), wanted.join(", "));
             *last = f32::MIN;
         }
@@ -2079,8 +2143,14 @@ fn frame_stats(
     mut tex_prev: Local<[(usize, f32, usize, f32); 2]>,
     mut fixed_prev: Local<(f32, u32)>,
     mut usual: Local<f32>,
+    // Page faults of the process when this last ran.
+    mut faults_prev: Local<u64>,
 ) {
     let now = time.elapsed_secs();
+    // Since this system ran a frame ago: the frame whose length `ms` is.
+    let faults = crate::hw::memory::page_faults();
+    let faults_last = faults.saturating_sub(std::mem::replace(&mut *faults_prev, faults));
+    let trim_last = crate::hw::memory::take_trim_ms();
     // System sleep is not a frame (1.0.6: "hitch: 20560346.0 ms frame" after Modern Standby).
     let ms = if crate::perf::suspended(time.delta_secs()) { 0.0 } else { time.delta_secs() * 1000.0 };
     // A hitch is a frame that stands out from this machine's usual frame, not every frame of a slow one
@@ -2103,7 +2173,7 @@ fn frame_stats(
     if ms > 33.4 && stands_out && stream.is_some_and(|s| s.initial_ready) {
         let t = |x: (usize, f32, usize, f32)| format!("{} up {:.1} MiB, {} mat, {:.2} ms", x.0, x.1, x.2, x.3);
         warn!(
-            "hitch: {ms:.1} ms frame (that frame: fixed loop {:.1} ms / {} ticks, tier work {:.2} ms, {} entities spawned, despawn queue {} ({} despawned in {:.1} ms), texture jobs {}; texstream [{}] [prev {}])",
+            "hitch: {ms:.1} ms frame (that frame: fixed loop {:.1} ms / {} ticks, tier work {:.2} ms, {} entities spawned, despawn queue {} ({} despawned in {:.1} ms), texture jobs {}; texstream [{}] [prev {}]; {faults_last} page faults, allocator trim {trim_last:.1} ms)",
             fixed_last.0,
             fixed_last.1,
             last.0,
@@ -2698,5 +2768,52 @@ mod lod_exit_hold_tests {
         assert!(f.update(true, 9.0, 4.0, 3.0));
         assert!(f.update(false, 10.0, 4.0, 3.0));
         assert!(!f.update(false, 13.0, 4.0, 3.0));
+    }
+}
+
+#[cfg(test)]
+mod load_slot_tests {
+    use super::*;
+    use crate::hw::memory::Stage;
+
+    /// The load's slots: the tier's value while memory is normal, half once it eases, the play
+    /// value from tight on; never under the play value.
+    #[test]
+    fn load_slots_follow_the_memory_stage() {
+        assert_eq!(load_slots(3, 12, Stage::Normal), 12);
+        assert_eq!(load_slots(3, 12, Stage::Ease), 6);
+        assert_eq!(load_slots(3, 12, Stage::Tight), 3);
+        assert_eq!(load_slots(1, 12, Stage::Critical), 1);
+        assert_eq!(load_slots(4, 2, Stage::Normal), 4, "never under the play value");
+        assert_eq!(load_slots(3, 4, Stage::Ease), 3);
+    }
+
+    /// 1.0.10 laptop: a shed stage wrote the play value (3) over the load's 12 and the rest of the
+    /// initial set loaded 3 at a time. Now the stage's value is the play value to return to and the
+    /// slots follow the stage, back to 12 when memory is normal again; a travel curtain's higher
+    /// value is left alone.
+    #[test]
+    fn foreign_writes_become_the_play_value_and_the_slots_come_back() {
+        // LoadWorld: play 3, load 12.
+        let mut s = (12, 3);
+        assert_eq!(hold_load_slots(&mut s, 12, 12, Stage::Normal), None);
+        // Memory eases: `apply_stage` writes 3; the load keeps half its slots.
+        assert_eq!(hold_load_slots(&mut s, 3, 12, Stage::Ease), Some(6));
+        assert_eq!(s, (6, 3));
+        // Tight: the stage's own value stands.
+        assert_eq!(hold_load_slots(&mut s, 3, 12, Stage::Tight), None);
+        assert_eq!(s, (3, 3));
+        // Critical writes 1: the play value is now 1.
+        assert_eq!(hold_load_slots(&mut s, 1, 12, Stage::Critical), None);
+        assert_eq!(s, (1, 1));
+        // Back to normal: `apply_stage` writes the tier's 3, the load gets its 12 again.
+        assert_eq!(hold_load_slots(&mut s, 3, 12, Stage::Normal), Some(12));
+        assert_eq!(s, (12, 3));
+        // A quality change mid-load (`apply_knobs` writes Ultra's 4): kept as the play value.
+        assert_eq!(hold_load_slots(&mut s, 4, 12, Stage::Normal), Some(12));
+        assert_eq!(s, (12, 4));
+        // A curtain's 48: left alone, nothing learned from it.
+        assert_eq!(hold_load_slots(&mut s, 48, 12, Stage::Normal), None);
+        assert_eq!(s, (12, 4));
     }
 }

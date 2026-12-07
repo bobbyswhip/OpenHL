@@ -130,10 +130,11 @@ pub(super) fn run(settings: super::Settings, test: Option<TestMode>, launched: I
     super::early(
         false,
         format!(
-            "startup: app built in {:.0} ms (at {:.1} s; prep {})",
+            "startup: app built in {:.0} ms (at {:.1} s; prep {}) | parts (ms): {}",
             build_t0.elapsed().as_secs_f32() * 1000.0,
             launched.elapsed().as_secs_f32(),
-            if early_prep.is_some() { "running alongside" } else { "starts after the build (OPENHL_EARLY_PREP=0)" }
+            if early_prep.is_some() { "running alongside" } else { "starts after the build (OPENHL_EARLY_PREP=0)" },
+            crate::play::build_laps()
         ),
     );
     let v3 = super::v3();

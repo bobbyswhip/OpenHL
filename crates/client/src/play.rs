@@ -348,8 +348,54 @@ fn run(args: PlayArgs) -> anyhow::Result<()> {
     }
 }
 
+/// Wall time of [`build`]'s parts (plugin builds read the install and the cache synchronously),
+/// for the startup lines: "sources 310, engine 900, ..." (parts under 5 ms left out).
+#[derive(Default)]
+struct BuildLaps {
+    at: Option<std::time::Instant>,
+    parts: Vec<(&'static str, f32)>,
+}
+
+impl BuildLaps {
+    fn start() -> Self {
+        BuildLaps { at: Some(std::time::Instant::now()), parts: Vec::new() }
+    }
+
+    fn lap(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        if let Some(at) = self.at.replace(now) {
+            self.parts.push((name, (now - at).as_secs_f32() * 1000.0));
+        }
+    }
+
+    fn line(&self) -> String {
+        let shown: Vec<String> = self.parts.iter().filter(|(_, ms)| *ms >= 5.0).map(|(n, ms)| format!("{n} {ms:.0}")).collect();
+        if shown.is_empty() { "every part under 5 ms".to_owned() } else { shown.join(", ") }
+    }
+}
+
+/// The last [`build`]'s laps ([`BuildLaps::line`]), for the launcher's `startup: app built` line.
+static BUILD_LAPS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub(crate) fn build_laps() -> String {
+    BUILD_LAPS.lock().map(|s| s.clone()).unwrap_or_default()
+}
+
 /// Adds everything `openhl play` runs to `app` (DefaultPlugins included). See [`Embed`].
 pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Result<()> {
+    let mut laps = BuildLaps::start();
+    build_timed(app, args, embed, &mut laps)?;
+    let line = laps.line();
+    if embed != Embed::FrontEnd {
+        info!("startup: play::build parts (ms): {line}");
+    }
+    if let Ok(mut s) = BUILD_LAPS.lock() {
+        *s = line;
+    }
+    Ok(())
+}
+
+fn build_timed(app: &mut App, args: PlayArgs, embed: Embed, laps: &mut BuildLaps) -> anyhow::Result<()> {
     let front = embed == Embed::FrontEnd;
     // `--mesh` (dev): the character glb through its own asset source (any dir on disk).
     let mesh_file = match &args.mesh {
@@ -396,6 +442,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
         (None, None) => args.level.clone(),
     };
     let level_dir = level_arg.as_deref().map(crate::world::inspect::resolve).transpose()?;
+    laps.lap("world dir");
     let world = match (&world_dir, front) {
         (Some(_), true) => Some(crate::world::register_sources_deferred(app)),
         (Some(w), false) => Some(crate::world::register_sources(app, std::slice::from_ref(w))),
@@ -410,6 +457,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
     mat_dirs.extend(props);
     // M4: the avatar catalog builds `--character` and every remote player's replicated look.
     let look = args.character.as_deref().map(crate::appearance::load_character_arg).transpose()?;
+    laps.lap("world sources");
     let avatar = match crate::appearance::register_sources(app) {
         Ok((plugin, dir)) => {
             // Character textures load whole (never queued behind the world's streaming).
@@ -424,7 +472,9 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
         }
     };
     AVATARS.store(avatar.is_some(), std::sync::atomic::Ordering::Relaxed);
+    laps.lap("avatar catalog");
     let materials = hlmaterial::register_sources(app, &mat_dirs);
+    laps.lap("material sources");
     // The biped always; the M3b mounts (hippogriff/graphorn/thestral) and M4b creature sets
     // when their clips are available (each is skipped on its own otherwise). Graphorn and
     // thestral were missing here (backlog item 8 live check, 2026-10-01): their `.ron` sets
@@ -453,6 +503,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
     if let Some(d) = &vo_dir {
         crate::voice::register_source(app, d);
     }
+    laps.lap("animsets + voice sources");
 
     // Windowed sessions also log to <OpenHL home>/logs (release.rs; `openhl report` sends them).
     #[cfg(not(feature = "systrace"))]
@@ -480,12 +531,15 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
                 }),
                 ..default()
             }),
-    )
-    .add_plugins((materials, anim))
-    .add_plugins(crate::render::RenderQualityPlugin(crate::render::RenderSettings::from_env().with_quality(args.quality)))
+    );
+    laps.lap("engine");
+    app.add_plugins((materials, anim));
+    laps.lap("materials + anim");
+    app.add_plugins(crate::render::RenderQualityPlugin(crate::render::RenderSettings::from_env().with_quality(args.quality)));
+    laps.lap("render data");
     // Hardware scaling (docs/design/hardware-scaling.md): the detected profile, the tier's knobs
     // and the overload governor. After the render settings it follows.
-    .add_plugins(crate::hw::HardwareScalingPlugin)
+    app.add_plugins(crate::hw::HardwareScalingPlugin)
     .add_plugins((PhysicsPlugins::default(), MovementPlugin, PlayCameraPlugin, crate::camframe::CamFramePlugin, crate::cine::CinePlugin, shared::phys_tree::PhysTreePacePlugin))
     // No whole-world transform propagation before every physics step (perf-1: 8.3 ms/frame; the
     // render-65 hall trace's `mark_dirty_trees` + propagation): only physics-posed entities whose
@@ -526,9 +580,10 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
             .before(avian3d::dynamics::rigid_body::mass_properties::MassPropertySystems::QueueRecomputation),
     )
     // M3b: the broom under flying characters and their flight attitude (offline and online).
-    .add_plugins((crate::net::broom::BroomVisualPlugin, crate::net::mount::MountVisualPlugin, crate::skin_compact::SkinCompactPlugin))
+    .add_plugins((crate::net::broom::BroomVisualPlugin, crate::net::mount::MountVisualPlugin, crate::skin_compact::SkinCompactPlugin));
+    laps.lap("hw + physics + mounts");
     // HL's own UI look (fonts, colours, frames) for the HUD and creator, read from the install.
-    .add_plugins(crate::ui_theme::UiThemePlugin)
+    app.add_plugins(crate::ui_theme::UiThemePlugin)
     .add_plugins((crate::shot::ShotPlugin, crate::winfocus::WinFocusPlugin, crate::monitor_guard::MonitorGuardPlugin))
     .insert_resource(ClearColor(Color::srgb(0.55, 0.68, 0.85)))
     .insert_resource(GlobalAmbientLight {
@@ -539,6 +594,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
     .insert_resource(PlayerMesh(mesh_file))
     .init_resource::<Run>()
     .add_systems(Startup, (spawn_lights, spawn_hud));
+    laps.lap("ui");
     if front {
         // The launcher's states gate the game's HUD and ready/exit logic (menus first).
         app.init_state::<crate::launcher::GameState>().add_systems(
@@ -557,6 +613,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
     if let Some(plugin) = avatar {
         app.add_plugins((plugin, crate::appearance::creator::CreatorPlugin { standalone: false }));
     }
+    laps.lap("avatars + creator");
     if let Some(look) = look {
         app.insert_resource(crate::appearance::LocalAppearance(look));
     }
@@ -594,6 +651,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
             }
         }
     }
+    laps.lap("world");
     // What "playable" waits for (world, placement, near tiers, textures, pipelines); the
     // launcher's loading screen reads it, standalone play gets its own loading screen.
     app.add_plugins(crate::loadscreen::ReadinessPlugin { online: online.is_some() });
@@ -620,6 +678,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
         }
     }
 
+    laps.lap("loading screen");
     if let Some(mut music) = args.music.clone() {
         // Without a streamed world the area is the level's key (e.g. courtyard).
         if world_dir.is_none() {
@@ -631,6 +690,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
         }
         app.add_plugins(crate::audio::MusicPlugin(music));
     }
+    laps.lap("music");
     if !args.no_sfx {
         app.add_plugins(crate::sfx::SfxPlugin);
     } else {
@@ -639,6 +699,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
         // parameter validation and the client exits on its first frame.
         app.add_message::<crate::sfx::SfxEvent>();
     }
+    laps.lap("sfx");
     // Eye blinks on every head with HL's lid morphs (no-op without morph heads).
     app.add_plugins(crate::eyes::plugin);
     // HL facial animation layers (OPENHL_FACE_ANIM=0 turns them off).
@@ -652,6 +713,7 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
     app.add_plugins(crate::weather::WeatherPlugin);
     // Glitch tagger (off unless OPENHL_GLITCH_TAGGER=1): tag broken models / NPCs.
     app.add_plugins(crate::glitchtag::GlitchTagPlugin);
+    laps.lap("face + cloth + weather");
     if args.autotest {
         app.insert_resource(InputSource::Scripted)
             .init_resource::<Autotest>()
@@ -681,10 +743,12 @@ pub(crate) fn build(app: &mut App, args: PlayArgs, embed: Embed) -> anyhow::Resu
                 .add_systems(Update, take_bot_shots.before(auto_exit));
         }
     }
+    laps.lap("net + voice");
     hard_exit_watch(args.exit_after);
     // Self-close before the PC is dragged down (owner 2026-10-03); frame-rate guard on automated runs.
     app.add_plugins(crate::safety::SafetyPlugin { guard_fps: automated });
     app.insert_resource(args);
+    laps.lap("safety");
     Ok(())
 }
 

@@ -6,7 +6,14 @@
 //! the main thread's call stack once per stall and logs it (WARN `stall dump:`), naming the wait
 //! the next time it happens in play.
 //!
-//! Cost: one atomic add per frame and a thread waking every 250 ms. The sample suspends the main
+//! In play (the world is up and nothing covers the view) the wait is [`PLAY_AFTER_S`]
+//! (`OPENHL_STALL_DUMP_PLAY_S`): the 1.0.10 laptop report had fifteen 0.8-2 s freezes whose
+//! `hitch:` fields explained nothing and no dump, as none reached 5 s. Those dumps are at least
+//! [`PLAY_GAP_S`] apart and at most [`MAX_PLAY_DUMPS`] a session, and each says where both threads
+//! were (`transit::watchdog`). Players have no PDB: the lines are module+offset, resolved against
+//! the release's PDB afterwards.
+//!
+//! Cost: one atomic add per frame and a thread waking every 100 ms. The sample suspends the main
 //! thread only for `GetThreadContext` and one copy of its live stack (no locks, no allocation
 //! while suspended), then unwinds the copy with the OS unwinder and symbolises it with dbghelp off
 //! the main thread (module+offset when no PDB is around, as for players). Windows x86_64 only;
@@ -19,8 +26,13 @@ use bevy::prelude::*;
 
 /// Seconds without a finished main-world frame before the stack is sampled.
 pub const DEFAULT_AFTER_S: f32 = 5.0;
-/// Dumps per session at most.
+/// The same in play.
+pub const PLAY_AFTER_S: f32 = 0.5;
+/// Seconds between two play dumps at least.
+const PLAY_GAP_S: f32 = 20.0;
+/// Dumps per session at most (long stalls / play freezes).
 const MAX_DUMPS: u32 = 8;
+const MAX_PLAY_DUMPS: u32 = 12;
 /// Frames logged at most.
 const MAX_FRAMES: usize = 64;
 
@@ -38,6 +50,25 @@ fn threshold_s() -> Option<f32> {
     }
     let s = std::env::var("OPENHL_STALL_DUMP_S").ok().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(DEFAULT_AFTER_S);
     (s > 0.0).then_some(s)
+}
+
+/// `OPENHL_STALL_DUMP_PLAY_S=<s>`: the threshold in play (default 0.5; 0 = only the long one).
+fn play_threshold_s(v: Option<&str>) -> Option<f32> {
+    let s = v.and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(PLAY_AFTER_S);
+    (s > 0.0).then_some(s)
+}
+
+/// Whether to sample now: `stalled` seconds without a frame, `in_play`, the two thresholds, and
+/// what was already dumped (this stall: `dumped_long` / `dumped_play`; the session: `dumps`,
+/// `play_dumps`; seconds since the last play dump). Returns `Some(true)` for a play dump,
+/// `Some(false)` for a long one.
+#[allow(clippy::too_many_arguments)]
+fn due(stalled: f32, in_play: bool, after_s: f32, play_s: Option<f32>, dumped_long: bool, dumped_play: bool, dumps: u32, play_dumps: u32, since_play_dump_s: f32) -> Option<bool> {
+    if !dumped_long && stalled >= after_s && dumps < MAX_DUMPS {
+        return Some(false);
+    }
+    let play_s = play_s?;
+    (in_play && !dumped_long && !dumped_play && stalled >= play_s && stalled < after_s && play_dumps < MAX_PLAY_DUMPS && since_play_dump_s >= PLAY_GAP_S).then_some(true)
 }
 
 pub struct StallDumpPlugin;
@@ -62,38 +93,50 @@ impl Plugin for StallDumpPlugin {
 }
 
 fn watch(mut target: platform::Target, after_s: f32) {
+    let play_s = play_threshold_s(std::env::var("OPENHL_STALL_DUMP_PLAY_S").ok().as_deref());
     let (mut last, mut since, mut dumped, mut dumps) = (FRAME.load(Relaxed), Instant::now(), false, 0u32);
+    let (mut dumped_play, mut play_dumps, mut last_play_dump) = (false, 0u32, None::<Instant>);
     let mut frames = [0u64; MAX_FRAMES];
     loop {
         let slept = Instant::now();
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(100));
         let f = FRAME.load(Relaxed);
         // This thread overslept by seconds: the whole process stood still (system sleep), which is
         // no main-thread stall; the wait starts afresh.
         if slept.elapsed() >= Duration::from_secs(3) {
-            (last, since, dumped) = (f, Instant::now(), false);
+            (last, since, dumped, dumped_play) = (f, Instant::now(), false, false);
             continue;
         }
         if f != last {
-            (last, since, dumped) = (f, Instant::now(), false);
+            (last, since, dumped, dumped_play) = (f, Instant::now(), false, false);
             continue;
         }
         let stalled = since.elapsed().as_secs_f32();
-        if dumped || stalled < after_s || dumps >= MAX_DUMPS {
-            continue;
-        }
-        dumped = true;
-        dumps += 1;
+        let since_play = last_play_dump.map_or(f32::INFINITY, |t| t.elapsed().as_secs_f32());
+        // Closing is no play: the world being taken down takes longer than a frame.
+        let in_play = crate::safety::in_play() && crate::shot::EXIT_SEEN.get().is_none();
+        let Some(play) = due(stalled, in_play, after_s, play_s, dumped, dumped_play, dumps, play_dumps, since_play) else { continue };
+        let which = if play {
+            dumped_play = true;
+            play_dumps += 1;
+            last_play_dump = Some(Instant::now());
+            format!("play dump {play_dumps} of at most {MAX_PLAY_DUMPS}")
+        } else {
+            dumped = true;
+            dumps += 1;
+            format!("dump {dumps} of at most {MAX_DUMPS}")
+        };
+        let threads = crate::transit::watchdog::where_threads();
         let n = target.capture(&mut frames);
         // A frame finishing during the sample means the stack may be the resumed thread's.
         let steady = FRAME.load(Relaxed) == last;
         if n == 0 {
-            warn!("stall dump: no frame for {stalled:.1} s; the main thread's stack could not be sampled");
+            warn!("stall dump: no frame for {stalled:.1} s ({threads}); the main thread's stack could not be sampled");
             continue;
         }
         let lines = platform::symbolise(&frames[..n]);
         warn!(
-            "stall dump: no main-world frame for {stalled:.1} s (dump {dumps} of at most {MAX_DUMPS}{}); main thread stack, innermost first:\n{}",
+            "stall dump: no main-world frame for {stalled:.1} s ({which}{}); {threads}; main thread stack, innermost first:\n{}",
             if steady { "" } else { "; a frame finished while sampling, the stack may be stale" },
             lines.join("\n")
         );
@@ -323,6 +366,25 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn play_freezes_are_sampled_early_and_sparingly() {
+        let inf = f32::INFINITY;
+        // In play: at 0.5 s, once per stall, 20 s apart, 12 a session.
+        assert_eq!(due(0.4, true, 5.0, Some(0.5), false, false, 0, 0, inf), None);
+        assert_eq!(due(0.6, true, 5.0, Some(0.5), false, false, 0, 0, inf), Some(true));
+        assert_eq!(due(0.9, true, 5.0, Some(0.5), false, true, 0, 1, 0.3), None);
+        assert_eq!(due(0.6, true, 5.0, Some(0.5), false, false, 0, 1, 5.0), None);
+        assert_eq!(due(0.6, true, 5.0, Some(0.5), false, false, 0, MAX_PLAY_DUMPS, inf), None);
+        // Loading: only the long one. A stall that goes on gets the long dump too.
+        assert_eq!(due(3.0, false, 5.0, Some(0.5), false, false, 0, 0, inf), None);
+        assert_eq!(due(5.1, true, 5.0, Some(0.5), false, true, 0, 1, 4.5), Some(false));
+        assert_eq!(due(6.0, true, 5.0, Some(0.5), true, true, 1, 1, 5.0), None);
+        assert_eq!(due(6.0, false, 5.0, None, false, false, MAX_DUMPS, 0, inf), None);
+        assert_eq!(play_threshold_s(None), Some(PLAY_AFTER_S));
+        assert_eq!(play_threshold_s(Some("0")), None);
+        assert_eq!(play_threshold_s(Some("1.5")), Some(1.5));
+    }
 
     /// The frame counter system initialises and runs in a World.
     #[test]
