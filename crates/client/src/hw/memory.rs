@@ -541,6 +541,9 @@ fn ledger(world: &mut World, mut next: Local<f32>, mut colliders: Local<Collider
         TRIM_RSS_FREED.load(Relaxed) as f64 / MIB,
         t0.elapsed().as_secs_f64() * 1000.0
     );
+    if let Some(lib) = world.get_resource::<crate::anim::AnimLibrary>() {
+        info!("mem ledger t={now:.0}s: {}", lib.ledger_line());
+    }
     if page_census_enabled() {
         let t1 = std::time::Instant::now();
         let c = page_census();
@@ -707,15 +710,15 @@ pub enum Stage {
     /// released to their proxies (the lever the VRAM guard already uses), texture loads halve,
     /// the allocator is trimmed at once.
     Ease = 1,
-    /// Texture loads drop to a quarter and the oldest pages of the working set are handed back
-    /// to Windows ([`shrink_working_set`]). If readings stay this short for 5 s after that, the
+    /// Texture loads stay halved with less upload time a frame, and the oldest pages of the
+    /// working set are handed back to Windows in small steps ([`shrink_working_set`]). If readings stay this short for 5 s after that, the
     /// governor steps the quality down.
     Tight = 2,
-    /// Detail tiers are released beyond 100 m; one tier and one texture load at a time; the
-    /// process's working set is handed back to Windows ([`trim_working_set`]: what the game is
-    /// not using right now leaves RAM for the page file and comes back when touched, at the
-    /// price of a stall), again every [`WS_TRIM_EVERY_S`] while that still helps
-    /// ([`hand_back_helps`]).
+    /// Detail tiers are released beyond 100 m; two tiers load at a time and texture loads drop
+    /// to a quarter; a tenth of the working set goes back to Windows every [`WS_TRIM_EVERY_S`].
+    /// (Up to 1.0.11 the whole working set was emptied here, [`trim_working_set`]: on a 16 GB
+    /// laptop that was a 2 s freeze with 160,000 page faults each time, and one load at a time
+    /// left 243 of 389 textures within 8 m short of their detail.)
     Critical = 3,
 }
 
@@ -743,8 +746,8 @@ impl Stage {
         match self {
             Stage::Normal => 1.0,
             Stage::Ease => 0.5,
-            Stage::Tight => 0.25,
-            Stage::Critical => 0.0, // one at a time (`scaled_count` never goes under 1)
+            Stage::Tight => 0.5,
+            Stage::Critical => 0.25,
         }
     }
 
@@ -1162,7 +1165,7 @@ type StageTargets<'w> = (
 /// the far-tier release and the governor read [`stage`] themselves), and lifts them when it
 /// eases. Logs one `mem shed:` line per change with what it freed at once (released tiers go
 /// over the following seconds).
-fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_on): StageTargets, mut applied: Local<Stage>, mut ws_trim: Local<f32>, mut ws_before: Local<u64>, mut in_use_logged: Local<bool>, mut tight_steps: Local<u8>) {
+fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_on): StageTargets, mut applied: Local<Stage>, mut ws_trim: Local<f32>, mut tight_steps: Local<u8>) {
     let s = stage();
     let now = time.elapsed_secs();
     // The budgets a stage scales are the quality tier's: set again when the tier changes too
@@ -1172,7 +1175,7 @@ fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_o
     {
         if let Some(mut ts) = tier_settings {
             ts.warm_tiers = if s > Stage::Normal { 0 } else { k.0.warm_tiers };
-            ts.max_loading = if s == Stage::Critical { 1 } else { k.0.max_loading };
+            ts.max_loading = if s == Stage::Critical { k.0.max_loading.min(2) } else { k.0.max_loading };
         }
         if let Some(mut t) = tex {
             let share = s.texture_share();
@@ -1184,28 +1187,16 @@ fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_o
             t.upload_ms = s.upload_ms();
         }
     }
-    if s != Stage::Tight {
+    if s < Stage::Tight {
         *tight_steps = 0;
     }
     if s == *applied {
-        if *tight_steps > 0 && now >= *ws_trim {
-            *tight_steps -= 1;
-            *ws_trim = now + 1.0;
+        // `tight`: four steps a second apart. `critical`: one more every [`WS_TRIM_EVERY_S`]
+        // for as long as it holds.
+        if (*tight_steps > 0 || s == Stage::Critical) && now >= *ws_trim {
+            *ws_trim = now + if *tight_steps > 1 { 1.0 } else { WS_TRIM_EVERY_S };
+            *tight_steps = tight_steps.saturating_sub(1);
             shrink_working_set((process_mem().unwrap_or_default().rss as f64 * WS_KEEP_STEP) as u64);
-        }
-        // (What the released tiers free goes back to the OS with the periodic trim, `trim_main`.)
-        if s == Stage::Critical && now >= *ws_trim {
-            *ws_trim = now + WS_TRIM_EVERY_S;
-            let before = process_mem().unwrap_or_default();
-            if hand_back_helps(*ws_before, before.rss) {
-                *ws_before = before.rss;
-                *in_use_logged = false;
-                let ok = trim_working_set();
-                let after = process_mem().unwrap_or_default();
-                warn!("mem shed: still critical at {now:.0} s: working set handed back again ({:.0} -> {:.0} MiB{})", before.rss as f64 / MIB, after.rss as f64 / MIB, if ok { "" } else { "; the call failed" });
-            } else if !std::mem::replace(&mut *in_use_logged, true) {
-                warn!("mem shed: still critical at {now:.0} s: the working set ({:.0} MiB) is back where it was before the last hand-back, so the game is using it; not handing it back again", before.rss as f64 / MIB);
-            }
         }
         return;
     }
@@ -1219,14 +1210,8 @@ fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_o
     collect_here(true);
     collect_workers();
     // Emptying the working set froze the game while its pages came back (0.5-0.7 s on a desktop,
-    // seconds in the 1.0.9 and 1.0.10 laptop reports): that is kept for the last stage before the
-    // exit. `tight` hands back only the oldest pages.
-    if s == Stage::Critical && s > from {
-        *ws_trim = now + WS_TRIM_EVERY_S;
-        *ws_before = before.rss;
-        *in_use_logged = false;
-        trim_working_set();
-    } else if s == Stage::Tight && s > from {
+    // 2 s in the laptop reports up to 1.0.11): only the oldest pages go, in small steps.
+    if s >= Stage::Tight && from < Stage::Tight {
         *tight_steps = WS_TIGHT_STEPS;
         *ws_trim = now;
     }
@@ -1235,8 +1220,8 @@ fn apply_stage(time: Res<Time<Real>>, (tiers, tier_settings, tex, knobs, knobs_o
         Stage::Normal => "levers lifted".to_owned(),
         _ if s < from => format!("back to the {} levers", s.label()),
         Stage::Ease => format!("{warm} warm tiers dropped and none kept, tiers beyond 150 m released, texture loads halved, allocator trimmed"),
-        Stage::Tight => format!("{warm} warm tiers dropped, texture loads at a quarter, the oldest third of the working set handed back to Windows over {WS_TIGHT_STEPS} s"),
-        Stage::Critical => format!("{warm} warm tiers dropped, tiers beyond {:.0} m released, one tier and one texture loading at a time, working set handed back to Windows", 150.0 * s.far_tier_factor()),
+        Stage::Tight => format!("{warm} warm tiers dropped, texture loads halved, the oldest third of the working set handed back to Windows over {WS_TIGHT_STEPS} s"),
+        Stage::Critical => format!("{warm} warm tiers dropped, tiers beyond {:.0} m released, two tiers loading at a time, texture loads at a quarter, a tenth of the working set handed back every {WS_TRIM_EVERY_S:.0} s", 150.0 * s.far_tier_factor()),
     };
     let line = format!(
         "{} -> {} at {now:.0} s: {what} (working set {:.0} -> {:.0} MiB, private {:.0} -> {:.0} MiB at once)",
@@ -1305,10 +1290,11 @@ fn mem_line(world: &mut World, mut next: Local<f32>, mut last_stage: Local<Stage
     let gltfs = count(world.get_resource::<Assets<bevy::gltf::Gltf>>().map(|a| a.len()));
     let mats = count(world.get_resource::<Assets<StandardMaterial>>().map(|a| a.len()));
     let clips = count(world.get_resource::<Assets<AnimationClip>>().map(|a| a.len()));
+    let anim = world.get_resource::<crate::anim::AnimLibrary>().map_or(String::new(), |l| l.ledger_line());
     let m = |b: u64| b as f64 / MIB;
     let lines = budget().map_or(String::new(), |b| format!(" (shed under {:.0} / {:.0} / {:.0}, exit under {:.0}; the game's share {:.0})", b.ease_mb, b.tight_mb, b.critical_mb, b.floor_mb, b.client_mb));
     info!(
-        "mem: stage {} | private {:.0} MiB, working set {:.0}, PC available {:.0} MB{lines}, commit left {} | heap {:.0} live in {:.0} committed ({:.0} slack) + {:.0} in large blocks | outside the heap {:.0} (video memory mappings: {} in use) | mesh copies {:.0} in {} of {} | image copies {:.0} in {} of {} | collision {:.0} in {} shapes | ECS tables {:.0} ({:.0} in rows, {} entities) | level instance data {:.0} in {tiers_live} tiers, {tiers_warm} warm | {parked} parked parts | textures loading {tex_loads}, waiting {tex_queue} | {gltfs} glTF, {mats} materials, {clips} clips | {:.1} ms",
+        "mem: stage {} | private {:.0} MiB, working set {:.0}, PC available {:.0} MB{lines}, commit left {} | heap {:.0} live in {:.0} committed ({:.0} slack) + {:.0} in large blocks | outside the heap {:.0} (video memory mappings: {} in use) | mesh copies {:.0} in {} of {} | image copies {:.0} in {} of {} | collision {:.0} in {} shapes | ECS tables {:.0} ({:.0} in rows, {} entities) | level instance data {:.0} in {tiers_live} tiers, {tiers_warm} warm | {parked} parked parts | textures loading {tex_loads}, waiting {tex_queue} | {gltfs} glTF, {mats} materials, {clips} clips | {anim} | {:.1} ms",
         stage.label(),
         m(pm.commit),
         m(pm.rss),
@@ -1617,8 +1603,8 @@ mod tests {
         assert!(Stage::Normal.upload_ms().is_infinite() && Stage::Critical.upload_ms() == 1.0);
         assert_eq!(scaled_count(16, Stage::Normal.texture_share()), 16);
         assert_eq!(scaled_count(16, Stage::Ease.texture_share()), 8);
-        assert_eq!(scaled_count(16, Stage::Tight.texture_share()), 4);
-        assert_eq!(scaled_count(16, Stage::Critical.texture_share()), 1);
+        assert_eq!(scaled_count(16, Stage::Tight.texture_share()), 8);
+        assert_eq!(scaled_count(16, Stage::Critical.texture_share()), 4);
         assert_eq!(scaled_count(1, Stage::Tight.texture_share()), 1);
         assert!(Stage::Normal < Stage::Ease && Stage::Ease < Stage::Tight && Stage::Tight < Stage::Critical);
         assert_eq!(Stage::from_u8(Stage::Tight as u8), Stage::Tight);

@@ -496,6 +496,9 @@ impl TierKnobs {
         use super::memory::RamClass;
         if class <= RamClass::Sixteen {
             self.warm_tiers = self.warm_tiers.min(RAM_16_WARM_TIERS);
+            // 12 at once took the 1.0.11 report laptop (6.4 GB free) from normal to critical
+            // 20 s into its load, and the rest of the set then loaded a tier at a time.
+            self.load_max_loading = self.load_max_loading.min(RAM_16_LOAD_SLOTS.max(self.max_loading));
         }
         if class <= RamClass::Small {
             let low = Self::for_quality(Quality::Low.min(self.quality));
@@ -512,6 +515,9 @@ impl TierKnobs {
         self
     }
 }
+
+/// 16 GB machines: tiers loading at once while the world first loads.
+pub const RAM_16_LOAD_SLOTS: usize = 6;
 
 /// Low-memory machines: tiers kept warm after unloading (Low's 2; High keeps 6).
 pub const RAM_16_WARM_TIERS: usize = 2;
@@ -666,7 +672,7 @@ mod tests {
             }
         }
         let laptop = TierKnobs::for_quality(Quality::Medium).capped_for_ram(super::super::memory::usable_ram_class(15.3 * 1024.0, 6.2 * 1024.0));
-        assert_eq!((laptop.max_loading, laptop.load_max_loading), (3, 12));
+        assert_eq!((laptop.max_loading, laptop.load_max_loading), (3, 6));
         assert_eq!(TierKnobs::for_quality(Quality::High).capped_for_ram(RamClass::Tiny).load_max_loading, 4);
     }
 

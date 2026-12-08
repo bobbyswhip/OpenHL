@@ -6,6 +6,8 @@
 //! Triggers (each must hold for [`HOLD_S`] seconds; a step is followed by a [`COOLDOWN_S`] pause):
 //! - frame-time p50 over the last 10 s above 33.4 ms (or 1.5× the frame cap / refresh period
 //!   when that is longer: a player's 30 fps cap is not an overload);
+//! - a crawl: the median over the last 10 s above 66.7 ms (under 15 fps) for twice the hold,
+//!   streaming or not ([`crawl_allowed`]);
 //! - graphics memory: the VRAM guard has the texture pool at HL's 1000 MiB floor and the process
 //!   still uses ≥ 92 % of the card;
 //! - system memory: readings that still ask for the memory budget's Tight stage
@@ -44,6 +46,10 @@ pub struct Governor {
     window: VecDeque<(f32, f32)>,
     next_eval: f32,
     slow_since: Option<f32>,
+    /// Frame times while streaming too ([`crawl_allowed`]), and since when their median has been
+    /// over [`CRAWL_MS`].
+    crawl: VecDeque<(f32, f32)>,
+    crawl_since: Option<f32>,
     vram_since: Option<f32>,
     ram_since: Option<f32>,
     /// Last tier change (ours or anyone's) and our last step.
@@ -72,6 +78,8 @@ impl Default for Governor {
             window: VecDeque::with_capacity(1024),
             next_eval: 0.0,
             slow_since: None,
+            crawl: VecDeque::with_capacity(256),
+            crawl_since: None,
             vram_since: None,
             ram_since: None,
             last_change: 0.0,
@@ -106,6 +114,25 @@ pub const SETTLE_S: f32 = 30.0;
 /// that settled for [`SETTLE_S`].
 pub fn sampling_allowed(playable: bool, covered: bool, streaming: bool, visible: bool, quiet_for_s: f32) -> bool {
     playable && !covered && !streaming && visible && quiet_for_s >= SETTLE_S
+}
+
+/// A median frame this long (ms; under 15 fps) is an overload whatever is streaming.
+pub const CRAWL_MS: f32 = 66.7;
+
+/// Whether a frame counts toward the crawl rule: as [`sampling_allowed`], but streaming does not
+/// excuse it once the first set is in. A slow machine streams the whole time it moves, so the
+/// ordinary rule never sampled there (1.0.11 laptop on battery: five minutes at 4-31 fps and no
+/// step down). The rule asks for a median over [`CRAWL_MS`] for twice the usual hold.
+pub fn crawl_allowed(playable: bool, covered: bool, first_set_in: bool, visible: bool, quiet_for_s: f32) -> bool {
+    playable && !covered && first_set_in && visible && quiet_for_s >= SETTLE_S
+}
+
+/// Since when the crawl rule has held, given the window's median (None: too few frames).
+pub fn crawl_since_next(prev: Option<f32>, median_ms: Option<f32>, limit_ms: f32, now: f32) -> Option<f32> {
+    match median_ms {
+        Some(m) if m > limit_ms.max(CRAWL_MS) => prev.or(Some(now)),
+        _ => None,
+    }
 }
 
 /// RC20 default on; `OPENHL_HW_GOVERNOR=0` opts out.
@@ -217,6 +244,8 @@ pub fn govern(
         g.slow_since = None;
         g.vram_since = None;
         g.window.clear();
+        g.crawl.clear();
+        g.crawl_since = None;
     }
     // Window visibility: minimised / occluded windows render capped frames (or none).
     if let Some(m) = occluded.as_deref() {
@@ -231,6 +260,16 @@ pub fn govern(
     let quiet = playable && !covered && g.visible;
     g.quiet_since = if quiet { g.quiet_since.or(Some(now)) } else { None };
     let active = sampling_allowed(playable, covered, streaming, g.visible, g.quiet_since.map_or(0.0, |s| now - s));
+    let first_set_in = stream.as_deref().is_none_or(|s| s.initial_ready);
+    if crawl_allowed(playable, covered, first_set_in, g.visible, g.quiet_since.map_or(0.0, |s| now - s)) && !crate::perf::suspended(time.delta_secs()) {
+        g.crawl.push_back((now, dt));
+        while g.crawl.front().is_some_and(|(t, _)| now - *t > HOLD_S) {
+            g.crawl.pop_front();
+        }
+    } else {
+        g.crawl.clear();
+        g.crawl_since = None;
+    }
     // System sleep is not a slow frame.
     if active && !crate::perf::suspended(time.delta_secs()) {
         g.window.push_back((now, dt));
@@ -292,10 +331,20 @@ pub fn govern(
         };
     }
 
-    let Some(why) = due(now, g.hold_s, g.slow_since, g.vram_since, g.ram_since) else { return };
+    // Under 15 fps the window holds fewer than `p50`'s 60 frames in 10 s: 20 are enough here.
+    let crawl_times: Vec<f32> = g.crawl.iter().map(|(_, d)| *d).collect();
+    let crawl_p50 = (crawl_times.len() >= 20).then(|| {
+        let mut v = crawl_times.clone();
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    });
+    g.crawl_since = if now - g.last_change >= 10.0 { crawl_since_next(g.crawl_since, crawl_p50, limit, now) } else { None };
+    let crawling = g.crawl_since.is_some_and(|s| now - s >= 2.0 * g.hold_s);
+    let Some(why) = due(now, g.hold_s, g.slow_since, g.vram_since, g.ram_since).or(crawling.then_some("frame time")) else { return };
     let from = render.quality;
     let to = from.lower();
     let detail = match why {
+        "frame time" if crawling && g.slow_since.is_none() => format!("p50 {:.1} ms over the last {:.0} s, streaming included (limit {:.1})", crawl_p50.unwrap_or(0.0), HOLD_S, limit.max(CRAWL_MS)),
         "frame time" => format!("p50 {:.1} ms over the last {:.0} s (limit {limit:.1})", p50(&times).unwrap_or(0.0), HOLD_S),
         "graphics memory" => format!(
             "{:.0} of {:.0} MiB in use (driver {}) with the texture pool {}",
@@ -315,6 +364,8 @@ pub fn govern(
     g.vram_since = None;
     g.ram_since = None;
     g.window.clear();
+    g.crawl.clear();
+    g.crawl_since = None;
     hw.governor_steps = g.steps;
     if !g.notified {
         g.notified = true;
@@ -403,6 +454,21 @@ mod tests {
 
     /// Memory steps: readings short for 5 s; one step per cooldown (15 s while they ask for the
     /// critical stage, else 60 s); recovery clears the stamp.
+    #[test]
+    fn a_crawl_counts_while_streaming() {
+        // Streaming does not excuse it; loading, a curtain or an unsettled window do.
+        assert!(crawl_allowed(true, false, true, true, SETTLE_S));
+        assert!(!crawl_allowed(true, false, false, true, SETTLE_S));
+        assert!(!crawl_allowed(true, true, true, true, SETTLE_S));
+        assert!(!crawl_allowed(true, false, true, true, SETTLE_S - 1.0));
+        // Over 66.7 ms (or a longer limit of the player's own), from the first such second on.
+        assert_eq!(crawl_since_next(None, Some(227.0), 33.4, 100.0), Some(100.0));
+        assert_eq!(crawl_since_next(Some(100.0), Some(140.0), 33.4, 110.0), Some(100.0));
+        assert_eq!(crawl_since_next(Some(100.0), Some(50.0), 33.4, 111.0), None);
+        assert_eq!(crawl_since_next(Some(100.0), None, 33.4, 111.0), None);
+        assert_eq!(crawl_since_next(None, Some(90.0), 100.0, 5.0), None, "a 15 fps cap is the player's choice");
+    }
+
     #[test]
     fn memory_step_down_rule() {
         let mut s = None;

@@ -658,6 +658,30 @@ impl AnimLibrary {
             .and_then(|c| c.states.get(sm.current_state()))
             .map_or("?", |s| s.name.as_str())
     }
+    /// The `mem ledger` line: clip files loaded (each once, whichever sets share it) and the
+    /// keyframe bytes they hold, with what they held before their constant tracks were collapsed.
+    pub(crate) fn ledger_line(&self) -> String {
+        let mut seen = std::collections::HashSet::new();
+        let (mut kb, mut unread) = (super::clipmem::KeyBytes::default(), 0);
+        for s in self.sets.iter().filter(|s| !s.gltfs.is_empty()) {
+            for c in &s.def.def.clips {
+                let p = clip_path(&s.source, &c.file);
+                if !seen.contains(&p) {
+                    match super::clipmem::key_bytes(&p) {
+                        Some(b) => {
+                            kb.before += b.before;
+                            kb.after += b.after;
+                        }
+                        None => unread += 1,
+                    }
+                    seen.insert(p);
+                }
+            }
+        }
+        let mib = |b: u64| b as f64 / 1_048_576.0;
+        let unread = if unread > 0 { format!(", {unread} not counted") } else { String::new() };
+        format!("animation clips {} loaded, keyframes {:.0} MiB ({:.0} MiB uncollapsed){unread}", seen.len(), mib(kb.after), mib(kb.before))
+    }
 }
 
 fn start_loads(mut lib: ResMut<AnimLibrary>, assets: Res<AssetServer>) {

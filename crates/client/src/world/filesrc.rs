@@ -27,15 +27,25 @@ pub fn enabled() -> bool {
 
 /// The asset source for `dir`: whole-file reads, or Bevy's default reader with the escape set.
 pub fn source(dir: &Path) -> AssetSourceBuilder {
+    source_mapped(dir, None)
+}
+
+/// Rewrites a file's bytes (path relative to the source) before its loader sees them.
+pub type Map = Arc<dyn Fn(&Path, Vec<u8>) -> Vec<u8> + Send + Sync>;
+
+/// [`source`] whose whole-file reads go through `map` (animation sets: `anim::clipmem`). With the
+/// escape set the files are read by Bevy's reader, unmapped.
+pub fn source_mapped(dir: &Path, map: Option<Map>) -> AssetSourceBuilder {
     if !enabled() {
         return AssetSourceBuilder::platform_default(&dir.to_string_lossy(), None);
     }
     let dir = dir.to_path_buf();
-    AssetSourceBuilder::new(move || Box::new(DirReader { dir: dir.clone() }))
+    AssetSourceBuilder::new(move || Box::new(DirReader { dir: dir.clone(), map: map.clone() }))
 }
 
 struct DirReader {
     dir: PathBuf,
+    map: Option<Map>,
 }
 
 /// Files of `dir` in one read each.
@@ -58,7 +68,11 @@ impl Stream for DirStream {
 
 impl AssetReader for DirReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<impl Reader + 'a, AssetReaderError> {
-        read_whole(&self.dir, path).map(VecReader::new)
+        let bytes = read_whole(&self.dir, path)?;
+        Ok(VecReader::new(match &self.map {
+            Some(f) => f(path, bytes),
+            None => bytes,
+        }))
     }
 
     // No `.meta` sidecars are ever written next to converted assets (as `hl://`).
@@ -103,7 +117,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("openhl-filesrc-reader-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("t.txt"), b"hello").unwrap();
-        let reader = DirReader { dir: dir.clone() };
+        let reader = DirReader { dir: dir.clone(), map: None };
         let bytes = bevy::tasks::block_on(async {
             let mut r = reader.read(Path::new("t.txt")).await.unwrap();
             let mut out = Vec::new();
@@ -111,6 +125,19 @@ mod tests {
             out
         });
         assert_eq!(bytes, b"hello");
+        // A mapped source hands the loader the mapped bytes.
+        let mapped = DirReader { dir: dir.clone(), map: Some(Arc::new(|p: &Path, mut b: Vec<u8>| {
+            assert_eq!(p, Path::new("t.txt"));
+            b.reverse();
+            b
+        })) };
+        let bytes = bevy::tasks::block_on(async {
+            let mut r = mapped.read(Path::new("t.txt")).await.unwrap();
+            let mut out = Vec::new();
+            r.read_to_end(&mut out).await.unwrap();
+            out
+        });
+        assert_eq!(bytes, b"olleh");
         assert!(bevy::tasks::block_on(reader.read_meta(Path::new("t.txt"))).is_err());
         assert!(bevy::tasks::block_on(reader.is_directory(Path::new(""))).unwrap());
         assert!(!bevy::tasks::block_on(reader.is_directory(Path::new("t.txt"))).unwrap());

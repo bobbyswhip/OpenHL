@@ -8,6 +8,20 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-08
+
+### Changed
+
+- [performance] When the frame rate stays under 15 for twenty seconds the game lowers its quality by itself, also while the world is streaming in. Before, a PC that was slow the whole time it moved was never lowered.
+- [performance] Lighting is refreshed at most every thirty seconds on a PC that is under 20 frames a second or short of memory, where it used to run nearly all the time.
+- [performance] Animations take about 250 MB less memory: bones that never move in a clip are stored once instead of once a frame.
+- [performance] A 16 GB PC loads six areas at once at the start instead of twelve, which used up its memory twenty seconds in and slowed the rest of the load to one area at a time.
+
+### Fixed
+
+- [fixes] The game never hands all of its memory back to Windows at once any more. On a 16 GB laptop that froze it for two seconds, again every twenty seconds while memory stayed short.
+- [fixes] Textures near you keep loading when memory is short. Loads were cut to one at a time, which left nearby walls and characters blurry for over a minute.
+
 ## [1.0.11] - 2026-12-07
 
 ### Changed

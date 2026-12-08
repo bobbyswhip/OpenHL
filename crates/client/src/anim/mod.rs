@@ -33,6 +33,7 @@
 // Bevy systems take their queries as parameters.
 #![allow(clippy::too_many_arguments)]
 
+mod clipmem;
 pub mod def;
 pub mod demo;
 mod health;
@@ -171,12 +172,17 @@ fn register_prepared(app: &mut App, sets: Vec<def::LoadedDef>) -> AnimStateMachi
         out.push((loaded, format!("animset{idx}")));
     }
     for (i, d) in dirs.iter().enumerate() {
-        // (rc163-mem2: whole-file reads on native, `world::filesrc`.)
+        let name = format!("animset{i}");
+        // (rc163-mem2: whole-file reads on native, `world::filesrc`; their clips' constant tracks
+        // collapsed as they are read, `clipmem`.)
         #[cfg(not(target_arch = "wasm32"))]
-        let source = crate::world::filesrc::source(d);
+        let source = {
+            let n = name.clone();
+            crate::world::filesrc::source_mapped(d, Some(std::sync::Arc::new(move |p: &std::path::Path, b: Vec<u8>| clipmem::on_read(&n, p, b))))
+        };
         #[cfg(target_arch = "wasm32")]
         let source = AssetSourceBuilder::platform_default(&d.to_string_lossy(), None);
-        app.register_asset_source(format!("animset{i}"), source);
+        app.register_asset_source(name, source);
     }
     AnimStateMachinePlugin { sets: out, on_demand: vec![] }
 }

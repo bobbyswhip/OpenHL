@@ -101,6 +101,11 @@ fn curve_moves(c: &bevy::animation::VariableCurve) -> bool {
     })
 }
 
+/// A curve with keys over a time span; a constant one (`ConstantCurve`) is defined everywhere.
+fn is_keyed(d: &Interval) -> bool {
+    d.has_finite_start() && d.has_finite_end()
+}
+
 /// Root-bone translation measured before stripping.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RootTravel {
@@ -142,6 +147,17 @@ pub fn strip_root_motion(clip: &mut AnimationClip, root_bone: &str, mode: RootMo
         return out;
     };
     let domain = curve.0.domain();
+    if !is_keyed(&domain) {
+        // A constant track (one key, or collapsed as read, `super::clipmem`): nothing travels and
+        // nothing moves to pin.
+        let Ok(v) = curve.0.sample_clamped(0.0).downcast::<Vec3>().map(|b| *b) else { return out };
+        out.found = true;
+        (out.min_y, out.max_y) = (v.y, v.y);
+        if mode == RootMotion::Lock {
+            curves.retain(|c| c.0.evaluator_id() != tid);
+        }
+        return out;
+    }
     let (start, end) = (
         if domain.has_finite_start() { domain.start() } else { 0.0 },
         if domain.has_finite_end() { domain.end() } else { 0.0 },
@@ -218,6 +234,11 @@ pub fn rebase_track(clip: &mut AnimationClip, bone: &str, to: Vec3, min_m: f32) 
     let shift = to - sample(start)?;
     if shift.length() <= min_m {
         return None;
+    }
+    if !is_keyed(&d) {
+        let v = sample(start)? + shift;
+        *curve = VariableCurve::new(AnimatableCurve::new(animated_field!(Transform::translation), ConstantCurve::new(Interval::EVERYWHERE, v)));
+        return Some(shift);
     }
     let n = (((end - start) * 60.0).ceil() as usize).max(1);
     let keys: Vec<(f32, Vec3)> = (0..=n)
@@ -369,6 +390,28 @@ mod tests {
         assert_eq!(bone_has_motion(&sway, "bristles_01"), Some(true));
         assert_eq!(bone_has_motion(&still, "broomSocket"), Some(false));
         assert_eq!(bone_has_motion(&sway, "Spine1"), None);
+    }
+
+    /// A constant track (collapsed as read, `super::super::clipmem`): the root measures no travel and
+    /// stays (a lock still drops it), a hovering trunk is still re-based, a still one is kept in place.
+    #[test]
+    fn constant_tracks_strip_and_rebase() {
+        let translation = animated_field!(Transform::translation);
+        let tid = translation.evaluator_id();
+        let constant = |v: Vec3| AnimatableCurve::new(translation.clone(), ConstantCurve::new(Interval::EVERYWHERE, v));
+        let mut clip = AnimationClip::default();
+        clip.add_curve_to_target(bone_id("Reference"), constant(Vec3::new(0.0, 0.3, 0.0)));
+        clip.add_curve_to_target(bone_id("Hips"), constant(Vec3::new(0.0, 0.0, -1.89)));
+        let t = strip_root_motion(&mut clip, "Reference", RootMotion::Strip);
+        assert!(t.found && t.displacement == Vec3::ZERO && t.min_y == 0.3 && t.max_y == 0.3);
+        assert_eq!(track_start(&clip, "Reference"), Some(Vec3::new(0.0, 0.3, 0.0)));
+        let shift = rebase_track(&mut clip, "Hips", Vec3::new(0.0, 0.0, -0.95), 0.25).expect("re-based");
+        assert!((shift.z - 0.94).abs() < 1e-4);
+        let hips = clip.curves_for_target(bone_id("Hips")).unwrap().iter().find(|c| c.0.evaluator_id() == tid).unwrap();
+        assert!(hips.0.sample_clamped(1.0).downcast_ref::<Vec3>().unwrap().distance(Vec3::new(0.0, 0.0, -0.95)) < 1e-4);
+        assert_eq!(keep_track_in_place(&mut clip, "Hips", 2, 1.0, 0.25), None);
+        strip_root_motion(&mut clip, "Reference", RootMotion::Lock);
+        assert_eq!(track_start(&clip, "Reference"), None, "locked: the track goes");
     }
 
     #[test]

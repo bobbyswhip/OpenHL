@@ -929,8 +929,8 @@ clear of the line. The main thread applies the levers (`apply_stage`) and logs `
 | stage | levers |
 |---|---|
 | ease | warm tiers dropped and none kept; detail tiers beyond 150 m release to their proxies outdoors too (the streamer's far-tier drop, as under VRAM pressure); texture loads in flight, uploads per frame and upload bytes halved, uploads capped at 4 ms a frame; allocator trimmed at once |
-| tight | texture loads at a quarter, 2 ms; if readings are still under the line 5 s later the governor steps the quality down (1.0.11: the working set is no longer emptied here, which cost one frame of 0.56-0.72 s on the dev PC and seconds on the report laptop while the pages came back; instead about a third of it, oldest pages first, goes back over 4 s in four steps, worst frame 80 ms in the same run) |
-| critical | far tiers from 100 m; one tier and one texture loading at a time, 1 ms; the working set is handed back to Windows (`SetProcessWorkingSetSize(-1, -1)`: pages in use come straight back, the rest leaves RAM for the page file), again every 20 s while that still helps (it has not climbed back to nine tenths of what it was before the last hand-back); governor steps 15 s apart |
+| tight | texture loads halved, 2 ms; if readings are still under the line 5 s later the governor steps the quality down (1.0.11: the working set is no longer emptied here, which cost one frame of 0.56-0.72 s on the dev PC and seconds on the report laptop while the pages came back; instead about a third of it, oldest pages first, goes back over 4 s in four steps, worst frame 80 ms in the same run) |
+| critical | far tiers from 100 m; two tiers loading at a time, texture loads at a quarter, 1 ms; a tenth of the working set, oldest pages first, goes back to Windows every 20 s (1.0.12: no longer emptied whole, which was a 2 s freeze with 160,000 page faults each time on the report laptop); governor steps 15 s apart |
 
 The hand-back is the lever that counts: the game touches 2.4-3.8 GB of the 6-7 GB it holds
 resident, and the rest (allocator slack, load-time data, tables that only grew) is what the
@@ -1017,8 +1017,13 @@ Tests: `hw::memory::tests` (`budget_lines_scale_with_the_machine`,
 
 ### 7.7 Left (by expected gain)
 
-1. Animation clips and rigs held by the glTF loader, ~0.5 GB from the start: constant channels
-   dropped, keys quantised, or clips loaded with the state that plays them.
+1. Animation clips and rigs held by the glTF loader, ~0.5 GB from the start. Measured since
+   (`anim::clipmem::tests::resident_sets_measured`, this PC's converted clips): the sets loaded for
+   the session (biped, npc, ghost, broom, the three mounts) are 266 clip files holding 345 MiB of
+   keyframes as Bevy keeps them, 254 MiB of it in tracks whose keys are all bit-identical (the
+   exporter writes translation, rotation and scale for every animated bone at every frame). Those
+   tracks now load as constant curves (`OPENHL_ANIM_COLLAPSE`): 91 MiB left. The rest of the
+   0.5 GB is not keyframes; the `mem ledger` now logs the clip bytes, so a heap trace can tell.
 2. Allocator slack, 0.7 GB growing to 1.4 GB: `OPENHL_MEM_LARGE_BLOCKS=16-512` (blocks of
    16-80 KiB out of the 512 KiB pages) gave 0.2-0.3 GB less working set at the first two stops
    of one run that was cut short; not measured over the route.

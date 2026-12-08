@@ -872,6 +872,16 @@ const REFRESH_BUDGET_MS: f32 = 6.0;
 const REFRESH_CHANGE: f32 = 0.03;
 const REFRESH_SETTLE_S: f32 = 1.5;
 const REFRESH_GAP_S: f32 = 3.0;
+/// The gap on a machine that is struggling (see [`refresh_gap_s`]).
+const REFRESH_GAP_SLOW_S: f32 = 30.0;
+
+/// Seconds between the end of one refresh and the start of the next. Under 20 fps (smoothed
+/// frame over 50 ms) or with memory short (`tight` and beyond) a refresh takes 13-43 s and the
+/// next one was due as soon as it ended, so the bake ran all the time on the machines least able
+/// to pay for it (1.0.11 laptop report: six refreshes in five minutes at 4-31 fps).
+pub fn refresh_gap_s(smoothed_frame_ms: f32, stage: crate::hw::memory::Stage) -> f32 {
+    if smoothed_frame_ms > 50.0 || stage >= crate::hw::memory::Stage::Tight { REFRESH_GAP_SLOW_S } else { REFRESH_GAP_S }
+}
 
 impl GiState {
     /// Whether a bake or local refresh is running (screenshot scripts wait for it).
@@ -896,7 +906,10 @@ fn refresh_step(
     transit: Option<Res<crate::transit::TransitView>>,
     gl: Option<Res<super::ppv::areafog::GlVolumes>>,
     ws: Option<Res<crate::world::stream::WorldStream>>,
+    mut frame_ms: Local<f32>,
 ) {
+    let dt = time.delta_secs().min(1.0);
+    *frame_ms += (dt * 1000.0 - *frame_ms) * dt.min(1.0);
     // No Overland GI refresh against a separate world's colliders (its volumes are hidden there).
     if !overland_volumes_visible(world.as_deref(), dungeon_gi()) {
         return;
@@ -935,7 +948,7 @@ fn refresh_step(
                 c.distance(cam) > REFRESH_MOVE_M || (changed && settled)
             }
         };
-        if !due || (gi.refresh.last.is_some() && now - gi.refresh.done_at < REFRESH_GAP_S) {
+        if !due || (gi.refresh.last.is_some() && now - gi.refresh.done_at < refresh_gap_s(*frame_ms, crate::hw::memory::stage())) {
             return;
         }
         gi.refresh.last = Some((cam, n));
@@ -1469,6 +1482,11 @@ mod tests {
 
     #[test]
     fn slow_frames_get_a_quarter_of_the_refresh_budget() {
+        use crate::hw::memory::Stage;
+        assert_eq!(refresh_gap_s(16.0, Stage::Normal), REFRESH_GAP_S);
+        assert_eq!(refresh_gap_s(16.0, Stage::Ease), REFRESH_GAP_S);
+        assert_eq!(refresh_gap_s(60.0, Stage::Normal), REFRESH_GAP_SLOW_S);
+        assert_eq!(refresh_gap_s(16.0, Stage::Tight), REFRESH_GAP_SLOW_S);
         assert_eq!(refresh_budget_for(4.0, 16.0), 4.0);
         assert_eq!(refresh_budget_for(4.0, 50.0), 1.0);
         assert_eq!(refresh_budget_for(6.0, 50.0), 1.5);
