@@ -65,8 +65,10 @@ OpenHL has no telemetry and no analytics.
 
 - The launcher fetches the public server list.
 - `OpenHL-Setup.exe` downloads releases from this repository.
-- When you join a server, your account name, password, character, chat and push-to-talk voice go
-  to that server and nowhere else. Whoever hosts the server can see them.
+- You sign in on [openhl.app](https://openhl.app). The OpenHL service keeps your username and
+  how you signed in; game servers get a one-time join ticket, never a sign-in.
+- When you join a server, your account name, character, chat and push-to-talk voice go to that
+  server and nowhere else. Whoever hosts the server can see them.
 - Bug reports are a text file you choose to send.
 
 Full policy: [docs/legal/PRIVACY.md](docs/legal/PRIVACY.md).

@@ -148,23 +148,21 @@ Add `--attach-log` to include the end of the newest log and your hardware summar
 ## Your OpenHL account
 
 One OpenHL account signs you in to the official realms and to every community server that uses
-OpenHL accounts. Create it in the launcher with a username and password (an email address is
-optional). Save the recovery code it shows once: it resets a forgotten password. With an email
-address added and confirmed (Settings > Account), **Forgot password** can also send a code.
-Settings > Account also changes the password, signs out and deletes the account.
+OpenHL accounts. **Sign in** in the launcher opens openhl.app in your browser: sign in there
+with email, Google, X or a wallet, and pick a username the first time. To have an account
+deleted, email openhl@agentmail.to.
 
-Game servers never see your password. To join, the launcher asks OpenHL for a one-time join
+Game servers never see your sign-in. To join, the launcher asks OpenHL for a one-time join
 ticket that works only on that server, only from your connection, for one minute. If a VPN or
 proxy makes your connection to OpenHL look different from your connection to the server, the
-join is refused: turn it off and try again. If you had an account on a server before it moved to
-OpenHL accounts, the launcher asks once for that account's old password to keep its characters.
+join is refused: turn it off and try again.
 If your account is banned, the launcher shows the reason; appeal by email to openhl@agentmail.to.
 
 ## Playing on a server
 
 Open the server list, add the server's address, and join. The first time you sign in to a server,
 OpenHL remembers that server's certificate and warns you if it ever changes. If a host reset
-their server, its certificate changes and OpenHL sends it nothing (no join ticket, no password). Check with the
+their server, its certificate changes and OpenHL sends it nothing (no join ticket). Check with the
 host that the reset was intended. The server list then shows "Certificate changed" for it: select
 it and press **Forget certificate** (the sign-in screen offers the same button). A confirmation
 shows the new certificate's fingerprint, which the host's server prints when it starts; after you

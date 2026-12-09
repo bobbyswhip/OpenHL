@@ -1,5 +1,5 @@
-// The account pages (docs/design/login.md): sign in with email, Google, X or a wallet; carry an
-// older password account over; approve a sign-in for the game; sign what the game asks for.
+// The account pages (docs/design/login.md): sign in with email, Google, X or a wallet;
+// approve a sign-in for the game; sign what the game asks for.
 // The embedded wallet's code (cdp.js) loads only when it is used.
 import { createApi, hashId, launcherLink, prove, short, validUsername } from './login-flow.js';
 import * as injected from './wallet.js';
@@ -31,7 +31,7 @@ async function embedded() {
 
 let session = { signed_in: false };
 let signer = null; // { address, sign(message) }: the wallet used on this page
-let signup = null, emailFlow = null, adding = false, byCode = false;
+let signup = null, emailFlow = null, adding = false;
 let target = hashId(location.hash);
 
 function show(view, title) {
@@ -64,10 +64,7 @@ async function route() {
   const link = $('acct-link');
   if (link && session.signed_in) link.textContent = session.username;
   if (!session.signed_in) return show('out', 'Sign in');
-  if (!session.wallets.length || adding) {
-    $('legacy-open').hidden = true;
-    return show('out', adding ? 'Add a wallet' : `Add a wallet to ${session.username}`);
-  }
+  if (!session.wallets.length || adding) return show('out', adding ? 'Add a wallet' : `Add a wallet to ${session.username}`);
   if (mode === 'device') return device();
   if (mode === 'approve') return approval();
   $('acct-wallets').replaceChildren(...session.wallets.map((w) => {
@@ -208,32 +205,6 @@ $('name-form').addEventListener('submit', (e) => {
     await route();
   });
 });
-
-$('legacy-open').addEventListener('click', () => show('legacy', 'Password account'));
-
-$('legacy-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  run(async () => {
-    const username = $('l-user').value.trim(), secret = $('l-secret').value;
-    session = await api.post('/v1/login/legacy', byCode ? { username, code: secret.trim() } : { username, password: secret });
-    await route();
-  });
-});
-
-$('l-mail').addEventListener('click', () => run(async () => {
-  const username = $('l-user').value.trim();
-  if (!validUsername(username)) throw new Error('Enter your username first.');
-  await api.post('/v1/login/legacy/code', { username });
-  byCode = true;
-  const f = $('l-secret');
-  f.type = 'text';
-  f.value = '';
-  f.placeholder = 'Code from your email';
-  f.setAttribute('aria-label', 'Code from your email');
-  f.autocomplete = 'one-time-code';
-  $('l-mail').hidden = true;
-  f.focus();
-}));
 
 $('add-wallet').addEventListener('click', () => { adding = true; route(); });
 

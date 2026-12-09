@@ -258,7 +258,9 @@ http.createServer((req, res) => {
     stat = fs.statSync(file, { throwIfNoEntry: false });
   }
   if (!stat?.isFile()) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found\n');
+    const nf = path.join(SITE, 'out/404.html');
+    if (fs.existsSync(nf)) res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' }).end(fs.readFileSync(nf));
+    else res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found\n');
     log(req, 404);
     return;
   }

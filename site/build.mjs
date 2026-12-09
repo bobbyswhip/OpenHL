@@ -607,14 +607,9 @@ ${prompts(2)}<dialog id="report" aria-labelledby="report-h">
 <form id="email-form" class="acct-row" novalidate><input type="email" id="email" placeholder="Email" aria-label="Email" autocomplete="email" required maxlength="254"><button type="submit" class="act">Continue</button></form>
 <div class="acct-row"><button type="button" class="act quiet" id="google">Google</button><button type="button" class="act quiet" id="x">X</button><button type="button" class="act quiet" id="wallet">Wallet</button></div>
 <div class="acct-row" id="wallets" hidden></div>
-<button type="button" class="quiet-link" id="legacy-open">Password account</button>
 </div>
 <form data-view="code" id="code-form" class="acct-row" novalidate hidden><input id="code" placeholder="Code" aria-label="Code from your email" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required><button type="submit" class="act">Verify</button></form>
 <form data-view="name" id="name-form" class="acct-row" novalidate hidden><input id="username" placeholder="Username" aria-label="Username" autocomplete="username" spellcheck="false" maxlength="16" required><button type="submit" class="act">Create account</button></form>
-<form data-view="legacy" id="legacy-form" novalidate hidden>
-<div class="acct-row"><input id="l-user" placeholder="Username" aria-label="Username" autocomplete="username" spellcheck="false" maxlength="16" required><input id="l-secret" type="password" placeholder="Password" aria-label="Password" autocomplete="current-password" maxlength="128" required><button type="submit" class="act">Continue</button></div>
-<button type="button" class="quiet-link" id="l-mail">Email me a code</button>
-</form>
 <div data-view="in" hidden>
 <ul class="acct-wallets" id="acct-wallets"></ul>
 <div class="acct-row"><button type="button" class="act quiet" id="add-wallet">Add a wallet</button><button type="button" class="act quiet" id="signout">Sign out</button></div>
@@ -772,6 +767,9 @@ ${prompts(2)}<dialog id="report" aria-labelledby="report-h">
     });
   }
   for (const [rel, text] of Object.entries(files)) write(rel, text);
+  // The host serves 404.html for any unknown path, at any depth: its links start at the root.
+  write('404.html', page({ title: 'OpenHL: page not found', depth: 0, current: null, main: '<main id="main" class="page">\n<div class="doc">\n<h1>Page not found</h1>\n<p><a class="act" href="./">Home</a></p>\n</div>\n</main>' })
+    .replace(/\b(href|src)="(?!https?:|\/|#|mailto:|data:)(\.\/)?/g, '$1="/'));
   copyDir(SRC, OUT, ['mock', ...(login ? [] : LOGIN_SCRIPTS)]); // src/mock/ holds serve.mjs's test fixtures, not site files
   for (const [rel, text] of stamped) write(rel, text); // with stamped imports and url()s
   if (fs.existsSync(path.join(REPO, IMAGE_DIR))) { fs.mkdirSync(path.join(OUT, 'changes/img'), { recursive: true }); copyDir(path.join(REPO, IMAGE_DIR), path.join(OUT, 'changes/img')); }
