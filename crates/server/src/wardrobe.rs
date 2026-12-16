@@ -152,6 +152,9 @@ pub fn gate_look(old: &Appearance, new: &mut Appearance, at: Option<Vec3>, venue
     // Server-owned: bought at Spintwitches or used from the bag (`use_item`, `on_bought`).
     new.broom = old.broom;
     new.broom_tier = old.broom_tier;
+    // Server-owned: the family comes from the name, Flying points from the attribute sheet.
+    new.family = old.family;
+    new.flying = old.flying;
     if dev {
         return None;
     }

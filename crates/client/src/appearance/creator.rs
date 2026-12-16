@@ -214,6 +214,14 @@ pub struct CreatorState {
     /// Gear tab: the slot being edited.
     pub gear_slot: usize,
     pub name: String,
+    /// Finalize: the first name being typed and the family picked (`shared::bloodline`); together they are `name`.
+    pub first: String,
+    pub family: u8,
+    /// The character being edited already has a family: it keeps it.
+    pub family_locked: bool,
+    /// The name the edited character has on the account (`None`: a new character). A different `name` on
+    /// Save is a rename.
+    pub origin: Option<String>,
     /// Finalize: which saved character "Load" would pick.
     pub load_pick: usize,
     pub status: String,
@@ -292,6 +300,46 @@ pub fn open_at(st: &mut CreatorState, venue: Venue) {
     };
 }
 
+impl CreatorState {
+    /// Opens on `name`: the first name and family Finalize edits. `existing`: a character the account has
+    /// (it keeps its family, and a new name on Save renames it).
+    pub fn set_name(&mut self, name: &str, existing: bool) {
+        let split = shared::bloodline::split(name);
+        // A name from before families is kept as the first name, unless it is the placeholder older builds gave.
+        let placeholder = name.eq_ignore_ascii_case("player") || name.to_ascii_lowercase().starts_with("character");
+        self.first = split.map(|(first, _)| first.to_owned()).or_else(|| shared::bloodline::first_name(name).ok().filter(|_| existing && !placeholder)).unwrap_or_default();
+        self.family = split.map_or(0, |(_, f)| f.id);
+        self.family_locked = existing && self.family != 0;
+        self.origin = existing.then(|| name.to_owned());
+        self.name = name.to_owned();
+    }
+
+    /// `name` follows what Finalize shows.
+    fn sync_name(&mut self) {
+        let family = shared::bloodline::family(self.family).map_or("", |f| f.name);
+        self.name = format!("{} {family}", self.first).trim().to_owned();
+        self.dirty = true;
+        self.unsaved = true;
+    }
+
+    fn pick_family(&mut self, id: u8, a: &mut Appearance) {
+        if self.family_locked {
+            self.status = "A character keeps its family.".into();
+            return;
+        }
+        let Some(f) = shared::bloodline::family(id) else { return };
+        self.family = id;
+        a.family = id;
+        self.status = format!("{}: {}", f.name, f.summary());
+        self.sync_name();
+    }
+}
+
+/// The Finalize tab (where the name and family are).
+pub fn finalize_tab() -> usize {
+    TABS.len() - 1
+}
+
 impl Plugin for CreatorPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(CreatorState {
@@ -301,6 +349,10 @@ impl Plugin for CreatorPlugin {
             row: 0,
             gear_slot: GearSlot::Outfit as usize,
             name: "player".into(),
+            first: String::new(),
+            family: 0,
+            family_locked: false,
+            origin: None,
             load_pick: 0,
             status: String::new(),
             rng: 0x9e37_79b9_7f4a_7c15,
@@ -450,7 +502,7 @@ enum Field {
     Dye(usize),
     House,
     Pronoun,
-    Heritage,
+    Family,
     Glasses,
     Name,
     Load,
@@ -496,7 +548,7 @@ fn fields(tab: usize) -> Vec<(&'static str, Field)> {
         WAND_TAB => WAND_AXES.iter().enumerate().map(|(i, l)| (*l, Field::Wand(i as u8))).collect(),
         n if n == HOUSE_TAB => vec![("House", Field::House)],
         _ => {
-            let mut v = vec![("Name", Field::Name), ("Pronouns", Field::Pronoun), ("Heritage", Field::Heritage)];
+            let mut v = vec![("First name", Field::Name), ("Family", Field::Family), ("Pronouns", Field::Pronoun)];
             if dev_ui() {
                 v.push(("Load saved", Field::Load));
             }
@@ -602,7 +654,12 @@ fn apply_step(f: Field, d: i32, a: &mut Appearance, c: &Catalog, st: &mut Creato
         Field::Pronoun => {
             a.pronoun = [Pronoun::HeHim, Pronoun::SheHer, Pronoun::TheyThem][wrap(a.pronoun as i32 + d, 3) as usize];
         }
-        Field::Heritage => a.heritage = step_id(a.heritage as u16, c.heritage.len(), d, true) as u8,
+        Field::Family => {
+            let fams = shared::bloodline::by_name();
+            let pos = fams.iter().position(|f| f.id == st.family).map_or(-1, |p| p as i32);
+            let next = if pos < 0 { if d > 0 { 0 } else { fams.len() as i32 - 1 } } else { wrap(pos + d, fams.len() as i32) };
+            st.pick_family(fams[next as usize].id, a);
+        }
         Field::Glasses => {
             let ids: Vec<u16> = c.glasses.iter().map(|ga| c.gear_index(GearSlot::Face, ga)).filter(|&i| i > 0).collect();
             let cur = a.gear(GearSlot::Face);
@@ -813,19 +870,19 @@ fn value_text(f: Field, a: &Appearance, c: &Catalog, st: &CreatorState) -> Strin
             Pronoun::SheHer => "she/her".into(),
             Pronoun::TheyThem => "they/them".into(),
         },
-        Field::Heritage => c.heritage.get((a.heritage as usize).wrapping_sub(1)).cloned().unwrap_or_else(|| "unset".into()),
+        Field::Family => shared::bloodline::family(st.family).map_or_else(|| "choose".into(), |f| f.name.to_owned()),
         Field::Glasses => {
             let ids: Vec<u16> = c.glasses.iter().map(|ga| c.gear_index(GearSlot::Face, ga)).filter(|&i| i > 0).collect();
             gear_label(c, GearSlot::Face, a.gear(GearSlot::Face), &ids, "none")
         }
         Field::Name => {
-            let base = format!("{}_", st.name);
+            let base = format!("{}_", st.first);
             // Live feedback against the server's own name rule, matching Save's check — but
             // not before they've typed anything (every name starts out empty/too short).
-            if st.name.is_empty() {
+            if st.first.is_empty() {
                 base
             } else {
-                match shared::account::valid_character_name(&st.name) {
+                match shared::bloodline::first_name(&st.first) {
                     Ok(_) => base,
                     Err(e) => format!("{base}  ({e})"),
                 }
@@ -1169,7 +1226,9 @@ fn keyboard(
     let rows = fields(st.tab);
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let digits = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8, KeyCode::Digit9];
-    let naming = matches!(rows.get(st.row), Some((_, Field::Name)));
+    // Typing goes to the first name, or (on Family) jumps to the next family with that initial.
+    let choosing = matches!(rows.get(st.row), Some((_, Field::Family)));
+    let naming = choosing || matches!(rows.get(st.row), Some((_, Field::Name)));
     let mut act: Option<UiAction> = None;
     if keys.just_pressed(KeyCode::Tab) {
         let d = if keys.pressed(KeyCode::ShiftLeft) { -1 } else { 1 };
@@ -1188,23 +1247,39 @@ fn keyboard(
         act = Some(UiAction::Save);
     } else if keys.just_pressed(KeyCode::Escape) {
         act = Some(UiAction::Back);
+    } else if choosing {
+        for k in &typed {
+            match k {
+                bevy::input::keyboard::Key::Character(s) => {
+                    if let Some(ch) = s.chars().next().filter(|c| c.is_alphabetic()) {
+                        let fams = shared::bloodline::by_name();
+                        let from = fams.iter().position(|f| f.id == st.family).map_or(0, |p| p + 1);
+                        let hit = (0..fams.len()).map(|i| fams[(from + i) % fams.len()]).find(|f| f.name.chars().next().is_some_and(|c| c.eq_ignore_ascii_case(&ch)));
+                        if let Some(f) = hit {
+                            st.pick_family(f.id, &mut a);
+                        }
+                    }
+                }
+                bevy::input::keyboard::Key::Enter => act = Some(UiAction::Save),
+                _ => {}
+            }
+        }
     } else if naming {
         for k in &typed {
             match k {
                 bevy::input::keyboard::Key::Character(s) => {
-                    // The server's own charset (`shared::account::valid_character_name`): letters,
-                    // digits, space, `'`, `-`, `_` — no double spaces, 24 chars max (its upper
-                    // bound; the lower bound of 2 is only checked on Save, not while typing).
-                    for ch in s.chars().filter(|ch| ch.is_alphanumeric() || matches!(ch, ' ' | '\'' | '-' | '_')) {
-                        if st.name.chars().count() < 24 && !(ch == ' ' && st.name.ends_with(' ')) {
-                            st.name.push(ch);
+                    // `shared::bloodline::first_name`'s letters, 12 at most (its lower bound of 2 is
+                    // only checked on Save, not while typing).
+                    for ch in s.chars().filter(|ch| ch.is_alphabetic() || matches!(ch, '\'' | '-')) {
+                        if st.first.chars().count() < 12 {
+                            st.first.push(ch);
                         }
                     }
-                    st.dirty = true;
+                    st.sync_name();
                 }
                 bevy::input::keyboard::Key::Backspace => {
-                    st.name.pop();
-                    st.dirty = true;
+                    st.first.pop();
+                    st.sync_name();
                 }
                 bevy::input::keyboard::Key::Enter => act = Some(UiAction::Save),
                 _ => {}
@@ -1342,10 +1417,16 @@ fn run(act: UiAction, st: &mut CreatorState, a: &mut Appearance, c: &Catalog) ->
         UiAction::Save => {
             // The server's own name rule (`shared::account::valid_character_name`), checked
             // up front so a bad name never round-trips to the M8 upload before failing.
-            if let Err(e) = shared::account::valid_character_name(&st.name) {
-                st.status = e;
-                return false;
+            // The developer tool (`openhl create --name x`) keeps a name given on its command line.
+            let named = if st.standalone && st.first.is_empty() && st.family == 0 { shared::account::valid_character_name(&st.name) } else { shared::bloodline::full_name(&st.first, st.family) };
+            match named {
+                Ok(n) => st.name = n,
+                Err(e) => {
+                    st.status = e;
+                    return false;
+                }
             }
+            a.family = st.family;
             let want_exit = match super::save_character(&st.name, a) {
                 Ok(p) => {
                     st.unsaved = false;
@@ -1770,7 +1851,8 @@ fn setup_scene(
         look = random_look(c, look.gender, &mut s);
     }
     thumbs.paused = args.gallery.is_some();
-    st.name = args.name.clone().or_else(|| args.load.clone()).unwrap_or_else(|| "player".into());
+    let name = args.name.clone().or_else(|| args.load.clone()).unwrap_or_else(|| "player".into());
+    st.set_name(&name, false);
     st.tab = args.tab;
     commands.spawn((Name::new("CreatorPreview"), Preview, look, AvatarVisual::default(), Locomotion::IDLE, Transform::IDENTITY, Visibility::default()));
 
@@ -2132,6 +2214,10 @@ mod tests {
             row: 0,
             gear_slot: 0,
             name: "x".into(),
+            first: String::new(),
+            family: 0,
+            family_locked: false,
+            origin: None,
             load_pick: 0,
             status: String::new(),
             rng: 1,

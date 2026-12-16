@@ -219,9 +219,31 @@ pub fn reserved(name: &str, account: Option<&str>) -> Option<&'static str> {
     None
 }
 
+/// docs/design/bloodlines.md: a character is "<first name> <family>", and never one of the stories' own
+/// characters. `Err`: what to tell the player.
+pub fn family_name(name: &str) -> Result<&'static shared::bloodline::Family, String> {
+    let Some((first, family)) = shared::bloodline::split(name) else {
+        return Err("Choose a first name and a family for this character.".into());
+    };
+    // Look-alike letters read as the letters they stand for ("Hаrry" with a Cyrillic а).
+    let plain: String = first.chars().map(look_alike).filter(|c| c.is_alphabetic()).collect();
+    if shared::bloodline::canon(first, family) || shared::bloodline::canon_folded(&plain, family) {
+        return Err(format!("{first} {} is already someone's story. Choose another first name.", family.name));
+    }
+    Ok(family)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn family_names() {
+        assert_eq!(family_name("Mira Potter").map(|f| f.name), Ok("Potter"));
+        assert!(family_name("Player").is_err() && family_name("Mira Nobody").is_err());
+        assert!(family_name("Hаrry Potter").is_err(), "a Cyrillic look-alike");
+        assert!(family_name("Harriet Potter").is_ok());
+    }
 
     #[test]
     fn reserved_names() {

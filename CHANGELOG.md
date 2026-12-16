@@ -8,6 +8,18 @@ topic tags) is described in `site/README.md`.
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-16
+
+### Added
+
+- [school] Every character now belongs to a wizarding family. You choose a first name and one of about 200 families; the family is your surname, so people in the world read as "Mira Fawley", not as a username. Two characters can share a first name, but not the same first name and family, and the names of the stories' own characters can't be taken.
+- [school] Each family starts you with ten attribute points, spread in its own way over Dark Arts, Defence, Charms, Transfiguration, Potions, Herbology, Magical Creatures, Flying and Scholarship. You earn more as you level and put them where you like, from the Field Guide. A point is worth half a percent in its field and an attribute stops at 10 %, so a build is a lean, never a wall.
+
+### Changed
+
+- [school] A character made before families chooses one the next time you play it. Its progress stays.
+- [fixes] A new account goes straight to character creation, starting from the look you made on this PC if there is one. The old one-time import is gone.
+
 ## [1.0.12] - 2026-12-08
 
 ### Changed

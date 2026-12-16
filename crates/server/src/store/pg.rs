@@ -30,6 +30,8 @@ pub const MIGRATIONS: &[&str] = &[
     super::openhl::MIGRATION,
     // 23: the rewards address a join ticket carries (`store::openhl`; the same DDL on both backends).
     super::openhl::MIGRATION_WALLET,
+    // 24: attribute points spent (`store::school`; the same DDL on both backends).
+    super::school::MIGRATION_ATTRS,
 ];
 
 impl SqlRepo {

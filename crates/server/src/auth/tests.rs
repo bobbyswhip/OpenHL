@@ -126,8 +126,8 @@ fn health_and_tokens_wait_for_the_netcode_server() {
     }
     // Signing in works (no token for the game); connect waits.
     let t = sign_in(&c, &s, &fp, "acct_1", "Ada_99");
-    c.save_character(&t.session, &CharacterEntry { name: "Ada".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
-    let req = ConnectRequest { character: "Ada".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID, pack: None };
+    c.save_character(&t.session, &CharacterEntry { name: "Ada Fawley".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
+    let req = ConnectRequest { character: "Ada Fawley".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID, pack: None };
     assert!(matches!(c.connect_token(&t.session, &req), Err(AccountError::Http { status: 503, .. })));
     assert_eq!(issued.0.lock().map(|m| m.len()).unwrap_or(0), 0, "no connect token issued");
     // Listening: everything answers as before.
@@ -160,7 +160,7 @@ fn sign_ins_wait_out_a_database_outage() {
     assert_eq!((v["ok"].as_bool(), v["retry"].as_bool(), v["error"].as_str()), (Some(false), Some(true), Some(RECORDS_UNREACHABLE)));
     let ticket = |jti: &str| s.sign(&ticket_for(&s, &fp, "acct_1", "Ada_99", jti));
     assert!(matches!(c.session_ticket(&ticket("down")), Err(AccountError::Http { status: 503, .. })));
-    let req = ConnectRequest { character: "Ada".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID, pack: None };
+    let req = ConnectRequest { character: "Ada Fawley".into(), server: addr.to_string(), protocol: shared::net::PROTOCOL_ID, pack: None };
     assert!(matches!(c.connect_token(&t.session, &req), Err(AccountError::Http { status: 503, .. })));
     net.up();
     store.call_blocking(|_| ()).unwrap();
@@ -187,33 +187,43 @@ fn https_end_to_end() {
     assert!(c.characters(&t.session).unwrap().characters.is_empty());
     let look = shared::appearance::Appearance::default();
     let imp = c
-        .import(&t.session, &ImportRequest { characters: vec![CharacterEntry { name: "Ada".into(), appearance: look.clone() }, CharacterEntry { name: "x".into(), appearance: look.clone() }] })
+        .import(&t.session, &ImportRequest { characters: vec![CharacterEntry { name: "Ada Fawley".into(), appearance: look.clone() }, CharacterEntry { name: "x".into(), appearance: look.clone() }] })
         .unwrap();
-    assert_eq!(imp.imported, vec!["Ada".to_owned()]);
+    assert_eq!(imp.imported, vec!["Ada Fawley".to_owned()]);
     assert_eq!(imp.skipped.len(), 1);
     assert!(matches!(c.import(&t.session, &ImportRequest::default()), Err(AccountError::Http { status: 409, .. })), "import is one-time");
     let list = c.characters(&t.session).unwrap();
     assert!(list.imported);
-    assert_eq!(list.characters[0].name, "Ada");
-    c.save_character(&t.session, &CharacterEntry { name: "Second".into(), appearance: look.clone() }).unwrap();
+    assert_eq!(list.characters[0].name, "Ada Fawley");
+    c.save_character(&t.session, &CharacterEntry { name: "Second Fawley".into(), appearance: look.clone() }).unwrap();
     // Two free slots (+ membership later): a third character is refused until one is deleted.
     let slots = c.characters(&t.session).unwrap();
     assert_eq!((slots.slots, slots.membership_slots), (2, 0));
-    assert!(matches!(c.save_character(&t.session, &CharacterEntry { name: "Third".into(), appearance: look.clone() }), Err(AccountError::Http { status: 409, .. })));
-    c.delete_character(&t.session, "Second").unwrap();
-    assert!(matches!(c.delete_character(&t.session, "Second"), Err(AccountError::Http { status: 404, .. })));
-    c.save_character(&t.session, &CharacterEntry { name: "Second".into(), appearance: look.clone() }).unwrap();
+    assert!(matches!(c.save_character(&t.session, &CharacterEntry { name: "Third Fawley".into(), appearance: look.clone() }), Err(AccountError::Http { status: 409, .. })));
+    c.delete_character(&t.session, "Second Fawley").unwrap();
+    assert!(matches!(c.delete_character(&t.session, "Second Fawley"), Err(AccountError::Http { status: 404, .. })));
+    c.save_character(&t.session, &CharacterEntry { name: "Second Fawley".into(), appearance: look.clone() }).unwrap();
     let health = c.health().unwrap();
     assert_eq!(health.capacity, 100);
     // Another account can't use our character names, nor connect as our character.
     let tb = sign_in(&c, &s, &fp, "acct_b", "bob");
-    assert!(matches!(c.save_character(&tb.session, &CharacterEntry { name: "ada".into(), appearance: look.clone() }), Err(AccountError::Http { status: 409, .. })));
+    assert!(matches!(c.save_character(&tb.session, &CharacterEntry { name: "Ada Fawley".into(), appearance: look.clone() }), Err(AccountError::Http { status: 409, .. })));
+    // Families (docs/design/bloodlines.md): no plain names, none of the stories' own characters; a rename keeps the family.
+    for refused in ["Bob", "Bob Nobody", "Harry Potter", "bob Fawley"] {
+        assert!(matches!(c.save_character(&tb.session, &CharacterEntry { name: refused.into(), appearance: look.clone() }), Err(AccountError::Http { status: 409, .. })), "{refused}");
+    }
+    c.save_character(&tb.session, &CharacterEntry { name: "Ada Potter".into(), appearance: look.clone() }).unwrap();
+    assert_eq!(c.characters(&tb.session).unwrap().characters[0].appearance.family, shared::bloodline::family_of("Ada Potter"));
+    assert!(matches!(c.rename_character(&tb.session, &shared::account::RenameCharacter { name: "Ada Potter".into(), new_name: "Ada Wood".into() }), Err(AccountError::Http { status: 409, .. })));
+    assert!(matches!(c.rename_character(&tb.session, &shared::account::RenameCharacter { name: "Ada Potter".into(), new_name: "Ada Fawley".into() }), Err(AccountError::Http { status: 409, .. })));
+    c.rename_character(&tb.session, &shared::account::RenameCharacter { name: "Ada Potter".into(), new_name: "Mira Potter".into() }).unwrap();
+    c.delete_character(&tb.session, "Mira Potter").unwrap();
     assert!(matches!(
-        c.connect_token(&tb.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }),
+        c.connect_token(&tb.session, &ConnectRequest { character: "Ada Fawley".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }),
         Err(AccountError::Http { status: 404, .. })
     ));
     // Connect token: a real netcode token, bound to (account, character) and the session's address, single use.
-    let bytes = c.connect_token(&t.session, &ConnectRequest { character: "ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
+    let bytes = c.connect_token(&t.session, &ConnectRequest { character: "ada fawley".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
     assert_eq!(bytes.len(), 2048);
     assert!(lightyear::netcode::ConnectToken::try_from_bytes(&bytes).is_ok());
     let held = issued.0.lock().unwrap().values().map(|v| v.binding).collect::<Vec<_>>();
@@ -270,11 +280,11 @@ fn play_summary_and_attest() {
     let look = shared::appearance::Appearance::default();
     let ada = sign_in(&c, &s, &fp, "acct_a", "ada");
     let bob = sign_in(&c, &s, &fp, "acct_b", "bob");
-    c.save_character(&ada.session, &CharacterEntry { name: "Ada".into(), appearance: look.clone() }).unwrap();
-    c.save_character(&bob.session, &CharacterEntry { name: "Bob".into(), appearance: look.clone() }).unwrap();
+    c.save_character(&ada.session, &CharacterEntry { name: "Ada Fawley".into(), appearance: look.clone() }).unwrap();
+    c.save_character(&bob.session, &CharacterEntry { name: "Bob Fawley".into(), appearance: look.clone() }).unwrap();
     // Made, never in the world: listed, not played.
     let s = c.summary(&ada.session).unwrap();
-    assert_eq!((s.played_s, s.characters.len(), s.characters[0].name.as_str(), s.characters[0].last_seen.as_deref()), (0, 1, "Ada", None));
+    assert_eq!((s.played_s, s.characters.len(), s.characters[0].name.as_str(), s.characters[0].last_seen.as_deref()), (0, 1, "Ada Fawley", None));
     let code = c.attest(&ada.session).unwrap();
     assert!(code.code.len() >= 32 && code.expires_s == 300);
     let check = |code: &str| c.request("GET", &format!("/v1/attest/{code}"), None, None).unwrap();
@@ -292,7 +302,7 @@ fn play_summary_and_attest() {
         .unwrap();
     let s = c.summary(&ada.session).unwrap();
     assert_eq!((s.played_s, s.characters[0].played_s, s.characters[0].last_seen.as_deref()), (90, 90, Some("2026-12-01T10:02:03Z")));
-    assert!(s.characters.iter().all(|ch| ch.name != "Bob"), "nobody else's characters");
+    assert!(s.characters.iter().all(|ch| ch.name != "Bob Fawley"), "nobody else's characters");
     let code = c.attest(&ada.session).unwrap().code;
     let body = check(&code).body;
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), serde_json::json!({"played":true,"played_s":90}));
@@ -352,11 +362,11 @@ fn openhl_tickets_end_to_end() {
     assert_eq!((tok.account.as_str(), seen), ("Ada_99", fp));
     assert_eq!(code_of(c.session_ticket(&t1)), (401, "ticket_used".into()), "a ticket works once");
     let look = shared::appearance::Appearance::default();
-    c.save_character(&tok.session, &CharacterEntry { name: "Ada".into(), appearance: look.clone() }).unwrap();
+    c.save_character(&tok.session, &CharacterEntry { name: "Ada Fawley".into(), appearance: look.clone() }).unwrap();
     assert_eq!(c.characters(&tok.session).unwrap().characters.len(), 1);
-    assert_eq!(c.summary(&tok.session).unwrap().characters[0].name, "Ada");
+    assert_eq!(c.summary(&tok.session).unwrap().characters[0].name, "Ada Fawley");
     assert!(c.attest(&tok.session).is_ok());
-    let bytes = c.connect_token(&tok.session, &ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
+    let bytes = c.connect_token(&tok.session, &ConnectRequest { character: "Ada Fawley".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
     assert_eq!(bytes.len(), 2048);
     let ips: Vec<Option<IpAddr>> = issued.0.lock().unwrap().values().map(|i| i.ip).collect();
     assert_eq!(ips, vec![Some(IpAddr::V4(Ipv4Addr::LOCALHOST))], "the connect token joins only from the session's address");
@@ -364,7 +374,7 @@ fn openhl_tickets_end_to_end() {
     assert!(c.characters(&t2.session).is_ok(), "refresh from the same address");
     // The next ticket: the same account (by sub), characters kept.
     let (tok2, _) = c.session_ticket(&s.sign(&ticket_for(&s, &fp, "acct_1", "Ada_99", "j2"))).unwrap();
-    assert_eq!(c.characters(&tok2.session).unwrap().characters[0].name, "Ada");
+    assert_eq!(c.characters(&tok2.session).unwrap().characters[0].name, "Ada Fawley");
     // Another server's ticket, another address's, an expired one, an unknown key's.
     let mut other = ticket_for(&s, &fp, "acct_1", "Ada_99", "j3");
     other["aud"] = shared::account::fingerprint_hex(&[9u8; 32]).into();
@@ -429,8 +439,8 @@ fn a_tickets_wallet_reaches_the_server() {
     assert_eq!(stored(id).as_deref(), Some(A1));
     // A restarted server has an empty memory: the connect call before a join fills it from the store.
     wallet::note(id, None);
-    c.save_character(&tok.session, &CharacterEntry { name: "Wendy".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
-    c.connect_token(&tok.session, &ConnectRequest { character: "Wendy".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
+    c.save_character(&tok.session, &CharacterEntry { name: "Wendy Fawley".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
+    c.connect_token(&tok.session, &ConnectRequest { character: "Wendy Fawley".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack: None }).unwrap();
     assert_eq!(wallet::of_account(id).as_deref(), Some(A1));
     // The next ticket's address replaces it; the same account.
     sign_in("w2", Some(A2));
@@ -558,8 +568,8 @@ fn content_pack_routes_serve_by_hash_only() {
     assert!(ok >= 1, "some downloads finish");
     // A required pack: no connect token without its manifest hash.
     let t = sign_in(&c, &s, &fp, "acct_a", "ada");
-    c.save_character(&t.session, &CharacterEntry { name: "Ada".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
-    let req = |pack: Option<String>| ConnectRequest { character: "Ada".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack };
+    c.save_character(&t.session, &CharacterEntry { name: "Ada Fawley".into(), appearance: shared::appearance::Appearance::default() }).unwrap();
+    let req = |pack: Option<String>| ConnectRequest { character: "Ada Fawley".into(), server: "127.0.0.1:5999".into(), protocol: shared::net::PROTOCOL_ID, pack };
     match c.connect_token(&t.session, &req(None)) {
         Err(AccountError::Http { status: 409, code, .. }) => assert_eq!(code, "pack_required"),
         other => panic!("expected 409 pack_required, got {:?}", other.map(|b| b.len())),

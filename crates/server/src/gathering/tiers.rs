@@ -42,7 +42,7 @@ impl P {
     fn act(&mut self, w: &(CraftCatalog, Placements), a: GatherAction, now: i64) -> Result<Done, String> {
         let mut ctx = NodeCtx { rules: NodeRules::env(), climate: Climate::default(), stock: &mut self.stock, husbandry: HusbandryRules { soil: false, ..Default::default() } };
         let mut d = act(&a, &w.0, &w.1, &PlayerWorld::Overland, Vec3::Y * FLOAT_HEIGHT, &mut self.inv, &mut self.c, &mut ctx, false, now)?;
-        crate::crafts::after_act(&mut d, &mut self.inv, &mut self.c, None, now);
+        crate::crafts::after_act(&mut d, &mut self.inv, &mut self.c, None, None, now);
         Ok(d)
     }
 

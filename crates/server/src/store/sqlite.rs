@@ -489,6 +489,8 @@ const MIGRATIONS: &[&str] = &[
     super::openhl::MIGRATION,
     // 23: the rewards address a join ticket carries (docs/design/login.md; `store::openhl`, `crate::auth::wallet`).
     super::openhl::MIGRATION_WALLET,
+    // 24: attribute points spent (docs/design/bloodlines.md; `store::school`).
+    super::school::MIGRATION_ATTRS,
 ];
 
 /// Tests: the first `n` migrations (a store as an older server left it).

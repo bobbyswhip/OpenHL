@@ -152,7 +152,7 @@ pub(super) fn character(commands: &mut Commands, ui: &HlUi, theme: &UiTheme, pan
             }
             let house = house_of(st, name);
             if let Some(e) = b.get("dateInfo") {
-                set_text(commands, e, house.map(|h| format!("{h:?}")).unwrap_or_default());
+                set_text(commands, e, if st.lacks_family(name) { "Choose a family".to_owned() } else { house.map(|h| format!("{h:?}")).unwrap_or_default() });
             }
             if let (Some(e), Some((img, _))) = (b.get("TheImage"), house.and_then(|h| ui.image(&crest(h)))) {
                 set_image(commands, e, img);

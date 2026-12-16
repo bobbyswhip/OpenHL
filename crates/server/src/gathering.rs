@@ -1450,6 +1450,7 @@ fn handle_requests(
         let Some(player) = info.player else { continue };
         let Ok((pos, pid, world, mut inv, mut c, mut persisted, fx, student)) = players.get_mut(player) else { continue };
         let house = student.map(|s| s.house);
+        let sheet = student.map(|s| s.sheet);
         let perk = house.zip(projects.as_deref()).and_then(|(h, p)| p.perk(h, unix()));
         if c.perk != perk {
             c.perk = perk;
@@ -1510,7 +1511,7 @@ fn handle_requests(
             match act(&action, &cat, &places, world, pos.0, &mut inv, &mut c, &mut nodes.ctx(), fx.felix_until > tick, now) {
                 Ok(mut done) => {
                     // Economy Stage F: mastery unlocks, the house bonus and the skill point.
-                    crate::crafts::after_act(&mut done, &mut inv, &mut c, house, now);
+                    crate::crafts::after_act(&mut done, &mut inv, &mut c, house, sheet, now);
                     // Contraband pass (fun review #12): a castle-grounds pick out after curfew yields more
                     // and is contraband until home (`crate::contraband`).
                     if let GatherAction::Harvest { node } = &action

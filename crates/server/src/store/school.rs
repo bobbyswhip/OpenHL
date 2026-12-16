@@ -71,6 +71,8 @@ pub struct SchoolSave {
     pub pvp_recent: Vec<(i64, i64)>,
     /// Rewarded PvP wins today (the daily soft cap).
     pub day_pvp_wins: u32,
+    /// Attribute points spent (`shared::bloodline::Sheet::spent`), in `Attr` order.
+    pub attrs: Vec<u8>,
 }
 
 /// One exam sitting.
@@ -125,7 +127,15 @@ pub enum SchoolOp {
     NightGoods { kind: String, item: String, qty: u32 },
     /// Forgets every night good of the character (a catch, home in the common room).
     ForgetNightGoods,
+    /// Attribute points spent, in `shared::bloodline::Attr` order (migration 24).
+    Attrs(Vec<u8>),
 }
+
+/// Migration 24 (docs/design/bloodlines.md): `character_progress.attrs`, the attribute points a character spent
+/// ("3,0,1,..." in `shared::bloodline::Attr` order; NULL: none). The same DDL on both backends.
+pub const MIGRATION_ATTRS: &str = "
+    ALTER TABLE character_progress ADD COLUMN attrs TEXT;
+";
 
 /// House Cup rows of a term: (house, counted points, active members).
 pub type HouseTotals = Vec<(String, i64, i64)>;
@@ -151,6 +161,9 @@ impl SqliteRepo {
         {
             s.banked_xp = banked.max(0);
             s.graduated_at = grad;
+        }
+        if let Some(Some(text)) = c.query_row("SELECT attrs FROM character_progress WHERE character_id = ?1", [character], |r| r.get::<_, Option<String>>(0)).optional()? {
+            s.attrs = text.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         }
         let mut st = c.prepare("SELECT year, kind, attempt, sat_at, passed, grade FROM exams WHERE character_id = ?1 ORDER BY sat_at")?;
         s.exams = st
@@ -378,6 +391,10 @@ fn apply(tx: &dyn Db, character: i64, op: &SchoolOp, now: i64, last_discipline: 
         }
         SchoolOp::NightGoods { kind, item, qty } => super::night::note(tx, character, kind, item, *qty, now)?,
         SchoolOp::ForgetNightGoods => super::night::forget(tx, character)?,
+        SchoolOp::Attrs(spent) => {
+            let text = spent.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
+            tx.execute("UPDATE character_progress SET attrs = ?2, updated_at = ?3 WHERE character_id = ?1", params![character, text, now])?;
+        }
     }
     Ok(())
 }

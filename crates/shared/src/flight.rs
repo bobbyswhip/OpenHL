@@ -1152,6 +1152,13 @@ pub const BROOM_STATS: [BroomStats; 4] = [
 
 /// `OPENHL_BROOM_TIERS=0` (server and client alike, or every flyer mispredicts): every broom flies on
 /// HL's top tier (Tier01), as before 2026-10-21 (the upgrade recipes are cosmetic again).
+/// Broom speed from the rider's Flying points (`crate::bloodline`; replicated with the look, so the server and
+/// the predicting client agree).
+pub fn flying_mul(look: Option<&crate::appearance::Appearance>) -> f32 {
+    let pts = look.map_or(0, |a| a.flying.min(crate::bloodline::ATTR_CAP));
+    1.0 + pts as f32 * crate::bloodline::PCT_PER_POINT / 100.0
+}
+
 pub fn broom_tiers_on() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *V.get_or_init(|| crate::social::env_on("OPENHL_BROOM_TIERS"))
@@ -1263,7 +1270,7 @@ fn fly(
             aero_pitch = Some(pitch);
         } else {
             s.forward = if f.mode == MoveMode::Broom {
-                Axis { max_speed_uu: spec.forward.max_speed_uu * stats.speed_mul(gait), ..spec.forward }.step(s.forward, stick.y)
+                Axis { max_speed_uu: spec.forward.max_speed_uu * stats.speed_mul(gait) * flying_mul(look), ..spec.forward }.step(s.forward, stick.y)
             } else {
                 spec.forward.step(s.forward, stick.y)
             };

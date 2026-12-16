@@ -224,6 +224,8 @@ pub struct Student {
     /// rc133: the game minute (days x 1440 + minutes) from which a class this student misses counts as truancy (in memory,
     /// kept by [`discipline::truancy`] out of lessons; 0: every bell counts, `u32::MAX`: none).
     pub truancy_from: u32,
+    /// Family and attribute points (docs/design/bloodlines.md). The family is the name's ([`lock_family`]).
+    pub sheet: shared::bloodline::Sheet,
 }
 
 impl Student {
@@ -276,6 +278,7 @@ impl Student {
             well_fed_until: 0,
             well_fed_meal: None,
             truancy_from: 0,
+            sheet: Default::default(),
         }
     }
 
@@ -333,6 +336,10 @@ impl Student {
         self.exams = s.exams;
         self.pvp_recent = s.pvp_recent;
         self.day_pvp_wins = s.day_pvp_wins;
+        self.sheet.spent = Default::default();
+        for (to, from) in self.sheet.spent.iter_mut().zip(&s.attrs) {
+            *to = *from;
+        }
         self.loaded = true;
         self.dirty = true;
     }
@@ -471,7 +478,7 @@ impl Plugin for SchoolPlugin {
             .add_systems(
                 Update,
                 (
-                    (follow_properties, begin_load, poll_loads, awards::backfill, lock_house, rollover, receive_actions).chain(),
+                    (follow_properties, begin_load, poll_loads, awards::backfill, lock_house, lock_family, rollover, receive_actions).chain(),
                     exams::requests,
                     bells::ring,
                     (lessons::tick, practical::tidy).chain(),
@@ -586,6 +593,32 @@ fn lock_house(mut q: Query<(&PlayerName, &Student, &mut Appearance), Or<(Changed
     }
 }
 
+/// The family is the name's, and the attributes' combat and flying sides follow the sheet: nothing a client sends
+/// changes either (docs/design/bloodlines.md).
+fn lock_family(mut q: Query<(&PlayerName, &mut Student, &mut Appearance, Option<&mut shared::inventory::GearPower>), Or<(Changed<Appearance>, Changed<Student>, Added<shared::inventory::GearPower>)>>) {
+    use shared::bloodline::Attr;
+    for (name, mut st, mut look, gp) in &mut q {
+        let family = shared::bloodline::family_of(&name.0);
+        let sheet = shared::bloodline::Sheet { family, spent: st.sheet.spent };
+        let sheet = if st.loaded { sheet.clamped(st.cl, st.year) } else { sheet };
+        if st.sheet != sheet {
+            st.sheet = sheet;
+            st.dirty = true;
+        }
+        let flying = sheet.points(Attr::Flying);
+        if look.family != family || look.flying != flying {
+            look.family = family;
+            look.flying = flying;
+        }
+        let attrs = shared::inventory::AttrPower { dark_arts: sheet.pct(Attr::DarkArts), charms: sheet.pct(Attr::Charms), defence: sheet.pct(Attr::Defence), transfiguration: sheet.pct(Attr::Transfiguration) };
+        if let Some(mut gp) = gp
+            && gp.attrs != attrs
+        {
+            gp.attrs = attrs;
+        }
+    }
+}
+
 /// A new real day / week: daily and weekly counters start over.
 fn rollover(time: Res<Time<Real>>, mut next: Local<f32>, mut q: Query<&mut Student>) {
     if time.elapsed_secs() < *next {
@@ -622,6 +655,7 @@ fn receive_actions(
     mut students: Query<&mut Student>,
     mut queues: ResMut<ActionQueues>,
     mut ledger: ResMut<house::HouseLedger>,
+    store: Option<Res<Store>>,
 ) {
     for (mut rx, info) in &mut links {
         for a in rx.receive().take(8) { // M07: bounded per frame (a flood's rest is dropped)
@@ -636,6 +670,17 @@ fn receive_actions(
                 SchoolAction::Answer { .. } | SchoolAction::Brew { .. } | SchoolAction::StartCatchup { .. } | SchoolAction::LeaveLesson => queues.lessons.push((p, a)),
                 SchoolAction::StartDetention | SchoolAction::Polish { .. } | SchoolAction::TakeTome | SchoolAction::ReadTome => queues.curfew.push((p, a)),
                 SchoolAction::SitExam => queues.exams.push((p, exams::ExamReq { forced: false, ignore_kp: false })),
+                SchoolAction::SpendPoint(attr) => {
+                    if let Ok(mut st) = students.get_mut(p)
+                        && st.loaded
+                    {
+                        let (cl, year) = (st.cl, st.year);
+                        if st.sheet.family != 0 && st.sheet.spend(attr, cl, year).is_ok() {
+                            commit(store.as_deref(), &st, None, vec![SchoolOp::Attrs(st.sheet.spent.to_vec())]);
+                        }
+                        st.dirty = true;
+                    }
+                }
             }
         }
     }
@@ -705,6 +750,8 @@ pub fn sync_of(st: &Student, data: &SchoolData, settings: &SchoolSettings, deten
         exam_note,
         graduated: st.graduated_at.is_some(),
         hogsmeade_now: st.hogsmeade_open,
+        sheet: st.sheet,
+        points_free: st.sheet.free(st.cl, st.year),
     }
 }
 

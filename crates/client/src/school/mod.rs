@@ -16,6 +16,7 @@
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 
+pub mod attributes;
 pub mod ui;
 
 use bevy::prelude::*;
@@ -146,6 +147,7 @@ impl Plugin for SchoolClientPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(SchoolNetPlugin);
         ui::register(app);
+        attributes::register(app);
     }
 }
 

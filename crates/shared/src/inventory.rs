@@ -97,6 +97,18 @@ impl Rarity {
 pub struct GearPower {
     pub offence_pct: f32,
     pub defence_pct: f32,
+    /// The character's attribute percentages (`crate::bloodline`; kept by `server::school`, not by gear):
+    /// Dark Arts, Charms, Defence, Transfiguration.
+    pub attrs: AttrPower,
+}
+
+/// The combat side of a character's attributes, in percent each.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct AttrPower {
+    pub dark_arts: f32,
+    pub charms: f32,
+    pub defence: f32,
+    pub transfiguration: f32,
 }
 
 impl GearPower {
@@ -112,9 +124,25 @@ impl GearPower {
         1.0 + (self.offence_pct + if potion_buff { crate::combat::POTION_BUFF_PCT.get() } else { 0.0 }) / 100.0
     }
 
-    /// Incoming damage scale (capped: gear + a potion buff can never make a player immune).
+    /// [`Self::offence_mul`] for `spell`: the caster's attribute for that kind of spell on top.
+    pub fn offence_for(&self, spell: crate::combat::Spell, potion_buff: bool) -> f32 {
+        let attr = match crate::bloodline::damage_attr(spell) {
+            Some(crate::bloodline::Attr::DarkArts) => self.attrs.dark_arts,
+            Some(_) => self.attrs.charms,
+            None => 0.0,
+        };
+        self.offence_mul(potion_buff) * (1.0 + attr / 100.0)
+    }
+
+    /// A spell's cooldown after the caster's Transfiguration (control spells only).
+    pub fn cooldown_mul(&self, spell: crate::combat::Spell) -> f32 {
+        if crate::combat::category(spell) == crate::combat::SpellCategory::Control { 1.0 - self.attrs.transfiguration / 100.0 } else { 1.0 }
+    }
+
+    /// Incoming damage scale (capped: gear + a potion buff can never make a player immune), the
+    /// Defence attribute on top.
     pub fn defence_mul(&self, potion_buff: bool) -> f32 {
-        (1.0 - (self.defence_pct + if potion_buff { crate::combat::POTION_BUFF_PCT.get() } else { 0.0 }) / 100.0).max(0.25)
+        (1.0 - (self.defence_pct + if potion_buff { crate::combat::POTION_BUFF_PCT.get() } else { 0.0 }) / 100.0).max(0.25) * (1.0 - self.attrs.defence / 100.0)
     }
 }
 

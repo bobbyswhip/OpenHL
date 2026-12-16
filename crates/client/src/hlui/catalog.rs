@@ -56,7 +56,7 @@ pub const LEDGER: &[(&str, &str, &str)] = &[
     ("UI_BP_FieldGuideButton_Map", "used", "index button (hlui::fieldguide)"),
     ("UI_BP_FieldGuideButton_Quests", "used", "index button -> school timetable page (hlui::fieldguide)"),
     ("UI_BP_FieldGuideButton_Settings", "used", "index button -> settings / Save-Load-and-Exit (hlui::fieldguide)"),
-    ("UI_BP_FieldGuideButton_Talents", "missing", "hidden: no talent system"),
+    ("UI_BP_FieldGuideButton_Talents", "used", "index button -> family and attributes (school::attributes)"),
     ("UI_BP_FG_ActionsButton", "missing", "hidden: no challenge system"),
     ("UI_BP_NavBarButton", "used", "Field Guide nav tabs (hlui::fieldguide)"),
     ("UI_BP_Legend_Horizontal_Screen", "used", "Field Guide legend (hlui::fieldguide)"),

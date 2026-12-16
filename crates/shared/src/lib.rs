@@ -62,6 +62,8 @@ pub mod version;
 pub mod untrusted;
 // School life (docs/design/progression.md §1A): timetable, lessons, house points, curfew.
 pub mod school;
+// Families and attributes (docs/design/bloodlines.md): the surname list, attribute points.
+pub mod bloodline;
 // Player social actions: emotes, sitting, interaction clips (wire types + the emote table).
 pub mod social;
 // Social pass (protocol 0037): study groups, nameplates, mentoring, formal duels.

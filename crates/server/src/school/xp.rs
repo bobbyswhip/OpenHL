@@ -347,7 +347,7 @@ fn award(
     let before = st.cl;
     // rc100: Well Fed at a meal (+5 %).
     let fed = super::wellfed::fed(st, crate::store::now());
-    let got = super::wellfed::boost(st, crate::store::now(), got as f32).round() as i64;
+    let got = (super::wellfed::boost(st, crate::store::now(), got as f32) * st.sheet.mul(shared::bloodline::Attr::Scholarship)).round() as i64;
     let what = if fed { format!("{what}, Well Fed") } else { what.to_owned() };
     let what = what.as_str();
     let (up, lost) = grant(st, got);

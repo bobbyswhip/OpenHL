@@ -761,6 +761,9 @@ pub struct SchoolSync {
     pub graduated: bool,
     /// Hogsmeade permission right now (weekday, curfew, suspension).
     pub hogsmeade_now: bool,
+    /// Family and attribute points (`crate::bloodline`), and the points still to spend.
+    pub sheet: crate::bloodline::Sheet,
+    pub points_free: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -894,6 +897,8 @@ pub enum SchoolAction {
     ReadTome,
     /// Sit this week's exam (Saturday 10:00, the Great Hall).
     SitExam,
+    /// Put one attribute point into this field (`crate::bloodline`).
+    SpendPoint(crate::bloodline::Attr),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

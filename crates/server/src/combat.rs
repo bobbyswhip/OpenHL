@@ -1173,7 +1173,7 @@ fn receive_casts(
             }
         };
         {
-            let Some(Ok((name, pid, pos, _, _, mut vit, mut st, mut cd, mut pv, vel, _, _, _, _))) = player.map(|p| players.get_mut(p)) else {
+            let Some(Ok((name, pid, pos, _, _, mut vit, mut st, mut cd, mut pv, vel, gp, _, _, _))) = player.map(|p| players.get_mut(p)) else {
                 reply(false, "not in the world");
                 continue;
             };
@@ -1312,7 +1312,7 @@ fn receive_casts(
                 cd.spell_ready[cast.spell.index()] = tick + ticks(TAKEDOWN_COOLDOWN.get());
             } else {
                 vit.mana = (vit.mana - mana_cost(cast.spell)).max(0.0);
-                cd.spell_ready[cast.spell.index()] = tick + ticks(def.cooldown);
+                cd.spell_ready[cast.spell.index()] = tick + ticks(def.cooldown * gp.map_or(1.0, |g| g.cooldown_mul(cast.spell)));
             }
             vit.ancient = (vit.ancient - ancient_price).max(0.0);
             cd.global_ready = tick + ticks(GLOBAL_COOLDOWN.get());
@@ -1404,7 +1404,7 @@ fn receive_casts(
         world_cones.write(WorldSpellCone { spell, origin, dir, range: def.range, half_angle_deg, caster });
         let caster_row = players.iter().find(|t| t.1.0 == caster);
         let caster_name = caster_row.map(|t| t.0.0.clone()).unwrap_or_default();
-        let off_mul = caster_row.map(|t| t.10.copied().unwrap_or_default().offence_mul(t.6.buff_offence_until > tick)).unwrap_or(1.0);
+        let off_mul = caster_row.map(|t| t.10.copied().unwrap_or_default().offence_for(spell, t.6.buff_offence_until > tick)).unwrap_or(1.0);
         let (caster_e, caster_player, caster_pos) = caster_row.map_or((None, false, None), |t| (Some(t.12), t.13, Some(t.2.0)));
         let caster_world = world_of(caster);
         let caster_imperio = caster_row.and_then(|t| t.6.imperio_master(tick));
@@ -2104,7 +2104,7 @@ fn step_projectiles(
         // Players / enemies, where they were `rewind` ticks ago.
         let caster_row = targets.iter().find(|t| t.1.0 == p.caster);
         let caster_name = caster_row.map(|t| t.0.0.clone()).unwrap_or_default();
-        let off_mul = caster_row.map(|t| t.10.copied().unwrap_or_default().offence_mul(t.6.buff_offence_until > tick)).unwrap_or(1.0);
+        let off_mul = caster_row.map(|t| t.10.copied().unwrap_or_default().offence_for(p.spell, t.6.buff_offence_until > tick)).unwrap_or(1.0);
         let caster_imperio = caster_row.and_then(|t| t.6.imperio_master(tick));
         // PvP consent: a player caster's state, and whether this is a Contested dungeon.
         let caster_pvp = caster_row.filter(|t| t.13).map(|t| *t.6);
@@ -2268,7 +2268,7 @@ fn propose_blast(
     out: &mut PendingHits,
 ) {
     let def = p.spell.def();
-    let off_mul = targets.iter().find(|t| t.1.0 == p.caster).map(|t| t.10.copied().unwrap_or_default().offence_mul(t.6.buff_offence_until > tick)).unwrap_or(1.0);
+    let off_mul = targets.iter().find(|t| t.1.0 == p.caster).map(|t| t.10.copied().unwrap_or_default().offence_for(p.spell, t.6.buff_offence_until > tick)).unwrap_or(1.0);
     let (caster_e, caster_player, caster_pos) = attacker_of(targets, p.caster);
     let caster_pvp = targets.iter().find(|t| t.1.0 == p.caster && t.13).map(|t| *t.6);
     for (_, tid, pos, _, _, _, st, _, _, _, gp, _, te, tplayer) in targets.iter() {

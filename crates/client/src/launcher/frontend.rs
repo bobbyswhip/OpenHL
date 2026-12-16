@@ -1615,14 +1615,20 @@ fn enter_creator(
     let fresh = || {
         (1..).map(|i| format!("character{i}")).find(|n| !ls.characters.contains(n)).unwrap_or_else(|| "player".into())
     };
-    st.name = name.or(load).unwrap_or_else(fresh);
+    // Editing one of the account's characters, or a new one (perhaps started from a look saved on this PC).
+    match &name {
+        Some(n) => st.set_name(n, true),
+        None => st.set_name(&fresh(), false),
+    }
+    st.status.clear();
     st.open = true;
     st.embedded = true;
     st.launcher_return = Some("character".into());
     st.finished = None;
     st.unsaved = false;
     st.confirm_back = false;
-    st.tab = 0;
+    // A character from before families: straight to where one is chosen.
+    st.tab = if st.origin.is_some() && st.family == 0 { crate::appearance::creator::finalize_tab() } else { 0 };
     st.row = 0;
     st.target = None;
     st.dirty = true;
@@ -1867,13 +1873,14 @@ fn studio_camera(
 
 fn creator_done(mut st: ResMut<CreatorState>, mut ls: ResMut<LauncherState>, mut next: ResMut<NextState<GameState>>) {
     let Some(saved) = st.finished.take() else { return };
+    let origin = st.origin.take();
     // M8: logged in, the account's list is the character list; the saved look goes up to it
     // (the list refreshes when that finishes).
     if ls.account.is_some() {
         if let Some(name) = &saved {
             ls.settings.last_character = Some(name.clone());
             let _ = ls.settings.save();
-            ls.upload_character(name);
+            ls.upload_character(name, origin.as_deref().filter(|o| *o != name.as_str()));
         }
         // The creator edited `LocalAppearance` along with its preview: put the selected
         // character's look back on the parked player (the account's refreshed list re-applies it
@@ -1883,6 +1890,13 @@ fn creator_done(mut st: ResMut<CreatorState>, mut ls: ResMut<LauncherState>, mut
         ls.dirty = true;
         next.set(GameState::Launcher);
         return;
+    }
+    // Saved under a new name (it chose a family): the file under the old one goes.
+    if let (Some(name), Some(old)) = (&saved, &origin)
+        && old != name
+        && let Ok(valid) = crate::appearance::CharName::parse(old)
+    {
+        let _ = std::fs::remove_file(crate::appearance::character_path(&valid));
     }
     ls.characters = crate::appearance::list_characters();
     if let Some(name) = &saved

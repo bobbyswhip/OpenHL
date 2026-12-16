@@ -166,6 +166,14 @@ pub struct Appearance {
     pub broom: u8,
     /// Stream G: the broom upgrade tier applied (0..=3, HL's `Broom_Upgrade1..3`; owned recipes only).
     pub broom_tier: u8,
+    /// The character's family (`crate::bloodline` id; 0 = none yet). The server sets it from the character's
+    /// name: a client's value is never kept.
+    #[serde(default)]
+    pub family: u8,
+    /// Flying points (`crate::bloodline::Attr::Flying`), set by the server: broom speed, read by the flight
+    /// step on both sides.
+    #[serde(default)]
+    pub flying: u8,
 }
 
 impl Default for Appearance {
@@ -193,6 +201,8 @@ impl Default for Appearance {
             wand: crate::wands::WandLook::default(),
             broom: 0,
             broom_tier: 0,
+            family: 0,
+            flying: 0,
         }
     }
 }
@@ -239,6 +249,8 @@ mod tests {
             wand: crate::wands::WandLook { tip: 24, handle: 42, wood: 38, core: 3, length: 23, flex: 20 },
             broom: 19,
             broom_tier: 3,
+            family: 0,
+            flying: 0,
         };
         let bytes = postcard::to_allocvec(&a).expect("postcard");
         let dflt = postcard::to_allocvec(&Appearance::default()).expect("postcard");

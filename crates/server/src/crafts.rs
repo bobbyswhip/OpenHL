@@ -255,6 +255,17 @@ pub(crate) fn before_act(action: &GatherAction, c: &Crafting) -> Result<(), Stri
 }
 
 /// The craft a done gathering action trains, and its difficulty.
+/// The attribute whose points give a chance of one more from `c`'s work.
+fn craft_attr(c: Craft) -> shared::bloodline::Attr {
+    use shared::bloodline::Attr;
+    match c {
+        Craft::Potioneering => Attr::Potions,
+        Craft::Herbology => Attr::Herbology,
+        Craft::BeastHusbandry => Attr::Creatures,
+        Craft::Enchanting => Attr::Transfiguration,
+    }
+}
+
 fn trained(done: &Done) -> Option<(Craft, u32)> {
     let first = done.gained.first().map(|s| s.id.as_str()).unwrap_or("");
     Some(match done.action {
@@ -511,7 +522,7 @@ fn tier_reached(c: Craft, points: u16) -> Option<String> {
 
 /// After a successful `gathering::act`: a master's unlocks, the house bonus and the skill point,
 /// applied to the inventory and to `done` (its ops commit them in the same transaction).
-pub(crate) fn after_act(done: &mut Done, inv: &mut Inventory, c: &mut Crafting, house: Option<House>, now: i64) {
+pub(crate) fn after_act(done: &mut Done, inv: &mut Inventory, c: &mut Crafting, house: Option<House>, sheet: Option<shared::bloodline::Sheet>, now: i64) {
     let year = c.year();
     let mastery = mastery_on();
     // rc98: progression.md §7.1's tiers.
@@ -568,6 +579,14 @@ pub(crate) fn after_act(done: &mut Done, inv: &mut Inventory, c: &mut Crafting, 
         && let Some(id) = done.gained.first().map(|s| s.id.clone())
     {
         add_gained(done, inv, &id, 1, "house luck");
+    }
+    // The character's attribute in this craft (docs/design/bloodlines.md): its percentage is the chance of one more.
+    let knack = sheet.map_or(0.0, |s| s.pct(craft_attr(craft)));
+    if knack > 0.0
+        && roll01(c, now, 0xb10d) < knack as f64 / 100.0
+        && let Some(id) = done.gained.first().map(|s| s.id.clone())
+    {
+        add_gained(done, inv, &id, 1, craft_attr(craft).name());
     }
     let roll = roll01(c, now, 0x5ca1e);
     if let Some(row) = c.skills.gain(craft, difficulty, roll, year) {

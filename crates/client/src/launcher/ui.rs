@@ -130,8 +130,6 @@ pub(super) enum JobDone {
     NeedSignIn,
     /// v3: the server doesn't take OpenHL sign-in (`net::account::SignIn::NotOpenHl`).
     NotOpenHl,
-    /// v3: the quick default character was made (its name, the account's list).
-    DefaultMade(String, CharacterList),
     /// The OpenHL account is signed in (`net::openhl::current`).
     OpenHlReady,
     /// A browser sign-in was started (`net::openhl::begin`): the page to open.
@@ -362,6 +360,16 @@ impl LauncherState {
         self.characters.get(self.char_sel).cloned()
     }
 
+    /// The selected character is from before families (docs/design/bloodlines.md) and this is an OpenHL
+    /// account, whose servers ask for one: it chooses a family before it plays.
+    pub fn needs_family(&self) -> bool {
+        self.selected_character().is_some_and(|n| self.lacks_family(&n))
+    }
+
+    pub fn lacks_family(&self, name: &str) -> bool {
+        self.account.as_ref().is_some_and(|a| a.session.openhl()) && shared::bloodline::family_of(name) == 0
+    }
+
     /// M8: the selected character's look — the account's copy while logged in, else the local file.
     pub fn selected_look(&self) -> anyhow::Result<Appearance> {
         let name = self.selected_character().ok_or_else(|| anyhow::anyhow!("no character selected"))?;
@@ -399,9 +407,6 @@ impl LauncherState {
             .collect();
         let mut names: Vec<String> = acct.looks.keys().cloned().collect();
         names.sort();
-        if !list.imported {
-            acct.import_offer = crate::appearance::list_characters();
-        }
         self.char_sel = keep.and_then(|k| names.iter().position(|n| *n == k)).unwrap_or(0);
         self.characters = names;
         self.look_dirty = !self.characters.is_empty();
@@ -418,8 +423,9 @@ impl LauncherState {
         self.dirty = true;
     }
 
-    /// M8: the creator saved `name` locally; upload it to the account (create or re-dress).
-    pub fn upload_character(&mut self, name: &str) {
+    /// M8: the creator saved `name` locally; upload it to the account (create or re-dress). `was`: the name the
+    /// character had until now (it chose a family, or a new first name): renamed first.
+    pub fn upload_character(&mut self, name: &str, was: Option<&str>) {
         let Some(session) = self.account.as_ref().map(|a| a.session.clone()) else { return };
         let look = match crate::appearance::load_character(name) {
             Ok(l) => l,
@@ -430,9 +436,22 @@ impl LauncherState {
         };
         self.pending_select = Some(name.to_owned());
         let entry = CharacterEntry { name: name.to_owned(), appearance: look };
-        self.start_job("Saving your character to the server...", move || match session.save_character(&entry).and_then(|_| session.characters()) {
-            Ok(list) => JobDone::Characters(list),
-            Err(e) => JobDone::account(e),
+        let was = was.filter(|w| self.characters.iter().any(|c| c.as_str() == *w)).map(str::to_owned);
+        self.start_job("Saving your character to the server...", move || {
+            let renamed = match &was {
+                Some(old) => session.rename_character(old, &entry.name),
+                None => Ok(()),
+            };
+            match renamed.and_then(|_| session.save_character(&entry)).and_then(|_| session.characters()) {
+                Ok(list) => {
+                    // The copy under the old name (the creator's cache) is no longer anyone's.
+                    if let Some(path) = was.as_deref().and_then(|w| crate::appearance::CharName::parse(w).ok()).map(|v| crate::appearance::character_path(&v)) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    JobDone::Characters(list)
+                }
+                Err(e) => JobDone::account(e),
+            }
         });
     }
 }
@@ -547,13 +566,6 @@ pub(super) fn poll_jobs(mut state: ResMut<LauncherState>, mut last_eta: Local<Op
         JobDone::BrowserOpened(page) => {
             open_url(&page);
             state.status = "Finish signing in in your browser.".into();
-        }
-        JobDone::DefaultMade(name, list) => {
-            info!("launcher: made the quick default character \"{name}\"");
-            state.pending_select = Some(name.clone());
-            state.settings.last_character = Some(name);
-            let _ = state.settings.save();
-            state.set_account_characters(list);
         }
         JobDone::Failed(e) if state.v3 && matches!(state.flow.machine.phase, Phase::SigningIn { .. }) => {
             state.pending_select = None;
@@ -801,6 +813,13 @@ fn advance_account(state: &mut LauncherState) {
                 state.char_sel = i;
                 state.look_dirty = true;
             }
+            if state.needs_family() {
+                // A character from before families: it chooses one before it plays.
+                state.flow.cancel();
+                state.screen = Screen::Character;
+                edit_selected(state);
+                return;
+            }
             let now = state.now();
             let todo = state.flow.account_done(now, Ok(()));
             run_flow(state, todo);
@@ -809,10 +828,12 @@ fn advance_account(state: &mut LauncherState) {
             state.flow.cancel();
             state.screen = Screen::Character;
             state.dirty = true;
-        } else if let Some(look) = state.default_look.clone() {
-            make_default_character(state, look);
+        } else {
+            // No character yet: make one (its first name and family are the player's to choose).
+            state.flow.cancel();
+            state.screen = Screen::Character;
+            run(&Act::NewCharacter, state);
         }
-        // (Else the catalog is still loading: next frame.)
         return;
     }
     if state.account.is_some() {
@@ -882,28 +903,19 @@ fn join_without_account(state: &mut LauncherState, addr: &str) {
     flow_join(state, addr);
 }
 
-/// The quick default character for an account without one: the account's name (or "Wizard"; a
-/// taken name gets a number) in the catalog's quick preset. Customised later from Character.
-fn make_default_character(state: &mut LauncherState, look: Appearance) {
-    let Some(session) = state.account.as_ref().map(|a| a.session.clone()) else { return };
-    let base = shared::account::valid_character_name(&session.account()).unwrap_or_else(|_| "Wizard".to_owned());
-    state.start_job("", move || {
-        let mut why = String::new();
-        for n in 0..4 {
-            let name = if n == 0 { base.clone() } else { format!("{base} {}", n + 1) };
-            match session.save_character(&CharacterEntry { name: name.clone(), appearance: look.clone() }) {
-                Ok(()) => {
-                    return match session.characters() {
-                        Ok(list) => JobDone::DefaultMade(name, list),
-                        Err(e) => JobDone::account(e),
-                    };
-                }
-                Err(shared::account::AccountError::Http { status: 409, message, .. }) => why = message,
-                Err(e) => return JobDone::account(e),
-            }
+/// Opens the creator on the selected character.
+fn edit_selected(state: &mut LauncherState) {
+    if let Some((name, valid)) = state.selected_character().and_then(|n| crate::appearance::CharName::parse(&n).ok().map(|v| (n, v))) {
+        // M8: the creator edits a local file; an account character without one gets
+        // its server copy written there first (the local folder is the creator's cache).
+        if state.account.is_some()
+            && !crate::appearance::character_path(&valid).is_file()
+            && let Ok(look) = state.selected_look()
+        {
+            let _ = crate::appearance::save_character(&name, &look);
         }
-        JobDone::Failed(why)
-    });
+        state.request = Some(Request::Creator { name: Some(name.clone()), load: Some(name) });
+    }
 }
 
 /// "Update OpenHL" / the main menu's "Update" (`launcher::update::route`): the installer beside
@@ -1264,7 +1276,9 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
             if state.characters.len() >= total as usize {
                 state.status = "All character slots are in use. Delete a character first.".into();
             } else {
-                state.request = Some(Request::Creator { name: None, load: None });
+                // A first character starts from the look made on this PC, if there is one.
+                let load = if state.account.is_some() && state.characters.is_empty() { crate::appearance::list_characters().into_iter().next() } else { None };
+                state.request = Some(Request::Creator { name: None, load });
             }
         }
         Act::CancelDelete => {
@@ -1303,23 +1317,15 @@ pub(super) fn run(act: &Act, state: &mut LauncherState) {
         }
         Act::EditCharacter => {
             state.confirm_delete = false;
-            if let Some((name, valid)) = state.selected_character().and_then(|n| crate::appearance::CharName::parse(&n).ok().map(|v| (n, v))) {
-                // M8: the creator edits a local file; an account character without one gets
-                // its server copy written there first (the local folder is the creator's cache).
-                if state.account.is_some()
-                    && !crate::appearance::character_path(&valid).is_file()
-                    && let Ok(look) = state.selected_look()
-                {
-                    let _ = crate::appearance::save_character(&name, &look);
-                }
-                state.request = Some(Request::Creator { name: Some(name.clone()), load: Some(name) });
-            }
+            edit_selected(state);
         }
         Act::ToLogin => state.screen = Screen::Login,
         Act::ToCharacter => state.screen = Screen::Character,
         Act::ToPlayMenu => {
             state.confirm_delete = false;
-            if state.selected_character().is_some() {
+            if state.needs_family() {
+                edit_selected(state);
+            } else if state.selected_character().is_some() {
                 state.settings.last_character = state.selected_character();
                 let _ = state.settings.save();
                 state.status.clear();
@@ -2611,7 +2617,8 @@ fn character_screen(commands: &mut Commands, panel: Entity, st: &LauncherState, 
         .id();
     for i in 0..shown {
         if let Some(name) = st.characters.get(i) {
-            button(commands, list, theme, name, Act::SelectCharacter(i), i == st.char_sel, s);
+            let label = if st.lacks_family(name) { format!("{name} - Choose a family") } else { name.clone() };
+            button(commands, list, theme, &label, Act::SelectCharacter(i), i == st.char_sel, s);
         } else if i < total as usize {
             button(commands, list, theme, "Empty slot - Create new character", Act::NewCharacter, false, s);
         } else {

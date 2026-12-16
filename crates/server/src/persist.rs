@@ -574,6 +574,8 @@ fn keep_server_wardrobe(look: &mut Appearance, stored: &Appearance) {
     look.wand = stored.wand;
     look.broom = stored.broom;
     look.broom_tier = stored.broom_tier;
+    look.family = stored.family;
+    look.flying = stored.flying;
 }
 
 /// Saves state (+ inventory if it changed since the last write) of one player now.

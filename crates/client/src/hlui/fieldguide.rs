@@ -49,10 +49,12 @@ pub enum FgPage {
     Quests,
     Settings,
     OwlPost,
+    /// The character's family and attribute points (`crate::school::attributes`), behind HL's Talents button.
+    Attributes,
 }
 
 impl FgPage {
-    pub const PAGES: [FgPage; 7] = [FgPage::Gear, FgPage::Inventory, FgPage::Collections, FgPage::Map, FgPage::Quests, FgPage::Settings, FgPage::OwlPost];
+    pub const PAGES: [FgPage; 8] = [FgPage::Gear, FgPage::Inventory, FgPage::Collections, FgPage::Map, FgPage::Quests, FgPage::Settings, FgPage::OwlPost, FgPage::Attributes];
 
     /// HL's index button (in `UI_BP_FG_Index`) and nav-bar tab (in `UI_BP_FieldGuide`).
     pub fn widgets(self) -> (&'static str, &'static str) {
@@ -65,6 +67,7 @@ impl FgPage {
             FgPage::Quests => ("QuestsButton", "btn_Missions"),
             FgPage::Settings => ("SettingsButton", "btn_Settings"),
             FgPage::OwlPost => ("OwlMailButton", "btn_Mail"),
+            FgPage::Attributes => ("TalentsButton", "btn_Talents"),
         }
     }
 
@@ -79,6 +82,7 @@ impl FgPage {
             FgPage::Quests => ("Menu_Quests", "Quests"),
             FgPage::Settings => ("Menu_Settings", "Settings"),
             FgPage::OwlPost => ("SettingsControl_UMGOwlMailScreenToggle", "Owl Post"),
+            FgPage::Attributes => ("", "Attributes"),
         }
     }
 
@@ -95,8 +99,8 @@ fn owl_post_on() -> bool {
 }
 
 /// HL's index buttons and nav tabs we have nothing behind.
-const HIDDEN_BUTTONS: [&str; 2] = ["TalentsButton", "ActionsButton"];
-const HIDDEN_TABS: [&str; 2] = ["btn_Talents", "btn_Actions"];
+const HIDDEN_BUTTONS: [&str; 1] = ["ActionsButton"];
+const HIDDEN_TABS: [&str; 1] = ["btn_Actions"];
 
 #[derive(Resource, Default)]
 pub struct HlFieldGuide {
@@ -144,6 +148,7 @@ struct Pages<'w> {
     settings: Option<ResMut<'w, super::settings::HlSettingsUi>>,
     journal: Option<ResMut<'w, super::journal::HlJournal>>,
     owl: Option<ResMut<'w, super::owlpost::MailView>>,
+    attrs: Option<ResMut<'w, crate::school::attributes::AttributesUi>>,
 }
 
 impl Pages<'_> {
@@ -157,6 +162,7 @@ impl Pages<'_> {
             FgPage::Quests => self.journal.as_ref().is_some_and(|j| j.open) || self.school.as_ref().is_some_and(|s| s.show_timetable),
             FgPage::Settings => self.settings.as_ref().is_some_and(|s| s.open),
             FgPage::OwlPost => self.owl.as_ref().is_some_and(|o| o.open),
+            FgPage::Attributes => self.attrs.as_ref().is_some_and(|a| a.open),
         }
     }
 
@@ -201,6 +207,11 @@ impl Pages<'_> {
                     super::owlpost::open(o);
                 }
             }
+            FgPage::Attributes => {
+                if let Some(a) = self.attrs.as_deref_mut() {
+                    a.open = true;
+                }
+            }
         }
     }
 
@@ -238,6 +249,11 @@ impl Pages<'_> {
             FgPage::OwlPost => {
                 if let Some(o) = self.owl.as_deref_mut() {
                     o.open = false;
+                }
+            }
+            FgPage::Attributes => {
+                if let Some(a) = self.attrs.as_deref_mut() {
+                    a.open = false;
                 }
             }
         }

@@ -1496,7 +1496,7 @@ fn finish(
             note_used = true;
         }
         // rc100: Well Fed at a meal (+5 %).
-        let kp = super::wellfed::boost(&st, unix, kp).round() as i64;
+        let kp = (super::wellfed::boost(&st, unix, kp) * st.sheet.mul(shared::bloodline::Attr::Scholarship)).round() as i64;
         let cid = st.ids.map_or(0, |i| i.1);
         // Spells: learned at >= 50 %, else introduced; an introduced one is learned at the next lesson.
         let mut learned = vec![];

@@ -1067,7 +1067,7 @@ pub(crate) fn starter_kit(cat: &GearCatalog, inv: &mut Inventory) -> Vec<String>
 /// power-level/identification system), plus economy Stage F's Loom levels and trait on a worn
 /// instance (`economy::loom::bonus`).
 pub(crate) fn recompute_power(cat: &GearCatalog, inv: &Inventory, gp: &mut GearPower) {
-    *gp = GearPower::default();
+    *gp = GearPower { attrs: gp.attrs, ..GearPower::default() };
     // rc167: each worn piece's roll (its id's, else its rarity's fixed one), Loom levels on top, capped.
     for slot in inv.equipped.iter().flatten() {
         gp.add(cat.roll_of(slot));

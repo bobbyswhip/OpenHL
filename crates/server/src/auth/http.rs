@@ -577,6 +577,14 @@ fn rename_character(ctx: &AuthContext, c: &Claims, req: RenameCharacter) -> Repl
     if let Some(why) = super::names::reserved(&req.new_name, Some(&c.u)) {
         return Err(err(409, why));
     }
+    if ctx.openhl.is_some() {
+        // A character keeps its family: only the first name changes (one with no family yet picks one here).
+        let family = super::names::family_name(&req.new_name).map_err(|why| err(409, why))?;
+        let had = shared::bloodline::family_of(&req.name);
+        if had != 0 && had != family.id {
+            return Err(err(409, "A character keeps its family. Change the first name only."));
+        }
+    }
     let online = ctx.status.online.lock().unwrap_or_else(|e| e.into_inner()).clone();
     match ctx.store.auth_blocking(move |r| r.rename_character(a, &req.name, &req.new_name, &online)).and_then(|r| r).map_err(internal)? {
         Ok(()) => {
@@ -588,10 +596,14 @@ fn rename_character(ctx: &AuthContext, c: &Claims, req: RenameCharacter) -> Repl
     }
 }
 
-fn save_character(ctx: &AuthContext, c: &Claims, e: CharacterEntry) -> Reply {
+fn save_character(ctx: &AuthContext, c: &Claims, mut e: CharacterEntry) -> Reply {
     let a = c.a;
     let name = e.name.clone();
-    if let Some(why) = super::names::reserved(&e.name, Some(&c.u)) {
+    // The family is the name's; the attribute side of a look is the game's to set (`school::lock_family`).
+    e.appearance.family = shared::bloodline::family_of(&e.name);
+    e.appearance.flying = 0;
+    let family_rule = if ctx.openhl.is_some() { super::names::family_name(&e.name).err() } else { None };
+    if let Some(why) = super::names::reserved(&e.name, Some(&c.u)).map(str::to_owned).or(family_rule) {
         // An existing character keeps its name (saving its look again must not fail).
         let existing = ctx.store.auth_blocking(move |r| r.list_characters(a)).and_then(|r| r).map_err(internal)?;
         if !existing.iter().any(|r| r.name.eq_ignore_ascii_case(&name)) {
@@ -612,6 +624,7 @@ fn import(ctx: &AuthContext, c: &Claims, req: ImportRequest) -> Reply {
         return Err(err(413, "too many characters"));
     }
     let a = c.a;
+    let families = ctx.openhl.is_some();
     let result = ctx
         .store
         .auth_blocking(move |r| -> anyhow::Result<Option<ImportResult>> {
@@ -623,6 +636,10 @@ fn import(ctx: &AuthContext, c: &Claims, req: ImportRequest) -> Reply {
             for ch in req.characters.iter().cloned() {
                 if have.contains(&ch.name.trim().to_lowercase()) {
                     out.skipped.push((ch.name, "already on this account".into()));
+                    continue;
+                }
+                if families && let Err(why) = super::names::family_name(&ch.name) {
+                    out.skipped.push((ch.name, why));
                     continue;
                 }
                 match r.save_character(a, &ch.name, &ch.appearance, now())? {
@@ -662,6 +679,9 @@ fn connect(ctx: &AuthContext, c: &Claims, bind: Option<IpAddr>, local: Option<So
     // The account's rewards address for the join that follows (a restarted server learns it again here).
     super::wallet::note(a, wallet.as_deref());
     let ch = rows.into_iter().find(|r| r.name.to_lowercase() == want).ok_or_else(|| err(404, "no such character on this account"))?;
+    if ctx.openhl.is_some() && shared::bloodline::family_of(&ch.name) == 0 {
+        return Err(err_code(409, "needs_family", format!("Choose a family for {} first.", ch.name)));
+    }
     // rc76 (A3): a banned account gets no token (`world_state` `mod:list`, shared by the realms).
     if let Some(why) = crate::moderation::banned_in_store(&ctx.store, a) {
         info!("auth: no connect token for \"{}\": banned", c.u);
